@@ -63,11 +63,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     }
   }, [pubKey]);
 
-  const shortNpub = useMemo(() => {
-    if (npub.length <= 17) return npub;
-    return `${npub.slice(0, 10)}…${npub.slice(-6)}`;
-  }, [npub]);
-
   useEffect(() => {
     setCopied(false);
     setAboutExpanded(false);
@@ -401,11 +396,11 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           type="button"
           onClick={copyNpub}
           title={`Copy ${npub}`}
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-700/65 text-xs font-mono text-slate-300 transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-700/65 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
         >
           <span className="inline-grid">
             <span className={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>
-              {shortNpub}
+              Copy ID
             </span>
             <span className={`col-start-1 row-start-1 text-center ${copied ? "" : "invisible"}`}>
               Copied
