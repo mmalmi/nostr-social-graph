@@ -101,7 +101,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [direction, setDirection] = useState<GraphDirection>("outbound");
   const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
   const [showAvatars, setShowAvatars] = useState(true);
-  const [is3D, setIs3D] = useState(true);
+  const [is3D, setIs3D] = useState(false);
   const [liveMode, setLiveMode] = useState<LiveStreamMode>("live");
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
@@ -585,7 +585,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                 ? "bg-violet-600/30 border-violet-500/60 text-violet-200"
                 : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
             }`}
-            title="Toggle 3D / 2D view"
+            title={
+              is3D
+                ? "Switch to 2D map view (pan & zoom to cursor)"
+                : "Switch to 3D free-fly view (scroll to fly through graph, drag to look, WASD/QE to fly)"
+            }
           >
             {is3D ? "3D" : "2D"}
           </button>
@@ -828,7 +832,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               ? "Click again to zoom · Esc to clear"
               : hasSelection
                 ? "Click again for links · Esc to clear"
-                : "Click select · 2nd links · 3rd zoom · WASD pan"}
+                : is3D
+                  ? "Scroll fly · Drag look · WASD/QE fly · Shift boost"
+                  : "Click select · 2nd links · 3rd zoom · WASD pan"}
           </div>
         </div>
       </div>
