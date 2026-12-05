@@ -489,13 +489,16 @@ export class NetworkGraphRenderer {
   private goalDistance = 440;
   private animatingCamera = false;
 
-  // Interaction: calm hover + explicit click-to-highlight spotlight
+  // Interaction: calm hover (no label/edge popups) + clickable visible labels/clusters + click-to-focus spotlight
   private hoveredIndex = -1;
+  private hoveredClusterId = -1;
   private selectedIndex = -1;
   private spotlightIndex = -1;
   private spotlightNeighbors = new Set<number>();
   private spotlightEdges: number[] = [];
   private spotlightEdgeDir: Uint8Array = new Uint8Array(0); // 1 = mutual, 2 = outgoing, 3 = incoming
+  private drawnLabelBoxes: { x: number; y: number; w: number; h: number; idx: number }[] = [];
+  private drawnClusterBoxes: { x: number; y: number; w: number; h: number; clusterId: number }[] = [];
   private dragging = false;
   private dragButton = 0;
   private dragMoved = false;
@@ -524,6 +527,10 @@ export class NetworkGraphRenderer {
   private avatarAnim = new Map<number, { r: number; alpha: number; img: HTMLImageElement }>();
   private animatingAvatars = false;
   private lastFrameTime = performance.now();
+  private keysDown = new Set<string>();
+  private panVelX = 0;
+  private panVelY = 0;
+  private panVelZ = 0;
 
   constructor(
     glCanvas: HTMLCanvasElement,
@@ -643,6 +650,9 @@ export class NetworkGraphRenderer {
     this.avatarAnim.clear();
     this.animatingAvatars = false;
     this.hoveredIndex = -1;
+    this.hoveredClusterId = -1;
+    this.drawnLabelBoxes = [];
+    this.drawnClusterBoxes = [];
     this.selectedIndex = data.focusIndex >= 0 ? data.focusIndex : data.rootIndex;
     // Start un-dimmed so all clusters and avatars shine immediately on load!
     this.spotlightIndex = -1;
@@ -1308,6 +1318,7 @@ export class NetworkGraphRenderer {
       this.autoRotate &&
       !this.dragging &&
       this.hoveredIndex === -1 &&
+      this.hoveredClusterId === -1 &&
       this.spotlightIndex === -1
     ) {
       this.yaw += 0.0018;
@@ -1418,6 +1429,26 @@ export class NetworkGraphRenderer {
     const sx = (cx * invW + 1) * this.width * 0.5;
     const sy = (1 - cy * invW) * this.height * 0.5;
     return [sx, sy, cz * invW, cw];
+  }
+
+  private pickLabel(x: number, y: number): number {
+    for (let i = this.drawnLabelBoxes.length - 1; i >= 0; i--) {
+      const b = this.drawnLabelBoxes[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        return b.idx;
+      }
+    }
+    return -1;
+  }
+
+  private pickClusterBadge(x: number, y: number): number {
+    for (let i = this.drawnClusterBoxes.length - 1; i >= 0; i--) {
+      const b = this.drawnClusterBoxes[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        return b.clusterId;
+      }
+    }
+    return -1;
   }
 
   private pickNode(x: number, y: number): number {
@@ -1849,7 +1880,7 @@ export class NetworkGraphRenderer {
         candidates.push({ idx, score, radius: drawR, fade, z: sz });
       };
 
-      if (this.hoveredIndex >= 0) considerNode(this.hoveredIndex, 1.0, 1000);
+      // Do not pop open hidden avatars merely on star hover; show avatars via zoom & click spotlight
       if (this.spotlightIndex >= 0) {
         considerNode(this.spotlightIndex, 1.0, 950);
         for (const nb of this.spotlightNeighbors) {
@@ -2047,6 +2078,9 @@ export class NetworkGraphRenderer {
       }
     }
 
+    this.drawnLabelBoxes.length = 0;
+    this.drawnClusterBoxes.length = 0;
+
     if (!this.showLabels) {
       ctx.restore();
       return;
@@ -2054,7 +2088,7 @@ export class NetworkGraphRenderer {
 
     const placed: [number, number, number, number][] = [];
 
-    // 4. Subtle macro cluster badges when in Clusters mode and no node is spotlighted
+    // 4. Subtle macro cluster badges when in Clusters mode and no node is spotlighted (hoverable + clickable to zoom)
     if (this.colorMode === "clusters" && this.spotlightIndex === -1 && this.clusterInfos.length > 1) {
       ctx.font = "600 10.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
       ctx.textBaseline = "middle";
@@ -2095,16 +2129,18 @@ export class NetworkGraphRenderer {
         }
         if (overlaps) continue;
         placed.push([boxX, boxY, boxW, boxH]);
+        this.drawnClusterBoxes.push({ x: boxX, y: boxY, w: boxW, h: boxH, clusterId: info.id });
         drawnClusters++;
 
-        ctx.fillStyle = "rgba(9, 13, 25, 0.78)";
+        const isClusterHovered = info.id === this.hoveredClusterId;
+        ctx.fillStyle = isClusterHovered ? "rgba(22, 30, 56, 0.94)" : "rgba(9, 13, 25, 0.78)";
         ctx.beginPath();
         ctx.roundRect(boxX, boxY, boxW, boxH, 10);
         ctx.fill();
 
         ctx.strokeStyle = info.colorCss;
-        ctx.globalAlpha = 0.65;
-        ctx.lineWidth = 1;
+        ctx.globalAlpha = isClusterHovered ? 1.0 : 0.65;
+        ctx.lineWidth = isClusterHovered ? 1.5 : 1;
         ctx.stroke();
 
         ctx.globalAlpha = 1;
@@ -2113,12 +2149,12 @@ export class NetworkGraphRenderer {
         ctx.arc(boxX + 9, boxY + boxH * 0.5, 3, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = "rgba(241, 245, 255, 0.92)";
+        ctx.fillStyle = isClusterHovered ? "#ffffff" : "rgba(241, 245, 255, 0.92)";
         ctx.fillText(title, boxX + 16, boxY + boxH * 0.5 + 0.5);
       }
     }
 
-    // 5. Individual node labels
+    // 5. Individual visible node name pills (with small circular avatar + hover/click hitboxes; hover never opens new labels)
     ctx.font = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     ctx.textBaseline = "middle";
 
@@ -2138,64 +2174,188 @@ export class NetworkGraphRenderer {
         if (this.labelWidthCache.size > 1024) this.labelWidthCache.clear();
         this.labelWidthCache.set(label, textW);
       }
-      const r = avatarDrawnRadius.get(idx) ?? this.screenR[idx];
-      const lx = sx + r + 6;
+
+      const drawnR = avatarDrawnRadius.get(idx) ?? 0;
+      const pic = data.pictures[idx];
+      // Show a crisp small circular avatar inside the name pill unless a full zoomed-in avatar is already right beside it
+      const showMiniAvatar = this.showAvatars && Boolean(pic) && drawnR < 11;
+      const miniImg = showMiniAvatar && pic ? this.avatarCache.getOrLoad(pic, priority ? 880 : 220) : null;
+
+      const anchorR = drawnR > 0 ? drawnR : this.screenR[idx];
+      const boxH = showMiniAvatar ? 22 : 19;
+      const pillRadius = boxH * 0.5;
+      const padLeft = showMiniAvatar ? 23 : 7;
+      const padRight = 8;
+      const boxW = padLeft + textW + padRight;
+      const boxX = sx + anchorR + 5;
       const ly = sy;
-      const boxX = lx - 4;
-      const boxY = ly - 9;
-      const boxW = textW + 8;
-      const boxH = 18;
+      const boxY = ly - boxH * 0.5;
 
       if (!priority) {
         for (let i = 0; i < placed.length; i++) {
           const [px, py, pw, ph] = placed[i];
-          if (boxX < px + pw + 4 && boxX + boxW + 4 > px && boxY < py + ph + 2 && boxY + boxH + 2 > py) {
+          if (boxX < px + pw + 4 && boxX + boxW + 4 > px && boxY < py + ph + 3 && boxY + boxH + 3 > py) {
             return;
           }
         }
       }
       placed.push([boxX, boxY, boxW, boxH]);
+      this.drawnLabelBoxes.push({ x: boxX, y: boxY, w: boxW, h: boxH, idx });
 
-      ctx.fillStyle = priority ? "rgba(13, 18, 34, 0.90)" : "rgba(10, 14, 26, 0.68)";
+      const isLabelHovered = idx === this.hoveredIndex;
+      const accentColor = this.nodeColorCss(idx);
+
+      ctx.fillStyle = isLabelHovered
+        ? "rgba(24, 34, 64, 0.96)"
+        : priority
+          ? "rgba(13, 18, 34, 0.90)"
+          : "rgba(10, 14, 26, 0.76)";
       ctx.beginPath();
-      ctx.roundRect(boxX, boxY, boxW, boxH, 5);
+      ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
       ctx.fill();
-      if (priority) {
-        ctx.strokeStyle = this.nodeColorCss(idx);
-        ctx.lineWidth = 1;
+
+      if (isLabelHovered) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else if (priority) {
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+        ctx.lineWidth = 0.85;
         ctx.stroke();
       }
-      ctx.fillStyle = priority ? "#ffffff" : "rgba(235, 242, 255, 0.9)";
-      ctx.fillText(label, lx, ly + 0.5);
+
+      if (showMiniAvatar) {
+        const avX = boxX + 11;
+        const avY = ly;
+        const avR = 7.5;
+        if (miniImg) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+          ctx.restore();
+          ctx.beginPath();
+          ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+          ctx.strokeStyle = isLabelHovered ? "#ffffff" : accentColor;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = accentColor;
+          ctx.globalAlpha = 0.75;
+          ctx.beginPath();
+          ctx.arc(avX, avY, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      ctx.fillStyle = isLabelHovered || priority ? "#ffffff" : "rgba(235, 242, 255, 0.92)";
+      ctx.fillText(label, boxX + padLeft, ly + 0.5);
     };
 
-    if (this.hoveredIndex >= 0) tryDrawLabel(this.hoveredIndex, true);
-    if (this.spotlightIndex >= 0 && this.spotlightIndex !== this.hoveredIndex) {
+    if (this.spotlightIndex >= 0) {
       tryDrawLabel(this.spotlightIndex, true);
     }
-    if (data.rootIndex !== this.hoveredIndex && data.rootIndex !== this.spotlightIndex) {
+    if (data.rootIndex !== this.spotlightIndex) {
       tryDrawLabel(data.rootIndex, true);
     }
 
     const maxAmbient = this.width < 640 ? 14 : 26;
     if (this.spotlightIndex >= 0) {
-      // Prioritize labels for direct neighbors of the clicked node!
+      // Prioritize labels for direct neighbors of the clicked node
       const nbList = Array.from(this.spotlightNeighbors);
       nbList.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
       for (let i = 0; i < nbList.length && placed.length < maxAmbient; i++) {
         const idx = nbList[i];
-        if (idx === this.hoveredIndex || idx === this.spotlightIndex || idx === data.rootIndex) continue;
+        if (idx === this.spotlightIndex || idx === data.rootIndex) continue;
         tryDrawLabel(idx, false);
       }
     } else {
       for (let i = 0; i < this.topLabelIndices.length && placed.length < maxAmbient; i++) {
         const idx = this.topLabelIndices[i];
-        if (idx === this.hoveredIndex || idx === data.rootIndex) continue;
+        if (idx === data.rootIndex) continue;
         tryDrawLabel(idx, false);
       }
     }
 
     ctx.restore();
+  }
+
+  private stepKeyboardPan(dtSec: number): boolean {
+    let moveRight = 0;
+    let moveUp = 0;
+    let zoomDir = 0;
+
+    if (this.keysDown.has("a") || this.keysDown.has("arrowleft")) moveRight -= 1;
+    if (this.keysDown.has("d") || this.keysDown.has("arrowright")) moveRight += 1;
+    if (this.keysDown.has("w") || this.keysDown.has("arrowup")) moveUp += 1;
+    if (this.keysDown.has("s") || this.keysDown.has("arrowdown")) moveUp -= 1;
+    if (this.keysDown.has("=") || this.keysDown.has("+")) zoomDir -= 1;
+    if (this.keysDown.has("-") || this.keysDown.has("_")) zoomDir += 1;
+
+    const hasInput = moveRight !== 0 || moveUp !== 0 || zoomDir !== 0;
+    if (hasInput) {
+      this.autoRotate = false;
+      this.animatingCamera = false;
+    }
+
+    const len = Math.hypot(moveRight, moveUp);
+    if (len > 0) {
+      moveRight /= len;
+      moveUp /= len;
+    }
+
+    const boost = this.keysDown.has("shift") ? 2.0 : 1.0;
+    const speed = this.distance * 0.85 * boost;
+    let goalVx = 0;
+    let goalVy = 0;
+    let goalVz = 0;
+
+    if (moveRight !== 0 || moveUp !== 0) {
+      if (this.is3D) {
+        const cy = Math.cos(this.yaw);
+        const sy = Math.sin(this.yaw);
+        const cp = Math.cos(this.pitch);
+        const sp = Math.sin(this.pitch);
+        // Right vector in world space: (cos(yaw), 0, -sin(yaw))
+        // Screen-up vector in world space: (-sin(yaw)*sin(pitch), cos(pitch), -cos(yaw)*sin(pitch))
+        goalVx = (moveRight * cy - moveUp * sy * sp) * speed;
+        goalVy = moveUp * cp * speed;
+        goalVz = (-moveRight * sy - moveUp * cy * sp) * speed;
+      } else {
+        goalVx = moveRight * speed;
+        goalVy = moveUp * speed;
+      }
+    }
+
+    const smoothK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 14);
+    this.panVelX += (goalVx - this.panVelX) * smoothK;
+    this.panVelY += (goalVy - this.panVelY) * smoothK;
+    this.panVelZ += (goalVz - this.panVelZ) * smoothK;
+
+    if (zoomDir !== 0) {
+      const factor = Math.exp(zoomDir * 1.45 * boost * Math.min(dtSec, 0.08));
+      this.distance = Math.max(35, Math.min(2800, this.distance * factor));
+    }
+
+    const velMag = Math.hypot(this.panVelX, this.panVelY, this.panVelZ);
+    if (velMag > 0.4) {
+      const stepDt = Math.min(dtSec, 0.05);
+      this.targetX += this.panVelX * stepDt;
+      this.targetY += this.panVelY * stepDt;
+      if (this.is3D) this.targetZ += this.panVelZ * stepDt;
+      return true;
+    } else if (!hasInput) {
+      this.panVelX = 0;
+      this.panVelY = 0;
+      this.panVelZ = 0;
+    }
+    return zoomDir !== 0;
   }
 
   private startLoop(): void {
@@ -2207,10 +2367,17 @@ export class NetworkGraphRenderer {
       const dtSec = Math.max(0.001, (now - this.lastFrameTime) * 0.001);
       this.lastFrameTime = now;
 
+      const keyMoving = this.stepKeyboardPan(dtSec);
+
       const cameraMoving =
+        keyMoving ||
         this.animatingCamera ||
         this.dragging ||
-        (this.is3D && this.autoRotate && this.hoveredIndex === -1 && this.spotlightIndex === -1);
+        (this.is3D &&
+          this.autoRotate &&
+          this.hoveredIndex === -1 &&
+          this.hoveredClusterId === -1 &&
+          this.spotlightIndex === -1);
 
       if (cameraMoving || this.gpuBuffersDirty || this.labelsDirty || this.animatingAvatars) {
         this.updateCameraMatrix();
@@ -2292,23 +2459,36 @@ export class NetworkGraphRenderer {
         return;
       }
 
-      if (this.data && this.data.nodeCount > 20_000) {
-        const now = performance.now();
-        if (now - this.lastHoverPickMs < 32) return;
-        this.lastHoverPickMs = now;
+      // Check visible name pills & cluster badges immediately (O(30)), before scanning N nodes
+      const labelHit = this.pickLabel(x, y);
+      let hit = labelHit;
+      let clusterHit = -1;
+
+      if (hit < 0) {
+        clusterHit = this.pickClusterBadge(x, y);
+      }
+      if (hit < 0 && clusterHit < 0) {
+        if (this.data && this.data.nodeCount > 20_000) {
+          const now = performance.now();
+          if (now - this.lastHoverPickMs >= 32) {
+            this.lastHoverPickMs = now;
+            hit = this.pickNode(x, y);
+          } else {
+            hit = this.hoveredIndex;
+          }
+        } else {
+          hit = this.pickNode(x, y);
+        }
       }
 
-      const hit = this.pickNode(x, y);
-      if (hit !== this.hoveredIndex) {
+      if (hit !== this.hoveredIndex || clusterHit !== this.hoveredClusterId) {
         this.hoveredIndex = hit;
-        el.style.cursor = hit >= 0 ? "pointer" : "grab";
-        // Calm hover: repaint 2D hover halo/tooltip ONLY — never dim graph or flash edges!
+        this.hoveredClusterId = clusterHit;
+        el.style.cursor = hit >= 0 || clusterHit >= 0 ? "pointer" : "grab";
+        // Calm hover: highlight hovered label/badge or single node ring — never pop open new names or spiderwebs!
         this.labelsDirty = true;
         const cid = hit >= 0 ? (this.clusterIds[hit] ?? 0) : -1;
         this.callbacks.onHoverNode?.(hit, x, y, cid, cid >= 0 ? this.clusterLabelFor(cid) : "");
-      } else if (hit >= 0) {
-        const cid = this.clusterIds[hit] ?? 0;
-        this.callbacks.onHoverNode?.(hit, x, y, cid, this.clusterLabelFor(cid));
       }
     };
 
@@ -2322,7 +2502,22 @@ export class NetworkGraphRenderer {
       }
       if (!wasMoved) {
         const rect = el.getBoundingClientRect();
-        const hit = this.pickNode(e.clientX - rect.left, e.clientY - rect.top);
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        const labelHit = this.pickLabel(px, py);
+        if (labelHit >= 0) {
+          const nextSpotlight = labelHit === this.spotlightIndex ? -1 : labelHit;
+          this.selectedIndex = labelHit;
+          this.setSpotlight(nextSpotlight, nextSpotlight >= 0);
+          this.callbacks.onClickNode?.(labelHit);
+          return;
+        }
+        const clusterHit = this.pickClusterBadge(px, py);
+        if (clusterHit >= 0) {
+          this.focusCluster(clusterHit);
+          return;
+        }
+        const hit = this.pickNode(px, py);
         if (hit >= 0) {
           // Click toggles directed spotlight highlight and gently focuses the node (never changes root!)
           const nextSpotlight = hit === this.spotlightIndex ? -1 : hit;
@@ -2338,18 +2533,21 @@ export class NetworkGraphRenderer {
 
     const onDoubleClick = (e: MouseEvent) => {
       const rect = el.getBoundingClientRect();
-      const hit = this.pickNode(e.clientX - rect.left, e.clientY - rect.top);
-      if (hit >= 0) {
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const hit = this.pickLabel(px, py);
+      const target = hit >= 0 ? hit : this.pickNode(px, py);
+      if (target >= 0) {
         // Zoom closer & spotlight without hijacking the perspective root
-        this.selectedIndex = hit;
-        this.setSpotlight(hit, false);
-        this.goalTargetX = this.positions[hit * 3];
-        this.goalTargetY = this.positions[hit * 3 + 1];
-        this.goalTargetZ = this.is3D ? this.positions[hit * 3 + 2] : 0;
+        this.selectedIndex = target;
+        this.setSpotlight(target, false);
+        this.goalTargetX = this.positions[target * 3];
+        this.goalTargetY = this.positions[target * 3 + 1];
+        this.goalTargetZ = this.is3D ? this.positions[target * 3 + 2] : 0;
         this.goalDistance = Math.max(85, Math.min(this.distance * 0.6, 150));
         this.animatingCamera = true;
         this.autoRotate = false;
-        this.callbacks.onClickNode?.(hit);
+        this.callbacks.onClickNode?.(target);
       }
     };
 
@@ -2363,11 +2561,50 @@ export class NetworkGraphRenderer {
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     const onPointerLeave = () => {
-      if (this.hoveredIndex !== -1) {
+      if (this.hoveredIndex !== -1 || this.hoveredClusterId !== -1) {
         this.hoveredIndex = -1;
+        this.hoveredClusterId = -1;
         this.labelsDirty = true;
         this.callbacks.onHoverNode?.(-1, 0, 0, -1, "");
       }
+    };
+
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+    };
+
+    const PAN_KEYS = new Set([
+      "w",
+      "a",
+      "s",
+      "d",
+      "arrowup",
+      "arrowdown",
+      "arrowleft",
+      "arrowright",
+      "=",
+      "+",
+      "-",
+      "_",
+      "shift",
+    ]);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+      const k = e.key.toLowerCase();
+      if (!PAN_KEYS.has(k)) return;
+      if (k.startsWith("arrow")) e.preventDefault();
+      this.keysDown.add(k);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keysDown.delete(e.key.toLowerCase());
+    };
+
+    const onWindowBlur = () => {
+      this.keysDown.clear();
     };
 
     el.addEventListener("pointerdown", onPointerDown);
@@ -2377,6 +2614,9 @@ export class NetworkGraphRenderer {
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("contextmenu", onContextMenu);
     el.addEventListener("pointerleave", onPointerLeave);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
 
     this.unbindEvents = () => {
       el.removeEventListener("pointerdown", onPointerDown);
@@ -2386,6 +2626,9 @@ export class NetworkGraphRenderer {
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("contextmenu", onContextMenu);
       el.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
     };
   }
 

@@ -544,8 +544,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           </div>
           <div className="hidden md:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
             {spotlight
-              ? "Click empty space or Esc to clear highlight"
-              : `Drag to ${is3D ? "orbit" : "pan"} · Scroll to zoom into avatars · Click node to focus`}
+              ? "Click empty space or Esc to clear · WASD/Arrows to pan"
+              : `Drag to ${is3D ? "orbit" : "pan"} · WASD/Arrows to pan · Scroll to zoom · Click label or node`}
           </div>
         </div>
       </div>
