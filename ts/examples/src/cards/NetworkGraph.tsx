@@ -16,6 +16,8 @@ import {
 import type {
   LiveActivityStats,
   LiveEventCategory,
+  LiveEventIcon,
+  LiveEventPreview,
   LiveNostrActivityStream,
   LiveStreamMode,
 } from "../utils/liveActivityStream";
@@ -24,6 +26,7 @@ interface LiveWhisperItem {
   id: number;
   ts: number;
   category: LiveEventCategory;
+  preview?: LiveEventPreview;
   srcIdx: number;
   srcPubKey: string;
   srcName: string;
@@ -45,6 +48,116 @@ const LIVE_CATEGORY_META: Record<
   reaction: { glyph: "♥", color: "#ff70a3", title: "Reaction" },
   repost: { glyph: "↗", color: "#38f2a6", title: "Repost" },
   other: { glyph: "", color: "#c7adff", title: "Event" },
+};
+
+const WhisperEventIcon: React.FC<{
+  category: LiveEventCategory;
+  preview?: LiveEventPreview;
+}> = ({ category, preview }) => {
+  const cat = LIVE_CATEGORY_META[category];
+  const icon: LiveEventIcon =
+    preview?.icon ??
+    (category === "zap"
+      ? "zap"
+      : category === "reaction"
+        ? "reaction"
+        : category === "repost"
+          ? "repost"
+          : category === "note"
+            ? "note"
+            : "other");
+
+  if (icon === "reaction" && preview?.reactionEmoji) {
+    return (
+      <span className="shrink-0 leading-none text-[11px]" title="Reaction">
+        {preview.reactionEmoji}
+      </span>
+    );
+  }
+
+  const cls = "w-3 h-3 shrink-0";
+  switch (icon) {
+    case "zap":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path d="M11.983 1.907a.75.75 0 00-1.292-.657l-8.5 9.5A.75.75 0 002.75 12h6.572l-1.305 6.093a.75.75 0 001.292.657l8.5-9.5A.75.75 0 0017.25 8h-6.572l1.305-6.093z" />
+        </svg>
+      );
+    case "reaction":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path d="M9.653 16.915l-.005-.003-.019-.01a20.759 20.759 0 01-1.162-.682 22.045 22.045 0 01-2.582-1.9C4.045 12.733 2 10.352 2 7.5a4.5 4.5 0 018-2.828A4.5 4.5 0 0118 7.5c0 2.852-2.044 5.233-3.885 6.82a22.049 22.049 0 01-3.744 2.582l-.019.01-.005.003h-.002a.739.739 0 01-.69.001l-.002-.001z" />
+        </svg>
+      );
+    case "repost":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path
+            fillRule="evenodd"
+            d="M15.312 11.424a5.5 5.5 0 01-9.201 2.466l-.312-.311h2.433a.75.75 0 000-1.5H3.989a.75.75 0 00-.75.75v4.242a.75.75 0 001.5 0v-2.43l.31.31a7 7 0 0011.712-3.138.75.75 0 00-1.449-.39zm1.23-3.723a.75.75 0 00.219-.53V2.929a.75.75 0 00-1.5 0V5.36l-.31-.31A7 7 0 003.239 8.188a.75.75 0 101.448.389A5.5 5.5 0 0113.89 6.11l.311.31h-2.432a.75.75 0 000 1.5h4.243a.75.75 0 00.53-.219z"
+            clipRule="evenodd"
+          />
+        </svg>
+      );
+    case "photo":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path
+            fillRule="evenodd"
+            d="M1 5.25A2.25 2.25 0 013.25 3h13.5A2.25 2.25 0 0119 5.25v9.5A2.25 2.25 0 0116.75 17H3.25A2.25 2.25 0 011 14.75v-9.5zm1.5 5.81v3.69c0 .414.336.75.75.75h13.5a.75.75 0 00.75-.75v-2.69l-2.22-2.219a.75.75 0 00-1.06 0l-1.91 1.909.47.47a.75.75 0 11-1.06 1.06L6.53 8.091a.75.75 0 00-1.06 0l-2.97 2.97zM12 7a1 1 0 11-2 0 1 1 0 012 0z"
+            clipRule="evenodd"
+          />
+        </svg>
+      );
+    case "video":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path d="M3.25 4A2.25 2.25 0 001 6.25v7.5A2.25 2.25 0 003.25 16h7.5A2.25 2.25 0 0013 13.75v-7.5A2.25 2.25 0 0010.75 4h-7.5zM19 4.75a.75.75 0 00-1.28-.53l-3 3a.75.75 0 00-.22.53v4.5c0 .199.079.39.22.53l3 3a.75.75 0 001.28-.53V4.75z" />
+        </svg>
+      );
+    case "article":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: "#7dd3fc" }} aria-hidden="true">
+          <path
+            fillRule="evenodd"
+            d="M4.5 2A1.5 1.5 0 003 3.5v13A1.5 1.5 0 004.5 18h11a1.5 1.5 0 001.5-1.5V7.621a1.5 1.5 0 00-.44-1.06l-4.12-4.122A1.5 1.5 0 0011.378 2H4.5zm2.25 8.5a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5zm0 3a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5z"
+            clipRule="evenodd"
+          />
+        </svg>
+      );
+    case "listing":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: "#fbbf24" }} aria-hidden="true">
+          <path
+            fillRule="evenodd"
+            d="M5.5 3A2.5 2.5 0 003 5.5v2.879a2.5 2.5 0 00.732 1.767l6.5 6.5a2.5 2.5 0 003.536 0l2.878-2.878a2.5 2.5 0 000-3.536l-6.5-6.5A2.5 2.5 0 008.38 3H5.5zM6 7a1 1 0 100-2 1 1 0 000 2z"
+            clipRule="evenodd"
+          />
+        </svg>
+      );
+    case "follow":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: "#a78bfa" }} aria-hidden="true">
+          <path d="M11 5a3 3 0 11-6 0 3 3 0 016 0zM2.615 16.428a1.224 1.224 0 01-.569-1.175 6.002 6.002 0 0111.908 0c.058.467-.172.92-.57 1.174A9.953 9.953 0 018 18a9.953 9.953 0 01-5.385-1.572zM16.25 5.75a.75.75 0 00-1.5 0v2h-2a.75.75 0 000 1.5h2v2a.75.75 0 001.5 0v-2h2a.75.75 0 000-1.5h-2v-2z" />
+        </svg>
+      );
+    case "note":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path
+            fillRule="evenodd"
+            d="M10 2c-4.418 0-8 3.134-8 7 0 1.76.743 3.37 1.97 4.6a7.54 7.54 0 01-1.368 2.495.75.75 0 00.562 1.242 9.96 9.96 0 004.265-1.084A9.2 9.2 0 0010 16c4.418 0 8-3.134 8-7s-3.582-7-8-7z"
+            clipRule="evenodd"
+          />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
+          <path d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401z" />
+        </svg>
+      );
+  }
 };
 
 const LIVE_WHISPER_TTL_MS = 9_000;
@@ -82,9 +195,9 @@ function formatCompact(n: number): string {
 }
 
 const CHIP_BASE =
-  "shrink-0 whitespace-nowrap h-8 px-2.5 rounded-full text-xs font-medium border shadow-md backdrop-blur-md transition-colors cursor-pointer flex items-center gap-1.5";
+  "shrink-0 whitespace-nowrap h-8 px-2.5 rounded-full text-xs font-medium border shadow-md backdrop-blur-xl transition-colors cursor-pointer flex items-center gap-1.5";
 const CHIP_INACTIVE =
-  "bg-[#0e1322]/88 border-slate-700/80 text-slate-200 hover:bg-slate-800/95 hover:text-white";
+  "bg-[#0e1322]/66 border-slate-600/50 text-slate-200 hover:bg-slate-800/72 hover:border-slate-500/70 hover:text-white";
 
 const NetworkGraph: React.FC<NetworkGraphProps> = ({
   rootPubKey,
@@ -277,6 +390,48 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     return () => clearInterval(timer);
   }, [liveFeed.length]);
 
+  // Update graph canvas labels, avatars, and live whisper pills in-place as local profile cache receives kind 0 updates
+  useEffect(() => {
+    return graphClient.subscribeProfiles((profile) => {
+      rendererRef.current?.updateProfile(profile);
+      const pk = profile.pubKey.toLowerCase();
+      setLiveFeed((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          let updated = item;
+          if (item.srcPubKey === pk) {
+            const res = resolveDisplayName(profile.name, pk, profile.nip05);
+            const nextPic = profile.picture ?? item.srcPicture;
+            if (res.text !== item.srcName || res.isPlaceholder !== item.srcIsPlaceholder || nextPic !== item.srcPicture) {
+              changed = true;
+              updated = {
+                ...updated,
+                srcName: res.text,
+                srcIsPlaceholder: res.isPlaceholder,
+                srcPicture: nextPic,
+              };
+            }
+          }
+          if (item.dstPubKey === pk) {
+            const res = resolveDisplayName(profile.name, pk, profile.nip05);
+            const nextPic = profile.picture ?? item.dstPicture;
+            if (res.text !== item.dstName || res.isPlaceholder !== item.dstIsPlaceholder || nextPic !== item.dstPicture) {
+              changed = true;
+              updated = {
+                ...updated,
+                dstName: res.text,
+                dstIsPlaceholder: res.isPlaceholder,
+                dstPicture: nextPic,
+              };
+            }
+          }
+          return updated;
+        });
+        return changed ? next : prev;
+      });
+    });
+  }, []);
+
   // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) for live star twinkles & mention comets
   useEffect(() => {
     if (!ready) return;
@@ -301,7 +456,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     const pushWhisper = (
       srcIdx: number,
       category: LiveEventCategory,
-      dstIdx?: number
+      dstIdx?: number,
+      preview?: LiveEventPreview
     ) => {
       if (whisperHoveredRef.current) return;
       const d = graphDataRef.current;
@@ -330,6 +486,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             id,
             ts: now,
             category,
+            preview,
             srcIdx,
             srcPubKey,
             srcName: srcResolved.text,
@@ -352,25 +509,30 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         let stream = liveStreamRef.current;
         if (!stream) {
           stream = new LiveNostrActivityStream({
-            onTwinkle: (nodeIdx, category, fromP2P) => {
+            onTwinkle: (nodeIdx, category, fromP2P, preview) => {
               const catMeta = LIVE_CATEGORY_META[category];
+              const glyph = preview?.reactionEmoji || catMeta.glyph;
               rendererRef.current?.triggerTwinkle(
                 nodeIdx,
                 LIVE_CATEGORY_RGB[category],
                 fromP2P ? 1.25 : 1.0,
-                catMeta.glyph
+                glyph
               );
-              pushWhisper(nodeIdx, category);
+              pushWhisper(nodeIdx, category, undefined, preview);
             },
-            onMention: (srcIdx, dstIdx, category) => {
+            onMention: (srcIdx, dstIdx, category, _fromP2P, preview) => {
               const catMeta = LIVE_CATEGORY_META[category];
+              const glyph = preview?.reactionEmoji || catMeta.glyph;
               rendererRef.current?.triggerMention(
                 srcIdx,
                 dstIdx,
                 LIVE_CATEGORY_RGB[category],
-                catMeta.glyph
+                glyph
               );
-              pushWhisper(srcIdx, category, dstIdx);
+              pushWhisper(srcIdx, category, dstIdx, preview);
+            },
+            onProfile: (profile) => {
+              void graphClient.upsertProfile(profile);
             },
             onStats: (stats) => setLiveStats(stats),
           });
@@ -551,14 +713,21 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             onClick={() => setShowDistance(d)}
             className={`${CHIP_BASE} ${
               active
-                ? "bg-violet-600/95 border-violet-400/70 text-white"
+                ? "bg-violet-500/32 border-violet-400/65 text-white shadow-[0_0_16px_rgba(139,92,246,0.28)] hover:bg-violet-500/42"
                 : CHIP_INACTIVE
             }`}
             title={`Show up to ${d}° follow distance (${count.toLocaleString()} accounts)`}
           >
             <span
               className="inline-block w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: DISTANCE_PALETTE_CSS[Math.min(d, 5)] }}
+              style={
+                colorMode === "distance"
+                  ? { backgroundColor: DISTANCE_PALETTE_CSS[Math.min(d, 5)] }
+                  : {
+                      backgroundColor: "#f8fafc",
+                      opacity: d === 1 ? 1 : d === 2 ? 0.58 : d === 3 ? 0.32 : 0.2,
+                    }
+              }
             />
             <span>{d}°</span>
             <span className="opacity-75 hidden 2xl:inline">{formatCompact(count)}</span>
@@ -571,8 +740,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onClick={() => setColorMode((m) => (m === "clusters" ? "distance" : "clusters"))}
         className={`${CHIP_BASE} ${
           colorMode === "clusters"
-            ? "bg-emerald-950/85 border-emerald-500/55 text-emerald-200 hover:bg-emerald-900/90"
-            : "bg-sky-950/85 border-sky-500/55 text-sky-200 hover:bg-sky-900/90"
+            ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100 hover:bg-emerald-500/30"
+            : "bg-sky-500/20 border-sky-400/50 text-sky-100 hover:bg-sky-500/30"
         }`}
         title={
           colorMode === "clusters"
@@ -588,9 +757,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onClick={cycleLiveMode}
         className={`${CHIP_BASE} ${
           liveMode === "p2p"
-            ? "bg-violet-950/85 border-violet-500/60 text-violet-200"
+            ? "bg-violet-500/24 border-violet-400/55 text-violet-100 hover:bg-violet-500/34"
             : liveActive
-              ? "bg-cyan-950/85 border-cyan-500/55 text-cyan-200"
+              ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-100 hover:bg-cyan-500/30"
               : CHIP_INACTIVE
         }`}
         title="Live Nostr activity via nostr-pubsub (click to cycle: Live → All → P2P → Off)"
@@ -614,7 +783,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onClick={() => setIs3D((v) => !v)}
         className={`${CHIP_BASE} ${
           is3D
-            ? "bg-violet-950/90 border-violet-500/60 text-violet-200"
+            ? "bg-violet-500/26 border-violet-400/55 text-violet-100 hover:bg-violet-500/36"
             : CHIP_INACTIVE
         }`}
         title={
@@ -630,7 +799,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         aria-label="Node render limit"
         value={nodeLimit}
         onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
-        className="shrink-0 h-8 px-2.5 rounded-full text-xs font-medium bg-[#0e1322]/88 border border-slate-700/80 text-slate-200 shadow-md backdrop-blur-md focus:outline-none focus:border-violet-500 cursor-pointer"
+        className="shrink-0 h-8 px-2.5 rounded-full text-xs font-medium bg-[#0e1322]/66 border border-slate-600/50 text-slate-200 shadow-md backdrop-blur-xl focus:outline-none focus:border-violet-400/70 cursor-pointer"
       >
         {NODE_LIMIT_OPTIONS.map((opt) => (
           <option key={opt} value={opt} className="bg-slate-900 text-slate-100">
@@ -653,7 +822,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onClick={() => setShowAvatars((v) => !v)}
         className={`${CHIP_BASE} ${
           showAvatars
-            ? "bg-sky-950/80 border-sky-500/50 text-sky-200 hover:bg-sky-900/85"
+            ? "bg-sky-500/18 border-sky-400/45 text-sky-100 hover:bg-sky-500/28"
             : CHIP_INACTIVE
         }`}
         title="Cross-fade stars into round avatars when zooming in"
@@ -720,7 +889,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               <button
                 type="button"
                 onClick={onResetToDefault}
-                className="px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-full bg-violet-500/32 hover:bg-violet-500/44 border border-violet-400/60 text-white text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer"
               >
                 Reset to default graph
               </button>
@@ -729,35 +898,29 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       )}
 
-      {/* Compact clickable live activity whisper (pinned while hovered; shifts cleanly around overlay panel) */}
+      {/* Compact clickable live activity whisper (pinned while hovered; left-aligned; shifts cleanly around overlay panel) */}
       {liveActive && !spotlight && !isEmptyGraph && liveFeed.length > 0 && (
         <div
           onMouseEnter={handleWhisperMouseEnter}
           onMouseLeave={handleWhisperMouseLeave}
-          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 ${desktopLeftShift} z-20 flex-col items-start gap-1 max-w-[calc(100%-5rem)] md:max-w-[min(420px,calc(100%-460px))] transition-[left] duration-200`}
+          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 ${desktopLeftShift} z-20 flex-col items-start text-left gap-1 max-w-[calc(100%-5rem)] md:max-w-[min(460px,calc(100%-440px))] transition-[left] duration-200`}
         >
           {liveFeed.map((item, idx) => {
-            const cat = LIVE_CATEGORY_META[item.category];
             const rowOpacity = idx === 0 ? "opacity-95" : idx === 1 ? "opacity-82" : "opacity-65";
             return (
               <div
                 key={item.id}
-                className={`inline-flex items-center gap-1.5 rounded-full bg-[#0c1120]/85 border border-slate-700/75 px-2.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md transition-opacity max-w-full hover:opacity-100 hover:border-slate-500/80 ${rowOpacity}`}
+                className={`inline-flex items-center justify-start text-left gap-1.5 rounded-full bg-[#0c1120]/76 border border-slate-600/55 px-2.5 py-0.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xl transition-opacity max-w-full hover:opacity-100 hover:border-slate-500/80 ${rowOpacity}`}
+                title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
               >
-                <span
-                  className="shrink-0 leading-none font-semibold"
-                  style={{ color: cat.color }}
-                  title={cat.title}
-                >
-                  {cat.glyph || "•"}
-                </span>
+                <WhisperEventIcon category={item.category} preview={item.preview} />
                 <button
                   type="button"
                   onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
-                  className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
                 >
                   <Avatar
-                    width={16}
+                    width={15}
                     pubKey={item.srcPubKey}
                     name={item.srcName}
                     picture={item.srcPicture ?? undefined}
@@ -765,7 +928,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                     showTooltip={false}
                   />
                   <span
-                    className={`truncate max-w-[120px] ${
+                    className={`truncate max-w-[96px] text-left ${
                       item.srcIsPlaceholder
                         ? "italic font-normal text-slate-400"
                         : "font-medium text-slate-100"
@@ -780,10 +943,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
-                      className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
+                      className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
                     >
                       <Avatar
-                        width={16}
+                        width={15}
                         pubKey={item.dstPubKey}
                         name={item.dstName}
                         picture={item.dstPicture ?? undefined}
@@ -791,7 +954,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                         showTooltip={false}
                       />
                       <span
-                        className={`truncate max-w-[120px] ${
+                        className={`truncate max-w-[96px] text-left ${
                           item.dstIsPlaceholder
                             ? "italic font-normal text-slate-400"
                             : "font-medium text-slate-100"
@@ -801,6 +964,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                       </span>
                     </button>
                   </>
+                )}
+                {item.preview?.text && (
+                  <span className="truncate min-w-0 max-w-[165px] text-left text-[10.5px] text-slate-400 pl-0.5">
+                    {item.preview.text}
+                  </span>
                 )}
               </div>
             );
@@ -862,8 +1030,18 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           {spotlight.pubKey !== rootPubKey && (
             <button
               type="button"
+              disabled={spotlight.followingCount === 0}
               onClick={() => onViewAsUser(spotlight.pubKey)}
-              className="px-2.5 py-0.5 rounded-full bg-violet-600/90 hover:bg-violet-500 text-white text-[11px] font-medium cursor-pointer"
+              className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium backdrop-blur-md transition-colors ${
+                spotlight.followingCount > 0
+                  ? "bg-violet-500/32 hover:bg-violet-500/45 border-violet-400/55 text-white cursor-pointer"
+                  : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
+              }`}
+              title={
+                spotlight.followingCount > 0
+                  ? "View graph from this user's perspective"
+                  : "No follow list found for this user"
+              }
             >
               View as
             </button>
@@ -890,11 +1068,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               : "flex bottom-11"
         }`}
       >
-        <div className="flex flex-col rounded-2xl bg-[#0e1322]/90 border border-slate-700/80 shadow-xl backdrop-blur-xl overflow-hidden">
+        <div className="flex flex-col rounded-2xl bg-[#0e1322]/72 border border-slate-600/55 shadow-xl backdrop-blur-xl overflow-hidden">
           <button
             type="button"
-            onClick={() => rendererRef.current?.zoomBy(0.72)}
-            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+            onClick={() => rendererRef.current?.zoomBy(0.68)}
+            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-700/60 transition-colors cursor-pointer"
             aria-label="Zoom in"
             title="Zoom in"
           >
@@ -902,11 +1080,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
             </svg>
           </button>
-          <div className="h-px bg-slate-700/70" />
+          <div className="h-px bg-slate-600/45" />
           <button
             type="button"
-            onClick={() => rendererRef.current?.zoomBy(1.38)}
-            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+            onClick={() => rendererRef.current?.zoomBy(1.46)}
+            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-700/60 transition-colors cursor-pointer"
             aria-label="Zoom out"
             title="Zoom out"
           >
@@ -923,7 +1101,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         <button
           type="button"
           onClick={() => rendererRef.current?.resetCamera()}
-          className="w-10 h-10 rounded-full bg-[#0e1322]/90 border border-slate-700/80 shadow-xl backdrop-blur-xl flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+          className="w-10 h-10 rounded-full bg-[#0e1322]/72 border border-slate-600/55 shadow-xl backdrop-blur-xl flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-700/60 transition-colors cursor-pointer"
           aria-label="Fit graph to view"
           title="Recenter & fit graph"
         >

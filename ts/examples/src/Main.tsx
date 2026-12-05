@@ -8,6 +8,7 @@ import Stats from "./cards/Stats";
 import { Avatar } from "./ui/Avatar";
 import useLocalStorage from "./hooks/useLocalStorage";
 import { resolveDisplayName } from "./utils/coolName";
+import { fetchUserLiveFromRelays } from "./utils/liveNostr";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
   LOCALSTORAGE_PUBLICKEY,
@@ -110,6 +111,44 @@ const Main = () => {
     };
   }, [normalizedViewAs, status.ready, status.version]);
 
+  // Keep top-right root pill in sync immediately when live kind 0 profile updates arrive
+  useEffect(() => {
+    return graphClient.subscribeProfiles((profile) => {
+      if (profile.pubKey !== normalizedViewAs) return;
+      setRootProfile((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          profile: {
+            ...prev.profile,
+            name: profile.name || prev.profile.name,
+            nip05: profile.nip05 ?? prev.profile.nip05,
+            picture: profile.picture ?? prev.profile.picture,
+            about: profile.about ?? prev.profile.about,
+            website: profile.website ?? prev.profile.website,
+          },
+        };
+      });
+    });
+  }, [normalizedViewAs]);
+
+  // Always refresh the active "View as" root's recent kind 0 & kind 3 follow list from Nostr relays
+  useEffect(() => {
+    if (!status.ready) return;
+    return fetchUserLiveFromRelays(
+      normalizedViewAs,
+      {
+        onProfile: (liveProfile) => {
+          void graphClient.upsertProfile(liveProfile);
+        },
+        onListEvent: (event) => {
+          void graphClient.applyEvents([event]);
+        },
+      },
+      { force: true }
+    );
+  }, [normalizedViewAs, status.ready]);
+
   const onSelect = useCallback(
     (pubkey: string) => {
       navigate(`/${nip19.npubEncode(pubkey)}`);
@@ -206,7 +245,6 @@ const Main = () => {
       profileCount={status.profileCount}
       menuOpen={panelMode === "menu"}
       onToggleMenu={toggleMenu}
-      onBrandClick={closePanel}
     />
   );
 
@@ -215,7 +253,7 @@ const Main = () => {
       <button
         type="button"
         onClick={handleRootAvatarClick}
-        className="pointer-events-auto flex items-center gap-2 h-11 md:h-12 rounded-full bg-[#0e1322]/92 border border-slate-700/80 shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-3 hover:border-slate-500/80 transition-colors cursor-pointer"
+        className="pointer-events-auto flex items-center gap-2 h-11 md:h-12 rounded-full bg-[#0e1322]/74 border border-slate-600/55 shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-3 hover:bg-slate-800/75 hover:border-slate-500/70 transition-colors cursor-pointer"
         title={`Current perspective root: ${rootResolvedName.text}`}
         aria-label={`Current perspective root: ${rootResolvedName.text}`}
       >
@@ -242,7 +280,7 @@ const Main = () => {
         <button
           type="button"
           onClick={resetToDefault}
-          className="pointer-events-auto h-9 px-3 rounded-full bg-[#0e1322]/92 border border-slate-700/80 hover:border-violet-400/70 text-xs font-medium text-slate-200 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer"
+          className="pointer-events-auto h-9 px-3 rounded-full bg-[#0e1322]/74 border border-slate-600/55 hover:bg-violet-500/25 hover:border-violet-400/60 text-xs font-medium text-slate-200 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer"
           title="Reset perspective to default graph root"
         >
           Reset
@@ -282,7 +320,7 @@ const Main = () => {
       {panelMode !== "none" && (
         <aside
           aria-label={panelMode === "profile" ? "Profile details" : "Explore and dataset menu"}
-          className={`fixed z-30 flex flex-col bg-[#0d1220]/94 border-slate-700/80 backdrop-blur-xl overflow-hidden transition-[max-height] duration-200 inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
+          className={`fixed z-30 flex flex-col bg-[#0d1220]/84 border-slate-600/55 backdrop-blur-2xl overflow-hidden transition-[max-height] duration-200 inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
             sheetExpanded ? "max-h-[82dvh]" : "max-h-[44dvh]"
           } md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.75rem] md:w-[320px] xl:w-[348px] md:max-h-[calc(100dvh-6rem)] md:rounded-2xl md:border md:shadow-2xl md:pb-0`}
         >
@@ -323,14 +361,14 @@ const Main = () => {
             <>
               {/* Menu overlay header with Explore / Data & Stats tabs */}
               <div className="shrink-0 flex items-center justify-between gap-2 px-4 pt-2 md:pt-3.5 pb-2.5 border-b border-slate-800/80">
-                <div className="flex items-center gap-1 p-0.5 rounded-full bg-slate-900/90 border border-slate-800">
+                <div className="flex items-center gap-1 p-0.5 rounded-full bg-slate-900/65 border border-slate-700/60 backdrop-blur-md">
                   <button
                     type="button"
                     onClick={() => setMenuTab("explore")}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                    className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                       menuTab === "explore"
-                        ? "bg-violet-600 text-white"
-                        : "text-slate-300 hover:text-white"
+                        ? "bg-violet-500/32 border-violet-400/55 text-white"
+                        : "border-transparent text-slate-300 hover:text-white"
                     }`}
                   >
                     Explore
@@ -338,10 +376,10 @@ const Main = () => {
                   <button
                     type="button"
                     onClick={() => setMenuTab("data")}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1.5 ${
                       menuTab === "data"
-                        ? "bg-violet-600 text-white"
-                        : "text-slate-300 hover:text-white"
+                        ? "bg-violet-500/32 border-violet-400/55 text-white"
+                        : "border-transparent text-slate-300 hover:text-white"
                     }`}
                   >
                     <span>Data &amp; Stats</span>

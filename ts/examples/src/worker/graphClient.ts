@@ -8,6 +8,8 @@ import type {
   NostrListEvent,
   ProfileEntry,
   ProfileSummary,
+  RelationKind,
+  RelationsPage,
   SearchHit,
   VisualGraphPayload,
   VisualSubgraphOptions,
@@ -18,6 +20,7 @@ export const LOCALSTORAGE_PUBLICKEY = "iris.search.currentUser";
 export const DEFAULT_SOCIAL_GRAPH_ROOT = expandedMeta.root;
 
 type Listener = (status: GraphStatusSnapshot) => void;
+type ProfileListener = (profile: ProfileEntry) => void;
 
 class GraphWorkerClient {
   private worker: Worker;
@@ -27,6 +30,7 @@ class GraphWorkerClient {
     { resolve: (value: unknown) => void; reject: (err: Error) => void }
   >();
   private listeners = new Set<Listener>();
+  private profileListeners = new Set<ProfileListener>();
   private currentStatus: GraphStatusSnapshot = {
     ready: false,
     loading: true,
@@ -85,6 +89,11 @@ class GraphWorkerClient {
     return () => this.listeners.delete(listener);
   }
 
+  subscribeProfiles(listener: ProfileListener): () => void {
+    this.profileListeners.add(listener);
+    return () => this.profileListeners.delete(listener);
+  }
+
   private call<T>(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -135,6 +144,15 @@ class GraphWorkerClient {
     return this.call({ type: "getProfileSummary", pubKey });
   }
 
+  getRelationsPage(
+    pubKey: string,
+    relation: RelationKind,
+    offset = 0,
+    limit = 32
+  ): Promise<RelationsPage> {
+    return this.call({ type: "getRelationsPage", pubKey, relation, offset, limit });
+  }
+
   getExploreSummary(sampleCount = 4, reshuffle = false): Promise<ExploreBucket[]> {
     return this.call({ type: "getExploreSummary", sampleCount, reshuffle });
   }
@@ -172,7 +190,12 @@ class GraphWorkerClient {
   }
 
   upsertProfile(profile: ProfileEntry): Promise<boolean> {
-    return this.call({ type: "upsertProfile", profile });
+    const normalized: ProfileEntry = {
+      ...profile,
+      pubKey: profile.pubKey.toLowerCase(),
+    };
+    for (const fn of this.profileListeners) fn(normalized);
+    return this.call({ type: "upsertProfile", profile: normalized });
   }
 
   cancelDownload(): Promise<boolean> {

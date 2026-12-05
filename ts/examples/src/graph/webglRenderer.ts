@@ -16,6 +16,7 @@ import {
   colorForClusterCss,
   colorForClusterRgb,
   computeFollowerStarSize,
+  distanceBrilliance,
   rgbTupleToCss,
   shadeColorByDistance,
 } from "./palette";
@@ -40,6 +41,7 @@ export interface SpotlightSummary {
   name: string;
   isPlaceholder: boolean;
   picture?: string;
+  followingCount: number;
   clusterId: number;
   clusterLabel: string;
   mutualCount: number;
@@ -115,7 +117,7 @@ void main() {
 const NODE_VERT = `
 precision mediump float;
 attribute vec3 aPos;
-attribute vec3 aColor;
+attribute vec4 aColor;
 attribute float aSize;
 attribute float aHighlight;
 
@@ -126,6 +128,7 @@ uniform float uIs3D;
 uniform float uMinPointSize;
 
 varying vec3 vColor;
+varying float vBrilliance;
 varying float vHighlight;
 varying float vDepthFade;
 
@@ -139,7 +142,8 @@ void main() {
   if (aHighlight > 1.5) ps *= 1.48;
   else if (aHighlight > 0.5) ps *= 1.24;
   gl_PointSize = clamp(ps, uMinPointSize * uPixelRatio, 38.0 * uPixelRatio);
-  vColor = aColor;
+  vColor = aColor.rgb;
+  vBrilliance = aColor.a;
   vHighlight = aHighlight;
   vDepthFade = uIs3D > 0.5 ? clamp(1.28 - clip.w * 0.00052, 0.42, 1.0) : 1.0;
 }
@@ -148,6 +152,7 @@ void main() {
 const NODE_FRAG = `
 precision mediump float;
 varying vec3 vColor;
+varying float vBrilliance;
 varying float vHighlight;
 varying float vDepthFade;
 
@@ -171,14 +176,14 @@ void main() {
     r = sqrt(r2);
   }
 
-  // Luminous star-like dot: bright white star core (scaled by star brilliance) + soft colored glow
+  // Luminous star-like dot: distance-weighted brilliance (1° pops bright on top; 2°/3°/4° step down cleanly)
   float core = smoothstep(0.56, 0.08, r);
   float disc = smoothstep(0.84, 0.34, r);
   float corona = exp(-r2 * 3.5);
-  float luma = dot(vColor, vec3(0.299, 0.587, 0.114));
-  float coreMix = core * mix(0.36, 0.88, clamp(luma * 1.25, 0.0, 1.0));
+  float bright = vHighlight > 0.5 ? 1.0 : vBrilliance;
+  float coreMix = core * mix(0.10, 0.94, bright);
   vec3 starCol = mix(vColor, vec3(1.0, 0.99, 1.0), coreMix);
-  float alpha = max(disc * 0.94, corona * 0.56) * vDepthFade;
+  float alpha = max(disc * 0.96, corona * 0.58) * bright * vDepthFade;
   if (vHighlight < -0.5) {
     starCol *= 0.30;
     alpha *= 0.22;
@@ -520,6 +525,11 @@ export class NetworkGraphRenderer {
   private nodeColorBuf: WebGLBuffer | null = null;
   private nodeSizeBuf: WebGLBuffer | null = null;
   private nodeHighlightBuf: WebGLBuffer | null = null;
+  private nodeIndexBuf: WebGLBuffer | null = null;
+  private nodeIndexType = 0;
+  private hasUint32Indices = false;
+  private nodeDrawOrder: Uint32Array = new Uint32Array(0);
+  private pubKeyToIndex = new Map<string, number>();
 
   private edgePosBuf: WebGLBuffer | null = null;
   private edgeColorBuf: WebGLBuffer | null = null;
@@ -775,6 +785,8 @@ export class NetworkGraphRenderer {
       this.nodeColorBuf = gl.createBuffer();
       this.nodeSizeBuf = gl.createBuffer();
       this.nodeHighlightBuf = gl.createBuffer();
+      this.nodeIndexBuf = gl.createBuffer();
+      this.hasUint32Indices = Boolean(gl.getExtension("OES_element_index_uint"));
 
       this.edgePosBuf = gl.createBuffer();
       this.edgeColorBuf = gl.createBuffer();
@@ -889,9 +901,13 @@ export class NetworkGraphRenderer {
     this.haloVertCount = 0;
 
     this.positions = new Float32Array(N * 3);
-    this.nodeColors = new Float32Array(N * 3);
+    this.nodeColors = new Float32Array(N * 4);
     this.nodeSizes = new Float32Array(N);
     this.nodeHighlights = new Float32Array(N);
+    this.pubKeyToIndex = new Map<string, number>();
+    for (let i = 0; i < N; i++) {
+      this.pubKeyToIndex.set(data.pubKeys[i].toLowerCase(), i);
+    }
 
     this.screenX = new Float32Array(N);
     this.screenY = new Float32Array(N);
@@ -907,6 +923,17 @@ export class NetworkGraphRenderer {
       const isRoot = i === data.rootIndex || data.distances[i] === 0;
       this.nodeSizes[i] = computeFollowerStarSize(data.followerCounts[i], isRoot, maxFollowers);
     }
+
+    // Painter's draw order: farthest follow hops first, closest (1° & root) + largest follower hubs last (on top)
+    const order = new Uint32Array(N);
+    for (let i = 0; i < N; i++) order[i] = i;
+    order.sort((a, b) => {
+      const da = data.distances[a];
+      const db = data.distances[b];
+      if (da !== db) return db - da;
+      return data.followerCounts[a] - data.followerCounts[b];
+    });
+    this.nodeDrawOrder = order;
 
     // Precompute top hub indices for zero-sort ambient label & avatar prioritization
     const hubCandidates: number[] = [];
@@ -937,6 +964,16 @@ export class NetworkGraphRenderer {
     if (this.gl) {
       this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.nodeSizeBuf);
       this.gl.bufferData(this.gl.ARRAY_BUFFER, this.nodeSizes, this.gl.STATIC_DRAW);
+      this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, this.nodeIndexBuf);
+      if (N <= 65_535) {
+        this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, Uint16Array.from(this.nodeDrawOrder), this.gl.STATIC_DRAW);
+        this.nodeIndexType = this.gl.UNSIGNED_SHORT;
+      } else if (this.hasUint32Indices) {
+        this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, this.nodeDrawOrder, this.gl.STATIC_DRAW);
+        this.nodeIndexType = this.gl.UNSIGNED_INT;
+      } else {
+        this.nodeIndexType = 0;
+      }
     }
 
     // Fit camera cleanly to graph size with breathing margin around all 10 clusters
@@ -1042,9 +1079,12 @@ export class NetworkGraphRenderer {
 
     for (let i = 0; i < N; i++) {
       const [r, g, b] = this.nodeColorRgb(i);
-      this.nodeColors[i * 3] = r;
-      this.nodeColors[i * 3 + 1] = g;
-      this.nodeColors[i * 3 + 2] = b;
+      const a = distanceBrilliance(data.distances[i], useClusters ? "clusters" : "distance");
+      const o = i * 4;
+      this.nodeColors[o] = r;
+      this.nodeColors[o + 1] = g;
+      this.nodeColors[o + 2] = b;
+      this.nodeColors[o + 3] = a;
     }
 
     for (let e = 0; e < E; e++) {
@@ -1073,6 +1113,126 @@ export class NetworkGraphRenderer {
 
     this.edgeColors.set(this.baseEdgeColors);
     this.staticColorsDirty = true;
+  }
+
+  /**
+   * Update a single user's cached display name / nip05 / avatar in place as live kind 0
+   * metadata arrives from Nostr without resetting the force layout or camera.
+   */
+  updateProfile(profile: {
+    pubKey: string;
+    name?: string;
+    nip05?: string;
+    picture?: string;
+  }): boolean {
+    if (!this.data) return false;
+    const idx = this.pubKeyToIndex.get(profile.pubKey.toLowerCase());
+    if (idx === undefined) return false;
+
+    const data = this.data;
+    const nextName = profile.name?.trim() ?? "";
+    const nextNip05 = profile.nip05?.trim() ?? "";
+    const nextPic = profile.picture?.trim() || undefined;
+    let changed = false;
+
+    if (nextName && data.names[idx] !== nextName) {
+      data.names[idx] = nextName;
+      changed = true;
+    }
+    if (nextNip05 && data.nip05s[idx] !== nextNip05) {
+      data.nip05s[idx] = nextNip05;
+      changed = true;
+    }
+    if (nextPic && data.pictures[idx] !== nextPic) {
+      const hadPic = Boolean(data.pictures[idx]);
+      data.pictures[idx] = nextPic;
+      changed = true;
+      if (!hadPic) {
+        const nextPics = new Uint32Array(this.pictureNodeIndices.length + 1);
+        nextPics.set(this.pictureNodeIndices);
+        nextPics[this.pictureNodeIndices.length] = idx;
+        this.pictureNodeIndices = nextPics;
+        if (this.topAvatarIndices.length < 140 && !this.topAvatarIndices.includes(idx)) {
+          this.topAvatarIndices.push(idx);
+        }
+      }
+    }
+
+    if (!changed) return false;
+
+    // Refresh topLabelIndices if this newly named node ranks among the top ambient hubs
+    if (data.names[idx] && !this.topLabelIndices.includes(idx)) {
+      const scoreOf = (i: number) =>
+        i === data.rootIndex ? Infinity : data.followerCounts[i] + (data.distances[i] === 1 ? 5000 : 0);
+      const myScore = scoreOf(idx);
+      const last = this.topLabelIndices[this.topLabelIndices.length - 1];
+      if (this.topLabelIndices.length < 64 || (last !== undefined && myScore > scoreOf(last))) {
+        this.topLabelIndices.push(idx);
+        this.topLabelIndices.sort((a, b) => scoreOf(b) - scoreOf(a));
+        if (this.topLabelIndices.length > 64) this.topLabelIndices.length = 64;
+      }
+    }
+
+    // Refresh cluster macro badge label if this user's cluster info used a fallback/placeholder or top hub
+    if (this.clusterIds.length === data.nodeCount && this.clusterInfos.length > 0) {
+      const cid = this.clusterIds[idx];
+      const info = this.clusterInfos.find((c) => c.id === cid);
+      if (info) {
+        const members: number[] = [];
+        for (let i = 0; i < data.nodeCount; i++) {
+          if (i !== data.rootIndex && this.clusterIds[i] === cid) members.push(i);
+        }
+        members.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
+        const hubNames: string[] = [];
+        let isPlaceholder = false;
+        for (let k = 0; k < members.length && hubNames.length < 2; k++) {
+          const raw = data.names[members[k]]?.trim();
+          if (!raw) continue;
+          hubNames.push(truncateCodePoints(raw, 16));
+        }
+        if (hubNames.length === 0 && members.length > 0) {
+          const m0 = members[0];
+          isPlaceholder = !hasRealDisplayName("", data.nip05s[m0]);
+          hubNames.push(
+            truncateCodePoints(formatDisplayName("", data.pubKeys[m0], data.nip05s[m0]), 16)
+          );
+        }
+        if (hubNames.length > 0) {
+          info.label = hubNames.join(" · ");
+          info.isPlaceholder = isPlaceholder;
+        }
+      }
+    }
+
+    // Refresh active spotlight pill if this user is currently spotlighted
+    if (idx === this.spotlightIndex) {
+      let mutualCount = 0;
+      let outgoingCount = 0;
+      let incomingCount = 0;
+      for (let i = 0; i < this.spotlightEdgeDir.length; i++) {
+        const d = this.spotlightEdgeDir[i];
+        if (d === 1) mutualCount++;
+        else if (d === 2) outgoingCount++;
+        else if (d === 3) incomingCount++;
+      }
+      const cid = this.clusterIds[idx] ?? 0;
+      this.callbacks.onSpotlightChange?.({
+        index: idx,
+        pubKey: data.pubKeys[idx],
+        name: formatDisplayName(data.names[idx], data.pubKeys[idx], data.nip05s[idx]),
+        isPlaceholder: !hasRealDisplayName(data.names[idx], data.nip05s[idx]),
+        picture: data.pictures[idx],
+        followingCount: data.followingCounts[idx],
+        clusterId: cid,
+        clusterLabel: this.clusterLabelFor(cid),
+        mutualCount,
+        outgoingCount,
+        incomingCount,
+      });
+    }
+
+    this.labelsDirty = true;
+    return true;
   }
 
   updatePositions(positions: Float32Array): void {
@@ -1523,6 +1683,7 @@ export class NetworkGraphRenderer {
         name: formatDisplayName(this.data.names[idx], this.data.pubKeys[idx], this.data.nip05s[idx]),
         isPlaceholder: !hasRealDisplayName(this.data.names[idx], this.data.nip05s[idx]),
         picture: this.data.pictures[idx],
+        followingCount: this.data.followingCounts[idx],
         clusterId: cid,
         clusterLabel: this.clusterLabelFor(cid),
         mutualCount,
@@ -1551,25 +1712,62 @@ export class NetworkGraphRenderer {
     this.animatingCamera = true;
   }
 
-  zoomBy(factor: number): void {
+  zoomBy(factor: number, smooth = true): void {
     this.autoRotate = false;
-    this.animatingCamera = false;
     if (this.is3D) {
-      const { fx, fy, fz } = this.getCameraBasis();
-      const refDist = Math.max(120, Math.min(2500, Math.hypot(this.camX, this.camY, this.camZ)));
-      const step = (1 - factor) * refDist * 0.9;
-      this.camX += fx * step;
-      this.camY += fy * step;
-      this.camZ += fz * step;
-      const r = Math.hypot(this.camX, this.camY, this.camZ);
-      if (r > 4200) {
-        const clamp = 4200 / r;
-        this.camX *= clamp;
-        this.camY *= clamp;
-        this.camZ *= clamp;
+      if (!smooth) {
+        this.animatingCamera = false;
+        const { fx, fy, fz } = this.getCameraBasis();
+        const refDist = Math.max(120, Math.min(2500, Math.hypot(this.camX, this.camY, this.camZ)));
+        const step = (1 - factor) * refDist * 0.9;
+        this.camX += fx * step;
+        this.camY += fy * step;
+        this.camZ += fz * step;
+        const r = Math.hypot(this.camX, this.camY, this.camZ);
+        if (r > 4200) {
+          const clamp = 4200 / r;
+          this.camX *= clamp;
+          this.camY *= clamp;
+          this.camZ *= clamp;
+        }
+      } else {
+        if (!this.animatingCamera) {
+          this.goalCamX = this.camX;
+          this.goalCamY = this.camY;
+          this.goalCamZ = this.camZ;
+          this.goalYaw = this.yaw;
+          this.goalPitch = this.pitch;
+        }
+        const { fx, fy, fz } = this.getCameraBasis();
+        const refDist = Math.max(
+          120,
+          Math.min(2500, Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ))
+        );
+        const step = (1 - factor) * refDist * 0.9;
+        this.goalCamX += fx * step;
+        this.goalCamY += fy * step;
+        this.goalCamZ += fz * step;
+        const r = Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ);
+        if (r > 4200) {
+          const clamp = 4200 / r;
+          this.goalCamX *= clamp;
+          this.goalCamY *= clamp;
+          this.goalCamZ *= clamp;
+        }
+        this.animatingCamera = true;
       }
-    } else {
+    } else if (!smooth) {
+      this.animatingCamera = false;
       this.distance = Math.max(25, Math.min(3400, this.distance * factor));
+    } else {
+      if (!this.animatingCamera) {
+        this.goalTargetX = this.targetX;
+        this.goalTargetY = this.targetY;
+        this.goalTargetZ = this.targetZ;
+        this.goalDistance = this.distance;
+      }
+      this.goalDistance = Math.max(25, Math.min(3400, this.goalDistance * factor));
+      this.animatingCamera = true;
     }
     this.labelsDirty = true;
   }
@@ -1932,9 +2130,9 @@ export class NetworkGraphRenderer {
     this.labelsDirty = true;
   }
 
-  private updateCameraMatrix(): void {
+  private updateCameraMatrix(dtSec = 0.016): void {
     if (this.animatingCamera) {
-      const k = 0.12;
+      const k = 1 - Math.exp(-Math.min(dtSec, 0.08) * 10.5);
       if (this.is3D) {
         this.camX += (this.goalCamX - this.camX) * k;
         this.camY += (this.goalCamY - this.camY) * k;
@@ -2388,7 +2586,7 @@ export class NetworkGraphRenderer {
       const aCol = gl.getAttribLocation(this.nodeProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeColorBuf);
       gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribPointer(aCol, 4, gl.FLOAT, false, 0, 0);
 
       const aSize = gl.getAttribLocation(this.nodeProg, "aSize");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeSizeBuf);
@@ -2400,7 +2598,12 @@ export class NetworkGraphRenderer {
       gl.enableVertexAttribArray(aHi);
       gl.vertexAttribPointer(aHi, 1, gl.FLOAT, false, 0, 0);
 
-      gl.drawArrays(gl.POINTS, 0, N);
+      if (this.nodeIndexType !== 0 && this.nodeIndexBuf) {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.nodeIndexBuf);
+        gl.drawElements(gl.POINTS, N, this.nodeIndexType, 0);
+      } else {
+        gl.drawArrays(gl.POINTS, 0, N);
+      }
       gl.disableVertexAttribArray(aPos);
       gl.disableVertexAttribArray(aCol);
       gl.disableVertexAttribArray(aSize);
@@ -2559,21 +2762,26 @@ export class NetworkGraphRenderer {
       ctx.stroke();
     }
 
-    // Draw star-like nodes in Canvas2D fallback
+    // Draw star-like nodes in Canvas2D fallback (using painter's order + distance brilliance)
     const N = data.nodeCount;
-    for (let i = 0; i < N; i++) {
+    const useClusters = this.colorMode === "clusters" && this.clusterIds.length === N && this.clusterCount > 1;
+    const order = this.nodeDrawOrder.length === N ? this.nodeDrawOrder : null;
+    for (let k = 0; k < N; k++) {
+      const i = order ? order[k] : k;
       if (this.screenZ[i] > 1 || this.screenZ[i] < -1) continue;
-      const alpha = this.nodeHighlights[i] < -0.5 ? 0.20 : 0.94;
+      const hi = this.nodeHighlights[i];
+      const bright = hi > 0.5 ? 1.0 : distanceBrilliance(data.distances[i], useClusters ? "clusters" : "distance");
+      const alpha = hi < -0.5 ? 0.20 : 0.94 * bright;
       const r = this.screenR[i];
-      ctx.globalAlpha = alpha * 0.5;
+      ctx.globalAlpha = alpha * 0.55;
       ctx.fillStyle = this.nodeColorCss(i);
       ctx.beginPath();
       ctx.arc(this.screenX[i], this.screenY[i], r * 1.35, 0, Math.PI * 2);
       ctx.fill();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = alpha * (0.25 + 0.75 * bright);
       ctx.fillStyle = "#f8fafc";
       ctx.beginPath();
-      ctx.arc(this.screenX[i], this.screenY[i], Math.max(1.2, r * 0.62), 0, Math.PI * 2);
+      ctx.arc(this.screenX[i], this.screenY[i], Math.max(1.0, r * 0.58), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -3604,7 +3812,7 @@ export class NetworkGraphRenderer {
         hasLiveFx ||
         this.hadLiveFx
       ) {
-        this.updateCameraMatrix();
+        this.updateCameraMatrix(dtSec);
         if (this.gl && this.data.nodeCount > 15_000) {
           this.projectOverlaySubset();
         } else {
@@ -3715,7 +3923,7 @@ export class NetworkGraphRenderer {
             this.targetX = worldX - ndcX * newHalfW - dx * unitsPerPx;
             this.targetY = worldY - ndcY * newHalfH + dy * unitsPerPx;
           } else {
-            this.zoomBy(factor);
+            this.zoomBy(factor, false);
           }
           this.labelsDirty = true;
         }

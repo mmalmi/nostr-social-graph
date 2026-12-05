@@ -2,10 +2,28 @@ import React, { useEffect, useMemo, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import FollowedBy from "../ui/FollowedBy";
+import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
 import { resolveDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
+
+const ABOUT_PREVIEW_CHARS = 160;
+
+function abbreviateAbout(raw: string, maxChars = ABOUT_PREVIEW_CHARS): {
+  preview: string;
+  truncated: boolean;
+} {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  const chars = Array.from(normalized);
+  if (chars.length <= maxChars) {
+    return { preview: normalized, truncated: false };
+  }
+  return {
+    preview: `${chars.slice(0, maxChars - 1).join("").trimEnd()}…`,
+    truncated: true,
+  };
+}
 
 interface ProfileCardProps {
   pubKey: string;
@@ -32,6 +50,10 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
 }) => {
   const [summary, setSummary] = useState<ProfileSummary | null>(null);
   const [copied, setCopied] = useState(false);
+  const [aboutExpanded, setAboutExpanded] = useState(false);
+  const [lookingUpFollows, setLookingUpFollows] = useState(false);
+
+  const normalizedPubKey = pubKey.toLowerCase();
 
   const npub = useMemo(() => {
     try {
@@ -48,13 +70,14 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
 
   useEffect(() => {
     setCopied(false);
-  }, [pubKey]);
+    setAboutExpanded(false);
+  }, [normalizedPubKey]);
 
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
     graphClient
-      .getProfileSummary(pubKey)
+      .getProfileSummary(normalizedPubKey)
       .then((res) => {
         if (!cancelled) setSummary(res);
       })
@@ -62,34 +85,76 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pubKey, currentUser, graphVersion, ready]);
+  }, [normalizedPubKey, currentUser, graphVersion, ready]);
 
-  // Lightweight live kind 0 & kind 3 refresh for the single viewed user
+  // Keep profile header & bio synced immediately when live kind 0 arrives from anywhere
   useEffect(() => {
-    if (!ready) return;
-    let cancelled = false;
-    const stop = fetchUserLiveFromRelays(pubKey, {
-      onProfile: async (liveProfile) => {
-        await graphClient.upsertProfile(liveProfile);
-        if (cancelled) return;
-        const fresh = await graphClient.getProfileSummary(pubKey);
-        if (!cancelled) setSummary(fresh);
-      },
-      onListEvent: async (event) => {
-        await graphClient.applyEvents([event]);
-      },
+    return graphClient.subscribeProfiles((profile) => {
+      if (profile.pubKey !== normalizedPubKey) return;
+      setSummary((prev) => {
+        if (!prev || prev.pubKey !== normalizedPubKey) return prev;
+        return {
+          ...prev,
+          profile: {
+            ...prev.profile,
+            name: profile.name || prev.profile.name,
+            nip05: profile.nip05 ?? prev.profile.nip05,
+            picture: profile.picture ?? prev.profile.picture,
+            about: profile.about ?? prev.profile.about,
+            website: profile.website ?? prev.profile.website,
+          },
+        };
+      });
     });
+  }, [normalizedPubKey]);
+
+  const summaryMatchesUser = summary !== null && summary.pubKey === normalizedPubKey;
+  const missingFollows = summaryMatchesUser && summary.followingCount === 0;
+
+  // Live kind 0 & kind 3 refresh from Nostr relays; force lookup if we don't have their follow list yet
+  useEffect(() => {
+    if (!ready || !summaryMatchesUser) return;
+    let cancelled = false;
+    if (missingFollows) {
+      setLookingUpFollows(true);
+    }
+    const stop = fetchUserLiveFromRelays(
+      normalizedPubKey,
+      {
+        onProfile: async (liveProfile) => {
+          await graphClient.upsertProfile(liveProfile);
+          if (cancelled) return;
+          const fresh = await graphClient.getProfileSummary(normalizedPubKey);
+          if (!cancelled) setSummary(fresh);
+        },
+        onListEvent: async (event) => {
+          await graphClient.applyEvents([event]);
+          if (cancelled) return;
+          const fresh = await graphClient.getProfileSummary(normalizedPubKey);
+          if (!cancelled) {
+            setSummary(fresh);
+            if (fresh.followingCount > 0) setLookingUpFollows(false);
+          }
+        },
+        onDone: () => {
+          if (!cancelled) setLookingUpFollows(false);
+        },
+      },
+      { force: missingFollows }
+    );
     return () => {
       cancelled = true;
+      setLookingUpFollows(false);
       stop();
     };
-  }, [pubKey, ready]);
+  }, [normalizedPubKey, ready, summaryMatchesUser, missingFollows]);
 
   const website = useMemo(() => {
     const raw = summary?.profile.website?.trim();
     if (!raw) return null;
     try {
-      const normalized = raw.startsWith("http://") || raw.startsWith("https://") ? raw : `https://${raw}`;
+      const normalized =
+        raw.startsWith("http://") || raw.startsWith("https://") ? raw : `https://${raw}`;
       return new URL(normalized).toString();
     } catch {
       return null;
@@ -97,6 +162,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   }, [summary?.profile.website]);
 
   const resolvedName = resolveDisplayName(summary?.profile.name, pubKey, summary?.profile.nip05);
+
+  const aboutInfo = useMemo(() => {
+    const raw = summary?.profile.about?.trim();
+    if (!raw) return null;
+    return abbreviateAbout(raw);
+  }, [summary?.profile.about]);
+
+  const hasFollows = summaryMatchesUser && summary.followingCount > 0;
+  const checkingFollows = !summaryMatchesUser || (!hasFollows && lookingUpFollows);
 
   const copyNpub = async () => {
     try {
@@ -112,7 +186,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     <div
       className={
         embedded
-          ? "flex flex-col gap-3.5 p-4"
+          ? "flex flex-col gap-3 p-4"
           : "flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
       }
     >
@@ -149,18 +223,33 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {pubKey !== currentUser ? (
+          {normalizedPubKey !== currentUser.toLowerCase() ? (
             <button
               type="button"
-              className="btn btn-xs sm:btn-sm rounded-full btn-primary"
+              disabled={!hasFollows}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
+                hasFollows
+                  ? "bg-violet-500/32 hover:bg-violet-500/45 border-violet-400/60 text-white cursor-pointer"
+                  : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
+              }`}
               onClick={viewAsSelectedUser}
+              title={
+                hasFollows
+                  ? "View graph from this user's perspective (also refreshes follow list)"
+                  : checkingFollows
+                    ? "Looking up follow list on Nostr…"
+                    : "No follow list found for this user"
+              }
             >
-              View as
+              {checkingFollows && (
+                <span className="loading loading-spinner loading-xs w-3 h-3" />
+              )}
+              <span>{checkingFollows ? "Checking…" : "View as"}</span>
             </button>
           ) : !isDefaultRoot ? (
             <button
               type="button"
-              className="btn btn-xs sm:btn-sm rounded-full btn-outline border-slate-600 text-slate-200 hover:bg-slate-800"
+              className="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
               onClick={onResetToDefault}
             >
               Reset
@@ -182,7 +271,43 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       </div>
 
-      {summary ? (
+      {/* Abbreviated profile description */}
+      {aboutInfo && (
+        <div className="text-xs leading-relaxed text-slate-300/90 break-words [overflow-wrap:anywhere]">
+          {aboutExpanded ? (
+            <span className="whitespace-pre-wrap">
+              {summary?.profile.about?.slice(0, 1500)}
+              {(summary?.profile.about?.length ?? 0) > 1500 && "…"}
+            </span>
+          ) : (
+            <span>{aboutInfo.preview}</span>
+          )}
+          {aboutInfo.truncated && (
+            <button
+              type="button"
+              onClick={() => setAboutExpanded((v) => !v)}
+              className="ml-1.5 text-violet-300 hover:text-violet-200 font-medium cursor-pointer"
+            >
+              {aboutExpanded ? "less" : "more"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {website && (
+        <div className="text-xs break-all -mt-1">
+          <a
+            className="link link-hover text-violet-300"
+            href={website}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {website.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+          </a>
+        </div>
+      )}
+
+      {summaryMatchesUser ? (
         <>
           <FollowedBy
             distance={summary.distance}
@@ -190,35 +315,58 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             followedByFriends={summary.followedByFriends}
           />
 
-          <div className="flex flex-row flex-wrap gap-2 items-center">
-            <div className="badge badge-neutral gap-1 py-3 px-3">
-              Following: <b>{summary.followingCount.toLocaleString()}</b>
-            </div>
-            <div className="badge badge-neutral gap-1 py-3 px-3">
-              Known followers: <b>{summary.followerCount.toLocaleString()}</b>
-            </div>
+          {/* Compact relationship & distance badges */}
+          <div className="flex flex-row flex-wrap gap-1.5 items-center">
             {summary.distance < 1000 && (
-              <div className="badge badge-outline gap-1 py-3 px-3">
-                Distance: <b>{summary.distance}</b>
+              <div className="px-2.5 py-0.5 rounded-full bg-slate-800/65 border border-slate-700/70 text-[11px] text-slate-200">
+                Distance: <b className="text-white">{summary.distance}°</b>
               </div>
             )}
-            {pubKey !== currentUser && summary.isFollowedByRoot && summary.isFollowingRoot ? (
-              <div className="badge badge-success badge-sm py-2.5 gap-1">↔ Mutual follow</div>
-            ) : pubKey !== currentUser && summary.isFollowedByRoot ? (
-              <div className="badge badge-info badge-sm py-2.5 gap-1">→ You follow</div>
+            {normalizedPubKey !== currentUser.toLowerCase() &&
+            summary.isFollowedByRoot &&
+            summary.isFollowingRoot ? (
+              <div className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[11px] font-medium text-emerald-200">
+                ↔ Mutual follow
+              </div>
+            ) : normalizedPubKey !== currentUser.toLowerCase() && summary.isFollowedByRoot ? (
+              <div className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200">
+                → You follow
+              </div>
             ) : summary.isFollowingRoot ? (
-              <div className="badge badge-warning badge-sm py-2.5 gap-1">← Follows you</div>
+              <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] font-medium text-amber-200">
+                ← Follows you
+              </div>
             ) : null}
             {summary.mutedByCount > 0 && (
-              <div className="badge badge-ghost badge-sm py-2.5">
+              <div className="px-2.5 py-0.5 rounded-full bg-slate-800/55 border border-slate-700/60 text-[11px] text-slate-400">
                 Muted by {summary.mutedByCount.toLocaleString()}
               </div>
             )}
             {summary.mutedByFriendsCount > 0 && (
-              <div className="badge badge-warning badge-sm py-2.5">
+              <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] text-amber-200">
                 Muted by {summary.mutedByFriendsCount} of your follows
               </div>
             )}
+          </div>
+
+          {/* Infinite horizontal-scrollable Following & Known followers strips (with counts preserved) */}
+          <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-800/75">
+            <FollowAvatarStrip
+              pubKey={normalizedPubKey}
+              relation="following"
+              label="Following"
+              totalCount={summary.followingCount}
+              graphVersion={graphVersion}
+              ready={ready}
+            />
+            <FollowAvatarStrip
+              pubKey={normalizedPubKey}
+              relation="followers"
+              label="Known followers"
+              totalCount={summary.followerCount}
+              graphVersion={graphVersion}
+              ready={ready}
+            />
           </div>
         </>
       ) : (
@@ -228,10 +376,10 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/75">
         <a
           href={`https://social.iris.to/${npub}`}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/10 hover:bg-primary/20 text-xs font-medium text-primary transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-500/20 hover:bg-violet-500/32 border border-violet-400/40 text-xs font-medium text-violet-200 transition-colors"
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -253,7 +401,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           type="button"
           onClick={copyNpub}
           title={`Copy ${npub}`}
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full bg-base-200/80 hover:bg-base-300/80 text-xs font-mono text-base-content/75 transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-700/65 text-xs font-mono text-slate-300 transition-colors cursor-pointer"
         >
           <span className="inline-grid">
             <span className={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>
@@ -267,7 +415,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             <svg
               viewBox="0 0 20 20"
               fill="currentColor"
-              className="w-3.5 h-3.5 text-success shrink-0"
+              className="w-3.5 h-3.5 text-emerald-400 shrink-0"
               aria-hidden="true"
             >
               <path
@@ -289,26 +437,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           )}
         </button>
       </div>
-
-      {website && (
-        <div className="text-xs break-all">
-          <a
-            className="link link-hover text-primary"
-            href={website}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {website.replace(/^https?:\/\//, "").replace(/\/$/, "")}
-          </a>
-        </div>
-      )}
-
-      {summary?.profile.about && (
-        <div className="text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-base-content/85">
-          {summary.profile.about.slice(0, 1500)}
-          {summary.profile.about.length > 1500 && "…"}
-        </div>
-      )}
     </div>
   );
 };

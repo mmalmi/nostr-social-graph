@@ -35,13 +35,11 @@ function SearchBox({
   profileCount,
   menuOpen = false,
   onToggleMenu,
-  onBrandClick,
 }: {
   onSelect?: (pubKey: string) => void;
   profileCount: number;
   menuOpen?: boolean;
   onToggleMenu?: () => void;
-  onBrandClick?: () => void;
 }) {
   const [searchResults, setSearchResults] = useState<SearchHit[]>([]);
   const [activeResult, setActiveResult] = useState(0);
@@ -138,15 +136,15 @@ function SearchBox({
 
   return (
     <div ref={containerRef} className="relative w-full pointer-events-auto">
-      <div className="flex items-center gap-1.5 h-11 md:h-12 rounded-full bg-[#0e1322]/92 border border-slate-700/80 shadow-xl backdrop-blur-xl px-1.5 focus-within:border-violet-500/75 transition-colors">
+      <div className="flex items-center gap-1.5 h-11 md:h-12 rounded-full bg-[#0e1322]/74 border border-slate-600/55 shadow-xl backdrop-blur-xl px-1.5 focus-within:border-violet-400/70 transition-colors">
         {onToggleMenu && (
           <button
             type="button"
             onClick={onToggleMenu}
             className={`inline-flex items-center justify-center w-8 h-8 md:w-9 md:h-9 rounded-full shrink-0 transition-colors cursor-pointer ${
               menuOpen
-                ? "bg-violet-600/30 text-violet-200"
-                : "text-slate-300 hover:bg-slate-800/90 hover:text-white"
+                ? "bg-violet-500/30 text-violet-100"
+                : "text-slate-300 hover:bg-slate-700/60 hover:text-white"
             }`}
             aria-label={menuOpen ? "Close menu" : "Explore and dataset menu"}
             title={menuOpen ? "Close menu" : "Explore & dataset stats"}
@@ -167,23 +165,9 @@ function SearchBox({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onBrandClick}
-          className="inline-flex items-center justify-center w-7 h-7 rounded-full shrink-0 hover:opacity-85 transition-opacity cursor-pointer"
-          title="Nostr Social Graph"
-          aria-label="Nostr Social Graph home"
-        >
-          <img
-            src={`${import.meta.env.BASE_URL}favicon.svg`}
-            alt=""
-            className="w-6 h-6 shrink-0"
-          />
-        </button>
-
         <input
           type="text"
-          className="flex-1 min-w-0 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none px-1"
+          className="flex-1 min-w-0 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none pl-1.5 pr-1"
           placeholder={
             profileCount > 0
               ? `Search ${profileCount >= 1000 ? `${Math.round(profileCount / 1000)}k` : profileCount} profiles or npub…`
@@ -216,7 +200,7 @@ function SearchBox({
       </div>
 
       {searchResults.length > 0 && (
-        <ul className="absolute left-0 right-0 top-full mt-2 rounded-2xl bg-[#0e1322]/96 border border-slate-700/85 shadow-2xl backdrop-blur-xl z-50 p-1.5 max-h-[min(60dvh,420px)] overflow-y-auto flex flex-col gap-0.5">
+        <ul className="absolute left-0 right-0 top-full mt-2 rounded-2xl bg-[#0e1322]/88 border border-slate-600/60 shadow-2xl backdrop-blur-xl z-50 p-1.5 max-h-[min(60dvh,420px)] overflow-y-auto flex flex-col gap-0.5">
           {searchResults.map((result, index) => {
             const resolved = resolveDisplayName(result.name, result.pubKey, result.nip05);
             return (

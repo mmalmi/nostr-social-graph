@@ -15,6 +15,7 @@ const MAX_PROFILE_CONTENT_BYTES = 256_000;
 export interface FetchUserLiveCallbacks {
   onProfile?: (profile: ProfileEntry) => void;
   onListEvent?: (event: NostrListEvent) => void;
+  onDone?: () => void;
 }
 
 export interface FetchUserLiveOptions {
@@ -64,6 +65,7 @@ export function fetchUserLiveFromRelays(
     (!options?.force && fetchedUsers.has(pk)) ||
     (typeof WebSocket === "undefined" && !options?.websocketImplementation)
   ) {
+    callbacks.onDone?.();
     return () => {};
   }
   if (!options?.force) {
@@ -92,6 +94,7 @@ export function fetchUserLiveFromRelays(
     const release = cleanupRuntime;
     cleanupRuntime = null;
     release?.();
+    callbacks.onDone?.();
   };
 
   void (async () => {

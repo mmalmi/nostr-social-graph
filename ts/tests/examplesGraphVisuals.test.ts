@@ -7,8 +7,14 @@ import {
 import {
   CLUSTER_PALETTE_RGB,
   computeFollowerStarSize,
+  distanceBrilliance,
   shadeColorByDistance,
 } from "../examples/src/graph/palette";
+import {
+  extractEventPreview,
+  parseBolt11Sats,
+} from "../examples/src/utils/liveActivityStream";
+import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 
 const SAMPLE_PUBKEY =
   "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
@@ -65,7 +71,7 @@ describe("follower-based star sizing", () => {
   });
 });
 
-describe("distance-modulated cluster coloring", () => {
+describe("distance-modulated cluster coloring & brilliance", () => {
   const luminance = ([r, g, b]: [number, number, number]) =>
     0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -85,5 +91,117 @@ describe("distance-modulated cluster coloring", () => {
         expect(c).toBeLessThanOrEqual(1);
       }
     }
+  });
+
+  it("steps down brilliance monotonically by follow distance", () => {
+    for (const mode of ["clusters", "distance"] as const) {
+      const b1 = distanceBrilliance(1, mode);
+      const b2 = distanceBrilliance(2, mode);
+      const b3 = distanceBrilliance(3, mode);
+      const b4 = distanceBrilliance(4, mode);
+      expect(b1).toBe(1);
+      expect(b1).toBeGreaterThan(b2);
+      expect(b2).toBeGreaterThan(b3);
+      expect(b3).toBeGreaterThan(b4);
+      expect(b4).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("live Nostr event preview extraction (iris-social kinds)", () => {
+  it("parses bolt11 sats amounts cleanly", () => {
+    expect(parseBolt11Sats("lnbc210n1p0example")).toBe(21);
+    expect(parseBolt11Sats("lnbc15u1p0example")).toBe(1500);
+    expect(parseBolt11Sats("lnbc1m1p0example")).toBe(100000);
+    expect(parseBolt11Sats("not-an-invoice")).toBeNull();
+  });
+
+  it("extracts compact previews & semantic icons for known event kinds", () => {
+    expect(
+      extractEventPreview({
+        kind: 1,
+        content: "gm nostr https://example.com/pic.png nostr:npub1g53mukxnjkcmr94fhryzkqutdz2ukq4ks0gvy5af25rgmwsl4ngq43drvk",
+        tags: [],
+      })
+    ).toEqual({ kind: 1, icon: "note", text: "gm nostr" });
+
+    expect(
+      extractEventPreview({
+        kind: 1,
+        content: "https://cdn.example.com/sunset.jpg",
+        tags: [],
+      })
+    ).toEqual({ kind: 1, icon: "note", text: "Photo" });
+
+    expect(
+      extractEventPreview({
+        kind: 9735,
+        content: "",
+        tags: [
+          ["bolt11", "lnbc210n1p0test"],
+          ["description", JSON.stringify({ content: "great post!" })],
+        ],
+      })
+    ).toEqual({ kind: 9735, icon: "zap", text: "21 sats · great post!" });
+
+    expect(
+      extractEventPreview({ kind: 7, content: "+", tags: [] })
+    ).toEqual({ kind: 7, icon: "reaction" });
+
+    expect(
+      extractEventPreview({ kind: 7, content: "🔥", tags: [] })
+    ).toEqual({ kind: 7, icon: "reaction", reactionEmoji: "🔥" });
+
+    expect(
+      extractEventPreview({
+        kind: 30023,
+        content: "long body...",
+        tags: [["title", "Decentralized Social Maps"]],
+      })
+    ).toEqual({ kind: 30023, icon: "article", text: "Decentralized Social Maps" });
+
+    expect(
+      extractEventPreview({
+        kind: 20,
+        content: "Helsinki harbor",
+        tags: [],
+      })
+    ).toEqual({ kind: 20, icon: "photo", text: "Helsinki harbor" });
+
+    expect(
+      extractEventPreview({
+        kind: 6,
+        content: JSON.stringify({ content: "Bitcoin fixes this" }),
+        tags: [],
+      })
+    ).toEqual({ kind: 6, icon: "repost", text: "Bitcoin fixes this" });
+  });
+});
+
+describe("CompactSocialGraph sorted relation pagination", () => {
+  it("orders relations by closeness (distance ascending) then follower count descending", () => {
+    const pk = (n: number) => n.toString(16).padStart(64, "0");
+    const root = pk(1);
+    const d1Popular = pk(2);
+    const d1Small = pk(3);
+    const d2Node = pk(4);
+    const d3Node = pk(5);
+
+    const g = CompactSocialGraph.empty(root);
+    g.applyEvent({ kind: 3, pubkey: root, created_at: 100, tags: [["p", d1Popular], ["p", d1Small]] });
+    g.applyEvent({ kind: 3, pubkey: d1Small, created_at: 100, tags: [["p", d1Popular], ["p", d2Node]] });
+    g.applyEvent({ kind: 3, pubkey: d2Node, created_at: 100, tags: [["p", d3Node], ["p", d1Popular]] });
+
+    // d2Node follows d3Node (dist 3) and d1Popular (dist 1) -> d1Popular must come before d3Node
+    const d2Follows = Array.from(g.getSortedRelationIds(d2Node, "following")).map((id) =>
+      g.strOf(id)
+    );
+    expect(d2Follows).toEqual([d1Popular, d3Node]);
+
+    // root follows d1Popular (3 followers) and d1Small (1 follower) -> d1Popular first
+    const rootFollows = Array.from(g.getSortedRelationIds(root, "following")).map((id) =>
+      g.strOf(id)
+    );
+    expect(rootFollows).toEqual([d1Popular, d1Small]);
   });
 });

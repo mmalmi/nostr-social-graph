@@ -8,6 +8,8 @@ import type {
   GraphStatusSnapshot,
   InitConfig,
   ProfileSummary,
+  RelationKind,
+  RelationsPage,
   VisualGraphPayload,
   WorkerRequest,
 } from "./protocol";
@@ -39,6 +41,8 @@ let lastBfsMs = 0;
 let versionCounter = 0;
 let activeAbort: AbortController | null = null;
 let cachedExplore: { root: string; version: number; buckets: ExploreBucket[] } | null = null;
+const relationCache = new Map<string, { root: string; version: number; ids: Uint32Array }>();
+const MAX_RELATION_CACHE = 8;
 let hashtreeSearchPromise: Promise<((q: string, limit: number) => Promise<SearchHit[]>) | null> | null = null;
 let profileInitPromise: Promise<void> | null = null;
 
@@ -325,6 +329,43 @@ function buildProfileSummary(pubKey: string): ProfileSummary {
   };
 }
 
+function buildRelationsPage(
+  pubKey: string,
+  relation: RelationKind,
+  offset: number,
+  limit: number
+): RelationsPage {
+  const pk = pubKey.toLowerCase();
+  const root = graph.getRoot();
+  const key = `${pk}:${relation}`;
+  let entry = relationCache.get(key);
+  if (!entry || entry.root !== root || entry.version !== versionCounter) {
+    const ids = graph.getSortedRelationIds(pk, relation);
+    if (relationCache.size >= MAX_RELATION_CACHE) {
+      const oldest = relationCache.keys().next().value;
+      if (oldest !== undefined) relationCache.delete(oldest);
+    }
+    entry = { root, version: versionCounter, ids };
+    relationCache.set(key, entry);
+  }
+  const total = entry.ids.length;
+  const start = Math.max(0, Math.min(total, Math.floor(offset)));
+  const end = Math.min(total, start + Math.max(1, Math.min(100, Math.floor(limit))));
+  const items = [];
+  for (let i = start; i < end; i++) {
+    const id = entry.ids[i];
+    const dist = graph.getDistanceById(id);
+    const fbfCount = dist === 2 ? graph.followedByFriendsSummaryById(id, 0).count : 0;
+    items.push({
+      ...entryForId(id),
+      distance: dist,
+      followerCount: graph.followerCountById(id),
+      followedByFriendsCount: fbfCount,
+    });
+  }
+  return { items, total, hasMore: end < total };
+}
+
 function buildExploreSummary(sampleCount: number, reshuffle = false): ExploreBucket[] {
   const root = graph.getRoot();
   if (!reshuffle && cachedExplore && cachedExplore.root === root && cachedExplore.version === versionCounter) {
@@ -594,6 +635,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         self.postMessage({ id: req.id, ok: true, result: buildProfileSummary(req.pubKey) });
         break;
       }
+      case "getRelationsPage": {
+        self.postMessage({
+          id: req.id,
+          ok: true,
+          result: buildRelationsPage(req.pubKey, req.relation, req.offset, req.limit),
+        });
+        break;
+      }
       case "getExploreSummary": {
         self.postMessage({
           id: req.id,
@@ -712,10 +761,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       case "upsertProfile": {
         profiles.upsertLiveProfile(req.profile);
-        if (req.profile.pubKey.toLowerCase() === graph.getRoot()) {
-          versionCounter++;
-          emitStatus();
-        }
+        emitStatus();
         self.postMessage({ id: req.id, ok: true, result: true });
         break;
       }

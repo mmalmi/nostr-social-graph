@@ -79,8 +79,28 @@ export function rgbTupleToCss(rgb: [number, number, number]): string {
 }
 
 /**
+ * Per-node brilliance / opacity curve by BFS follow distance from root.
+ * Hue-independent so blue and yellow clusters fade equally cleanly with distance.
+ */
+export function distanceBrilliance(
+  distance: number,
+  mode: "clusters" | "distance"
+): number {
+  if (mode === "clusters") {
+    if (distance <= 1) return 1.0;
+    if (distance === 2) return 0.58;
+    if (distance === 3) return 0.30;
+    return 0.18;
+  }
+  if (distance <= 1) return 1.0;
+  if (distance === 2) return 0.86;
+  if (distance === 3) return 0.70;
+  return 0.56;
+}
+
+/**
  * Modulate a cluster RGB color by BFS follow distance from root so direct follows (1°)
- * gleam brighter and crisper while deeper hops (3°–4°+) recede into softer twilight.
+ * shine as luminous foreground stars while deeper hops (3°–4°+) recede into deep twilight.
  */
 export function shadeColorByDistance(
   rgb: [number, number, number],
@@ -89,9 +109,9 @@ export function shadeColorByDistance(
   const [r, g, b] = rgb;
   if (distance <= 1) {
     return [
-      Math.min(1, r * 0.82 + 0.22),
-      Math.min(1, g * 0.82 + 0.22),
-      Math.min(1, b * 0.82 + 0.22),
+      Math.min(1, r * 0.62 + 0.38),
+      Math.min(1, g * 0.62 + 0.38),
+      Math.min(1, b * 0.62 + 0.38),
     ];
   }
   if (distance === 2) {
@@ -99,15 +119,15 @@ export function shadeColorByDistance(
   }
   if (distance === 3) {
     return [
-      r * 0.62 + 0.05,
-      g * 0.62 + 0.06,
-      b * 0.66 + 0.11,
+      r * 0.48 + 0.04,
+      g * 0.48 + 0.05,
+      b * 0.55 + 0.10,
     ];
   }
   return [
-    r * 0.44 + 0.06,
-    g * 0.44 + 0.07,
-    b * 0.50 + 0.13,
+    r * 0.32 + 0.04,
+    g * 0.32 + 0.05,
+    b * 0.40 + 0.10,
   ];
 }
 

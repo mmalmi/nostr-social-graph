@@ -184,8 +184,10 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
           <button
             type="button"
             disabled={isBusy}
-            className={`btn btn-sm rounded-full ${
-              status.datasetTier === "mobile" ? "btn-primary" : "btn-neutral"
+            className={`px-3 py-1.5 rounded-full text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50 ${
+              status.datasetTier === "mobile"
+                ? "bg-violet-500/32 border-violet-400/60 text-white"
+                : "bg-slate-800/60 border-slate-600/55 text-slate-200 hover:bg-slate-700/70"
             }`}
             onClick={() => void runAction("mobile", () => graphClient.loadPreset("mobile"))}
           >
@@ -194,8 +196,10 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
           <button
             type="button"
             disabled={isBusy}
-            className={`btn btn-sm rounded-full ${
-              status.datasetTier === "expanded" ? "btn-primary" : "btn-neutral"
+            className={`px-3 py-1.5 rounded-full text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50 ${
+              status.datasetTier === "expanded"
+                ? "bg-violet-500/32 border-violet-400/60 text-white"
+                : "bg-slate-800/60 border-slate-600/55 text-slate-200 hover:bg-slate-700/70"
             }`}
             onClick={() => void runAction("expanded", () => graphClient.loadPreset("expanded"))}
           >
@@ -204,7 +208,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         </div>
 
         {/* Full Nostr Graph (as large as possible!) */}
-        <div className="p-3 rounded-xl bg-violet-500/10 border border-violet-500/25 flex flex-col gap-2 mt-1">
+        <div className="p-3 rounded-xl bg-violet-500/12 border border-violet-400/30 backdrop-blur-md flex flex-col gap-2 mt-1">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
               <div className="text-sm font-semibold">Full Nostr Graph (Live Hashtree)</div>
@@ -215,7 +219,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
             <button
               type="button"
               disabled={isBusy}
-              className="btn btn-sm btn-primary rounded-full"
+              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-violet-500/32 hover:bg-violet-500/45 border border-violet-400/60 text-white backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50"
               onClick={() =>
                 void runAction("full", () => graphClient.loadFullSnapshot(includeProfiles))
               }

@@ -48,6 +48,20 @@ export interface ProfileSummary {
   profile: ProfileEntry;
 }
 
+export type RelationKind = "following" | "followers";
+
+export interface RelationUserItem extends ProfileEntry {
+  distance: number;
+  followerCount: number;
+  followedByFriendsCount: number;
+}
+
+export interface RelationsPage {
+  items: RelationUserItem[];
+  total: number;
+  hasMore: boolean;
+}
+
 export interface ExploreBucket {
   distance: number;
   count: number;
@@ -73,6 +87,14 @@ export type WorkerRequest =
   | { id: number; type: "init"; config: InitConfig }
   | { id: number; type: "setRoot"; root: string }
   | { id: number; type: "getProfileSummary"; pubKey: string }
+  | {
+      id: number;
+      type: "getRelationsPage";
+      pubKey: string;
+      relation: RelationKind;
+      offset: number;
+      limit: number;
+    }
   | { id: number; type: "getExploreSummary"; sampleCount: number; reshuffle?: boolean }
   | { id: number; type: "search"; query: string; limit: number }
   | { id: number; type: "extractVisualSubgraph"; options: VisualSubgraphOptions }

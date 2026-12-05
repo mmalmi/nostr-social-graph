@@ -1127,6 +1127,32 @@ export class CompactSocialGraph {
     return out;
   }
 
+  /**
+   * Collect all followed or follower node IDs for `pubKey`, ordered by closeness
+   * to the current root (follow distance ascending) then follower count descending.
+   */
+  getSortedRelationIds(pubKey: string, relation: "following" | "followers"): Uint32Array {
+    const id = this.idOf(pubKey);
+    if (id === -1) return new Uint32Array(0);
+    const ids: number[] = [];
+    if (relation === "following") {
+      this.forEachFollowedId(id, (tid) => ids.push(tid));
+    } else {
+      this.forEachFollowerId(id, (fid) => ids.push(fid));
+    }
+    if (ids.length <= 1) return Uint32Array.from(ids);
+
+    const dist = this.distances;
+    const distLen = dist.length;
+    ids.sort((a, b) => {
+      const da = a < distLen ? dist[a] : 1000;
+      const db = b < distLen ? dist[b] : 1000;
+      if (da !== db) return da - db;
+      return this.followerCountById(b) - this.followerCountById(a);
+    });
+    return Uint32Array.from(ids);
+  }
+
   /** Top followed users at a given distance (used for meaningful previews). */
   topUsersAtDistance(distance: number, count: number): number[] {
     if (distance < 0 || distance > this.maxDistance) return [];

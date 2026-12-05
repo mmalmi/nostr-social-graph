@@ -11,6 +11,7 @@ import {
 } from "nostr-pubsub";
 import { verifyEvent as verifyNostrEventFast, warmupVerifier } from "nostr-pubsub/verify";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import type { ProfileEntry } from "../worker/protocol";
 
 export type LiveStreamMode = "live" | "all" | "p2p" | "off";
 export type LiveEventCategory = "note" | "zap" | "reaction" | "repost" | "other";
@@ -24,14 +25,40 @@ export interface LiveActivityStats {
   p2pMatched: number;
 }
 
+export type LiveEventIcon =
+  | "note"
+  | "photo"
+  | "video"
+  | "article"
+  | "listing"
+  | "zap"
+  | "reaction"
+  | "repost"
+  | "follow"
+  | "other";
+
+export interface LiveEventPreview {
+  kind: number;
+  icon: LiveEventIcon;
+  text?: string;
+  reactionEmoji?: string;
+}
+
 export interface LiveActivityCallbacks {
-  onTwinkle: (nodeIndex: number, category: LiveEventCategory, fromP2P: boolean) => void;
+  onTwinkle: (
+    nodeIndex: number,
+    category: LiveEventCategory,
+    fromP2P: boolean,
+    preview?: LiveEventPreview
+  ) => void;
   onMention: (
     srcIndex: number,
     dstIndex: number,
     category: LiveEventCategory,
-    fromP2P: boolean
+    fromP2P: boolean,
+    preview?: LiveEventPreview
   ) => void;
+  onProfile?: (profile: ProfileEntry) => void;
   onStats?: (stats: LiveActivityStats) => void;
 }
 
@@ -52,8 +79,9 @@ const P2P_DISCOVERY_RELAYS = [
 ];
 
 const P2P_DISCOVERY_APP = "iris-social-v1";
-const SOCIAL_LIVE_KINDS = [1, 6, 7, 16, 20, 1111, 9735, 30023];
-const P2P_ALLOWED_KINDS = [0, 1, 3, 6, 7, 16, 20, 1111, 9735, 30023, 37195];
+const SOCIAL_LIVE_KINDS = [0, 1, 6, 7, 16, 20, 21, 22, 1111, 9735, 30023, 30402];
+const P2P_ALLOWED_KINDS = [0, 1, 3, 6, 7, 16, 20, 21, 22, 1111, 9735, 30023, 30402, 37195];
+const MAX_PROFILE_CONTENT_BYTES = 256_000;
 const MAX_SEEN_IDS = 2_048;
 const MAX_TARGETS_PER_EVENT = 3;
 const MAX_QUEUE_DEPTH = 48;
@@ -71,8 +99,211 @@ export function classifyEventCategory(kind: number): LiveEventCategory {
   if (kind === 9735) return "zap";
   if (kind === 7) return "reaction";
   if (kind === 6 || kind === 16) return "repost";
-  if (kind === 1 || kind === 1111 || kind === 20 || kind === 30023) return "note";
+  if (
+    kind === 1 ||
+    kind === 1111 ||
+    kind === 20 ||
+    kind === 21 ||
+    kind === 22 ||
+    kind === 30023 ||
+    kind === 30024 ||
+    kind === 30402
+  ) {
+    return "note";
+  }
   return "other";
+}
+
+function truncatePreview(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  return chars.length > maxChars ? chars.slice(0, maxChars - 1).join("").trimEnd() + "…" : text;
+}
+
+function findTagValue(tags: readonly string[][] | undefined, names: readonly string[]): string {
+  if (!Array.isArray(tags)) return "";
+  for (let i = 0; i < tags.length; i++) {
+    const t = tags[i];
+    if (Array.isArray(t) && names.includes(t[0]) && typeof t[1] === "string" && t[1].trim()) {
+      return t[1].trim();
+    }
+  }
+  return "";
+}
+
+/** Lightweight bolt11 HRP amount parser (returns integer sats or null). */
+export function parseBolt11Sats(invoice: string): number | null {
+  const norm = invoice.trim().toLowerCase();
+  const sep = norm.lastIndexOf("1");
+  if (sep < 5) return null;
+  const match = norm.slice(0, sep).match(/^ln(?:bc|tb|bcrt|sb)(\d+)([munp]?)$/);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  if (!Number.isSafeInteger(amount) || amount <= 0) return null;
+  let millisats: number;
+  switch (match[2]) {
+    case "m":
+      millisats = amount * 100_000_000;
+      break;
+    case "u":
+      millisats = amount * 100_000;
+      break;
+    case "n":
+      millisats = amount * 100;
+      break;
+    case "p":
+      millisats = amount % 10 === 0 ? amount / 10 : 0;
+      break;
+    default:
+      millisats = amount * 100_000_000_000;
+  }
+  const sats = Math.floor(millisats / 1000);
+  return sats > 0 ? sats : null;
+}
+
+function formatCompactSats(sats: number): string {
+  if (sats >= 1_000_000) return `${(sats / 1_000_000).toFixed(1)}M sats`;
+  if (sats >= 10_000) return `${Math.round(sats / 1_000)}k sats`;
+  if (sats >= 1_000) return `${(sats / 1_000).toFixed(1).replace(/\.0$/, "")}k sats`;
+  return `${sats} sats`;
+}
+
+function cleanSnippet(raw: string, maxChars = 46): string | undefined {
+  if (!raw) return undefined;
+  const hasImage = /https?:\/\/\S+\.(?:jpg|jpeg|png|webp|gif|avif)(?:\?\S*)?/i.test(raw);
+  const hasVideo = /https?:\/\/\S+\.(?:mp4|mov|webm|m3u8)(?:\?\S*)?/i.test(raw);
+
+  // Strip nostr: bech32 references and bare URLs when readable text exists beside them
+  const withoutRefs = raw
+    .replace(/(?:nostr:)?(?:npub|nprofile|note|nevent|naddr)1[a-z0-9]{20,}/gi, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (withoutRefs) {
+    return truncatePreview(withoutRefs, maxChars);
+  }
+  if (hasVideo) return "Video";
+  if (hasImage) return "Photo";
+  const urlMatch = raw.match(/https?:\/\/([^/\s]+)/i);
+  if (urlMatch?.[1]) return truncatePreview(urlMatch[1].replace(/^www\./i, ""), maxChars);
+  return undefined;
+}
+
+/**
+ * Extract a tiny, human-readable preview & semantic icon for known Nostr event kinds
+ * (aligned with iris-social: kinds 1, 6, 7, 16, 20, 21, 22, 1111, 9735, 30023, 30024, 30402, 3).
+ */
+export function extractEventPreview(
+  ev: Pick<NostrEvent, "kind" | "content" | "tags">
+): LiveEventPreview {
+  const content = typeof ev.content === "string" ? ev.content : "";
+  const tags = Array.isArray(ev.tags) ? ev.tags : [];
+
+  if (ev.kind === 9735) {
+    const bolt11 = findTagValue(tags, ["bolt11"]);
+    const sats = bolt11 ? parseBolt11Sats(bolt11) : null;
+    let comment = "";
+    const desc = findTagValue(tags, ["description"]);
+    if (desc && desc.length < 16_000) {
+      try {
+        const parsed = JSON.parse(desc) as { content?: unknown };
+        if (typeof parsed.content === "string") {
+          comment = cleanSnippet(parsed.content, 30) ?? "";
+        }
+      } catch {
+        // ignore malformed zap request JSON
+      }
+    }
+    const satsStr = sats ? formatCompactSats(sats) : "";
+    const text = satsStr && comment ? `${satsStr} · ${comment}` : satsStr || comment || undefined;
+    return { kind: ev.kind, icon: "zap", text };
+  }
+
+  if (ev.kind === 7) {
+    const trimmed = content.trim();
+    if (!trimmed || trimmed === "+") {
+      return { kind: ev.kind, icon: "reaction" };
+    }
+    if (trimmed === "-") {
+      return { kind: ev.kind, icon: "reaction", reactionEmoji: "👎" };
+    }
+    // Custom emoji shortcodes like :pepe: fall back to heart; actual unicode emoji renders directly
+    if (!/^:[a-z0-9_+-]+:$/i.test(trimmed) && Array.from(trimmed).length <= 4) {
+      return { kind: ev.kind, icon: "reaction", reactionEmoji: trimmed };
+    }
+    return { kind: ev.kind, icon: "reaction" };
+  }
+
+  if (ev.kind === 6 || ev.kind === 16) {
+    let snippet: string | undefined;
+    const trimmed = content.trim();
+    if (trimmed.startsWith("{") && trimmed.length < 32_000) {
+      try {
+        const inner = JSON.parse(trimmed) as { content?: unknown };
+        if (typeof inner.content === "string") {
+          snippet = cleanSnippet(inner.content, 40);
+        }
+      } catch {
+        // ignore malformed embedded repost JSON
+      }
+    }
+    return { kind: ev.kind, icon: "repost", text: snippet };
+  }
+
+  if (ev.kind === 20) {
+    const title = findTagValue(tags, ["title", "alt"]);
+    return {
+      kind: ev.kind,
+      icon: "photo",
+      text: (title ? truncatePreview(title, 44) : cleanSnippet(content, 44)) || "Photo",
+    };
+  }
+
+  if (ev.kind === 21 || ev.kind === 22) {
+    const title = findTagValue(tags, ["title", "alt"]);
+    return {
+      kind: ev.kind,
+      icon: "video",
+      text: (title ? truncatePreview(title, 44) : cleanSnippet(content, 44)) || "Video",
+    };
+  }
+
+  if (ev.kind === 30023 || ev.kind === 30024) {
+    const title = findTagValue(tags, ["title", "summary"]);
+    return {
+      kind: ev.kind,
+      icon: "article",
+      text: (title ? truncatePreview(title, 46) : cleanSnippet(content, 46)) || "Article",
+    };
+  }
+
+  if (ev.kind === 30402) {
+    const title = findTagValue(tags, ["title"]);
+    const priceTag = tags.find((t) => Array.isArray(t) && t[0] === "price" && t[1]);
+    const priceStr = priceTag ? [priceTag[1], priceTag[2]].filter(Boolean).join(" ") : "";
+    const text =
+      title && priceStr
+        ? truncatePreview(`${title} (${priceStr})`, 46)
+        : title
+          ? truncatePreview(title, 46)
+          : cleanSnippet(content, 46) || "Listing";
+    return { kind: ev.kind, icon: "listing", text };
+  }
+
+  if (ev.kind === 1 || ev.kind === 1111) {
+    const subject = findTagValue(tags, ["subject", "title"]);
+    return {
+      kind: ev.kind,
+      icon: "note",
+      text: subject ? truncatePreview(subject, 46) : cleanSnippet(content, 46),
+    };
+  }
+
+  if (ev.kind === 3) {
+    return { kind: ev.kind, icon: "follow", text: "updated follows" };
+  }
+
+  return { kind: ev.kind, icon: "other", text: `kind ${ev.kind}` };
 }
 
 /**
@@ -138,8 +369,21 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 type QueuedEffect =
-  | { type: "twinkle"; nodeIdx: number; category: LiveEventCategory; fromP2P: boolean }
-  | { type: "mention"; srcIdx: number; dstIdx: number; category: LiveEventCategory; fromP2P: boolean };
+  | {
+      type: "twinkle";
+      nodeIdx: number;
+      category: LiveEventCategory;
+      fromP2P: boolean;
+      preview: LiveEventPreview;
+    }
+  | {
+      type: "mention";
+      srcIdx: number;
+      dstIdx: number;
+      category: LiveEventCategory;
+      fromP2P: boolean;
+      preview: LiveEventPreview;
+    };
 
 /**
  * Live Nostr activity visualizer backed by nostr-pubsub (`NostrRuntime`) across
@@ -371,7 +615,41 @@ export class LiveNostrActivityStream {
 
     const { sender, mentions } = extractEventActors(ev);
     const senderIdx = sender ? (map.get(sender) ?? -1) : -1;
+
+    // Live kind 0 profile metadata: update local cache & graph labels without cluttering twinkle bursts
+    if (ev.kind === 0) {
+      if (
+        senderIdx >= 0 &&
+        typeof ev.content === "string" &&
+        ev.content.length <= MAX_PROFILE_CONTENT_BYTES
+      ) {
+        try {
+          const parsed = JSON.parse(ev.content) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const record = parsed as Record<string, unknown>;
+            const name =
+              (typeof record.display_name === "string" && record.display_name.trim()) ||
+              (typeof record.name === "string" && record.name.trim()) ||
+              (typeof record.username === "string" && record.username.trim()) ||
+              "";
+            this.callbacks.onProfile?.({
+              pubKey: sender,
+              name,
+              nip05: typeof record.nip05 === "string" ? record.nip05 : undefined,
+              picture: typeof record.picture === "string" ? record.picture : undefined,
+              about: typeof record.about === "string" ? record.about : undefined,
+              website: typeof record.website === "string" ? record.website : undefined,
+            });
+          }
+        } catch {
+          // ignore malformed kind 0 JSON
+        }
+      }
+      return;
+    }
+
     const category = classifyEventCategory(ev.kind);
+    const preview = extractEventPreview(ev);
     const fromP2P = !source.startsWith("ws://") && !source.startsWith("wss://");
 
     const visibleTargets: number[] = [];
@@ -392,18 +670,19 @@ export class LiveNostrActivityStream {
           dstIdx: visibleTargets[i],
           category,
           fromP2P,
+          preview,
         });
       }
     } else if (senderIdx >= 0) {
       // Author has no #p recipient in the graph -> twinkle their star
       this.totalMatched++;
       if (fromP2P) this.p2pMatched++;
-      this.enqueue({ type: "twinkle", nodeIdx: senderIdx, category, fromP2P });
+      this.enqueue({ type: "twinkle", nodeIdx: senderIdx, category, fromP2P, preview });
     } else if (visibleTargets.length > 0) {
       // External author mentioned/zapped a star in our graph -> twinkle the recipient star
       this.totalMatched++;
       if (fromP2P) this.p2pMatched++;
-      this.enqueue({ type: "twinkle", nodeIdx: visibleTargets[0], category, fromP2P });
+      this.enqueue({ type: "twinkle", nodeIdx: visibleTargets[0], category, fromP2P, preview });
     }
   }
 
@@ -418,9 +697,15 @@ export class LiveNostrActivityStream {
     const item = this.queue.shift();
     if (!item) return;
     if (item.type === "mention") {
-      this.callbacks.onMention(item.srcIdx, item.dstIdx, item.category, item.fromP2P);
+      this.callbacks.onMention(
+        item.srcIdx,
+        item.dstIdx,
+        item.category,
+        item.fromP2P,
+        item.preview
+      );
     } else {
-      this.callbacks.onTwinkle(item.nodeIdx, item.category, item.fromP2P);
+      this.callbacks.onTwinkle(item.nodeIdx, item.category, item.fromP2P, item.preview);
     }
   }
 
