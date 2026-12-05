@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import FollowedBy from "../ui/FollowedBy";
-import { formatDisplayName } from "../utils/coolName";
+import { resolveDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
@@ -13,6 +13,8 @@ interface ProfileCardProps {
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
+  embedded?: boolean;
+  onClose?: () => void;
   viewAsSelectedUser: () => void;
   onResetToDefault: () => void;
 }
@@ -23,6 +25,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   isDefaultRoot,
   graphVersion,
   ready,
+  embedded = false,
+  onClose,
   viewAsSelectedUser,
   onResetToDefault,
 }) => {
@@ -92,7 +96,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     }
   }, [summary?.profile.website]);
 
-  const displayName = formatDisplayName(summary?.profile.name, pubKey, summary?.profile.nip05);
+  const resolvedName = resolveDisplayName(summary?.profile.name, pubKey, summary?.profile.nip05);
 
   const copyNpub = async () => {
     try {
@@ -105,11 +109,17 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm">
-      <div className="flex flex-row gap-4 justify-between items-center flex-wrap">
-        <div className="flex flex-row gap-3.5 items-center min-w-0">
+    <div
+      className={
+        embedded
+          ? "flex flex-col gap-3.5 p-4"
+          : "flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
+      }
+    >
+      <div className="flex flex-row gap-2.5 justify-between items-start">
+        <div className="flex flex-row gap-3 items-center min-w-0">
           <Avatar
-            width={52}
+            width={48}
             pubKey={pubKey}
             name={summary?.profile.name}
             picture={summary?.profile.picture}
@@ -117,31 +127,59 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             followedByFriendsCount={summary?.followedByFriendsCount}
           />
           <div className="min-w-0">
-            <div className="font-semibold text-lg truncate">{displayName}</div>
+            <div
+              className={`text-base sm:text-lg truncate ${
+                resolvedName.isPlaceholder
+                  ? "italic font-normal text-slate-400"
+                  : "font-semibold text-slate-100"
+              }`}
+              title={
+                resolvedName.isPlaceholder
+                  ? `${resolvedName.text} (generated placeholder name)`
+                  : resolvedName.text
+              }
+            >
+              {resolvedName.text}
+            </div>
             {summary?.profile.nip05 && (
-              <div className="text-xs text-base-content/55 truncate">
+              <div className="text-xs text-slate-400 truncate">
                 {summary.profile.nip05}
               </div>
             )}
           </div>
         </div>
-        {pubKey !== currentUser ? (
-          <button
-            type="button"
-            className="btn btn-sm rounded-full btn-primary"
-            onClick={viewAsSelectedUser}
-          >
-            View as
-          </button>
-        ) : !isDefaultRoot ? (
-          <button
-            type="button"
-            className="btn btn-sm rounded-full btn-outline"
-            onClick={onResetToDefault}
-          >
-            Reset to default
-          </button>
-        ) : null}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {pubKey !== currentUser ? (
+            <button
+              type="button"
+              className="btn btn-xs sm:btn-sm rounded-full btn-primary"
+              onClick={viewAsSelectedUser}
+            >
+              View as
+            </button>
+          ) : !isDefaultRoot ? (
+            <button
+              type="button"
+              className="btn btn-xs sm:btn-sm rounded-full btn-outline border-slate-600 text-slate-200 hover:bg-slate-800"
+              onClick={onResetToDefault}
+            >
+              Reset
+            </button>
+          ) : null}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+              aria-label="Close profile"
+              title="Close (Esc)"
+            >
+              <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+              </svg>
+            </button>
+          )}
+        </div>
       </div>
 
       {summary ? (

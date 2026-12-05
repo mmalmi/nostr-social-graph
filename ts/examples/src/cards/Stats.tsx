@@ -19,7 +19,10 @@ function formatDate(unixSeconds: number | null): string {
   }
 }
 
-const Stats: React.FC<{ status: GraphStatusSnapshot }> = ({ status }) => {
+const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
+  status,
+  embedded = false,
+}) => {
   const [includeProfiles, setIncludeProfiles] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -74,7 +77,13 @@ const Stats: React.FC<{ status: GraphStatusSnapshot }> = ({ status }) => {
   const fullProfilesMB = formatMB(status.fullProfileDataBytes);
 
   return (
-    <div className="flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm">
+    <div
+      className={
+        embedded
+          ? "flex flex-col gap-4"
+          : "flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
+      }
+    >
       <div className="flex flex-row justify-between items-center gap-2">
         <span className="uppercase text-xs text-base-content/55 font-bold tracking-wider">
           Stored Graph Data
@@ -239,7 +248,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot }> = ({ status }) => {
       </div>
 
       {/* Local binary file operations */}
-      <div className="flex flex-wrap gap-2 pt-1 border-t border-base-200">
+      <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800/80">
         <button
           type="button"
           disabled={!status.ready || isBusy}

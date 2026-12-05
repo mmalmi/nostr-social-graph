@@ -3,7 +3,7 @@ import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
-import { formatDisplayName } from "../utils/coolName";
+import { resolveDisplayName } from "../utils/coolName";
 import {
   DISTANCE_PALETTE_CSS,
   EDGE_INCOMING_CSS,
@@ -27,10 +27,12 @@ interface LiveWhisperItem {
   srcIdx: number;
   srcPubKey: string;
   srcName: string;
+  srcIsPlaceholder: boolean;
   srcPicture: string | null;
   dstIdx?: number;
   dstPubKey?: string;
   dstName?: string;
+  dstIsPlaceholder?: boolean;
   dstPicture?: string | null;
 }
 
@@ -48,16 +50,22 @@ const LIVE_CATEGORY_META: Record<
 const LIVE_WHISPER_TTL_MS = 9_000;
 const LIVE_WHISPER_MAX = 3;
 
+export type MobileSheetState = "closed" | "compact" | "expanded";
+
 interface NetworkGraphProps {
   rootPubKey: string;
   selectedPubKey: string;
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
-  fillHeight?: boolean;
+  leftPanelOpen?: boolean;
+  mobileSheetState?: MobileSheetState;
+  headerLeft?: React.ReactNode;
+  headerRight?: React.ReactNode;
   onSelectUser: (pubKey: string) => void;
   onViewAsUser: (pubKey: string) => void;
   onResetToDefault: () => void;
+  onClickBackground?: () => void;
 }
 
 const NODE_LIMIT_OPTIONS = [1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000] as const;
@@ -73,16 +81,25 @@ function formatCompact(n: number): string {
   return String(n);
 }
 
+const CHIP_BASE =
+  "shrink-0 whitespace-nowrap h-8 px-2.5 rounded-full text-xs font-medium border shadow-md backdrop-blur-md transition-colors cursor-pointer flex items-center gap-1.5";
+const CHIP_INACTIVE =
+  "bg-[#0e1322]/88 border-slate-700/80 text-slate-200 hover:bg-slate-800/95 hover:text-white";
+
 const NetworkGraph: React.FC<NetworkGraphProps> = ({
   rootPubKey,
   selectedPubKey,
   isDefaultRoot,
   graphVersion,
   ready,
-  fillHeight = false,
+  leftPanelOpen = false,
+  mobileSheetState = "closed",
+  headerLeft,
+  headerRight,
   onSelectUser,
   onViewAsUser,
   onResetToDefault,
+  onClickBackground,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -94,8 +111,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const runIdRef = useRef(0);
   const lastGraphClickPubKeyRef = useRef<string | null>(null);
   const prevSyncedPubKeyRef = useRef<string>(selectedPubKey);
+  const whisperHoveredRef = useRef(false);
 
-  const [fullscreen, setFullscreen] = useState(false);
   const [showDistance, setShowDistance] = useState(2);
   const [nodeLimit, setNodeLimit] = useState<number>(defaultNodeLimit);
   const [direction, setDirection] = useState<GraphDirection>("outbound");
@@ -128,6 +145,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   const onSelectRef = useRef(onSelectUser);
   onSelectRef.current = onSelectUser;
+  const onClickBackgroundRef = useRef(onClickBackground);
+  onClickBackgroundRef.current = onClickBackground;
 
   // Mount WebGL renderer & layout worker once
   useEffect(() => {
@@ -142,6 +161,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           lastGraphClickPubKeyRef.current = d.pubKeys[index];
           onSelectRef.current(d.pubKeys[index]);
         }
+      },
+      onClickBackground: () => {
+        onClickBackgroundRef.current?.();
       },
       onSelectionChange: (index) => {
         setHasSelection(index >= 0);
@@ -186,31 +208,35 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     };
   }, []);
 
-  // Resize on fullscreen change + Escape clears spotlight first, then exits fullscreen
+  // Escape clears spotlight first, then closes active selection / overlay panel
   useEffect(() => {
-    const id = requestAnimationFrame(() => rendererRef.current?.resize());
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (spotlight) {
         rendererRef.current?.clearSpotlight();
       } else if (hasSelection) {
         rendererRef.current?.clearSelection();
-      } else if (fullscreen) {
-        setFullscreen(false);
+        onClickBackgroundRef.current?.();
+      } else {
+        onClickBackgroundRef.current?.();
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => {
-      cancelAnimationFrame(id);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [fullscreen, spotlight, hasSelection]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [spotlight, hasSelection]);
 
-  // Sync external active-user selection (clicks on Explore / ProfileCard / SearchBox) into graph
+  // Sync external active-user selection (Search / Explore / URL / Close card) into graph
   useEffect(() => {
     const prev = prevSyncedPubKeyRef.current;
     prevSyncedPubKeyRef.current = selectedPubKey;
-    if (!selectedPubKey || selectedPubKey === prev) return;
+    if (selectedPubKey === prev) return;
+
+    if (!selectedPubKey) {
+      rendererRef.current?.clearSelection();
+      return;
+    }
 
     if (lastGraphClickPubKeyRef.current === selectedPubKey) {
       lastGraphClickPubKeyRef.current = null;
@@ -219,7 +245,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
     if (selectedPubKey === rootPubKey) {
       rendererRef.current?.clearSpotlight();
-      rendererRef.current?.resetCamera();
     } else {
       rendererRef.current?.setSelectedPubKey(selectedPubKey, true);
     }
@@ -238,10 +263,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     rendererRef.current?.setShowAvatars(showAvatars);
   }, [showAvatars]);
 
-  // Auto-expire old live whisper items so the corner stays completely empty when quiet
+  // Auto-expire old live whisper items (paused while cursor hovers the whisper strip)
   useEffect(() => {
     if (liveFeed.length === 0) return;
     const timer = setInterval(() => {
+      if (whisperHoveredRef.current) return;
       const cutoff = Date.now() - LIVE_WHISPER_TTL_MS;
       setLiveFeed((prev) => {
         const next = prev.filter((item) => item.ts > cutoff);
@@ -277,21 +303,23 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       category: LiveEventCategory,
       dstIdx?: number
     ) => {
+      if (whisperHoveredRef.current) return;
       const d = graphDataRef.current;
       if (!d || !d.pubKeys[srcIdx]) return;
       const srcPubKey = d.pubKeys[srcIdx];
-      const srcName = formatDisplayName(d.names[srcIdx], srcPubKey, d.nip05s[srcIdx]);
+      const srcResolved = resolveDisplayName(d.names[srcIdx], srcPubKey, d.nip05s[srcIdx]);
       const srcPicture = d.pictures[srcIdx] ?? null;
       const hasDst = dstIdx !== undefined && Boolean(d.pubKeys[dstIdx]);
       const dstPubKey = hasDst ? d.pubKeys[dstIdx!] : undefined;
-      const dstName = hasDst
-        ? formatDisplayName(d.names[dstIdx!], dstPubKey!, d.nip05s[dstIdx!])
+      const dstResolved = hasDst
+        ? resolveDisplayName(d.names[dstIdx!], dstPubKey!, d.nip05s[dstIdx!])
         : undefined;
       const dstPicture = hasDst ? (d.pictures[dstIdx!] ?? null) : undefined;
       const now = Date.now();
       const id = ++liveFeedSeqRef.current;
 
       setLiveFeed((prev) => {
+        if (whisperHoveredRef.current) return prev;
         const filtered = prev.filter(
           (item) =>
             now - item.ts < LIVE_WHISPER_TTL_MS &&
@@ -304,11 +332,13 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             category,
             srcIdx,
             srcPubKey,
-            srcName,
+            srcName: srcResolved.text,
+            srcIsPlaceholder: srcResolved.isPlaceholder,
             srcPicture,
             dstIdx: hasDst ? dstIdx : undefined,
             dstPubKey,
-            dstName,
+            dstName: dstResolved?.text,
+            dstIsPlaceholder: dstResolved?.isPlaceholder,
             dstPicture,
           },
           ...filtered,
@@ -323,22 +353,22 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (!stream) {
           stream = new LiveNostrActivityStream({
             onTwinkle: (nodeIdx, category, fromP2P) => {
-              const meta = LIVE_CATEGORY_META[category];
+              const catMeta = LIVE_CATEGORY_META[category];
               rendererRef.current?.triggerTwinkle(
                 nodeIdx,
                 LIVE_CATEGORY_RGB[category],
                 fromP2P ? 1.25 : 1.0,
-                meta.glyph
+                catMeta.glyph
               );
               pushWhisper(nodeIdx, category);
             },
             onMention: (srcIdx, dstIdx, category) => {
-              const meta = LIVE_CATEGORY_META[category];
+              const catMeta = LIVE_CATEGORY_META[category];
               rendererRef.current?.triggerMention(
                 srcIdx,
                 dstIdx,
                 LIVE_CATEGORY_RGB[category],
-                meta.glyph
+                catMeta.glyph
               );
               pushWhisper(srcIdx, category, dstIdx);
             },
@@ -380,7 +410,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         maxDistance: showDistance,
         nodeLimit,
         direction,
-        focusPubKey: selectedPubKey,
+        focusPubKey: selectedPubKey || rootPubKey,
       })
       .then((payload) => {
         if (cancelled || myRunId !== runIdRef.current) return;
@@ -388,6 +418,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         graphDataRef.current = payload;
         rendererRef.current?.clearLiveEffects();
         rendererRef.current?.setGraph(payload);
+        if (selectedPubKey && selectedPubKey !== rootPubKey) {
+          rendererRef.current?.setSelectedPubKey(selectedPubKey, false);
+        }
         liveStreamRef.current?.setGraphIndex(payload.pubKeys);
         setLiveFeed([]);
         setMeta({
@@ -433,7 +466,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const handleNodeLimitChange = useCallback(
     (nextLimit: number) => {
       setNodeLimit(nextLimit);
-      // Automatically expand hop degree when user requests more nodes than current degree holds
       let availableAtCurrent = 0;
       for (let d = 0; d <= showDistance && d < meta.userCountByDistance.length; d++) {
         availableAtCurrent += meta.userCountByDistance[d] ?? 0;
@@ -480,362 +512,453 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     []
   );
 
+  const handleWhisperMouseEnter = useCallback(() => {
+    whisperHoveredRef.current = true;
+  }, []);
+
+  const handleWhisperMouseLeave = useCallback(() => {
+    whisperHoveredRef.current = false;
+    const minTs = Date.now() - (LIVE_WHISPER_TTL_MS - 2400);
+    setLiveFeed((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.ts < minTs) {
+          changed = true;
+          return { ...item, ts: minTs };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
   const directionLabel =
     direction === "outbound" ? "Follows" : direction === "mutual" ? "Mutual" : "All links";
 
   const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
+  const desktopLeftShift = leftPanelOpen ? "md:left-[348px] xl:left-[376px]" : "md:left-4";
+  const hideOnMobileSheet = mobileSheetState !== "closed" ? "hidden md:flex" : "flex";
 
-  return (
-    <div
-      className={
-        fullscreen
-          ? "fixed inset-0 z-50 flex flex-col bg-[#090b13] text-slate-100"
-          : `flex flex-col rounded-2xl overflow-hidden bg-[#090b13] text-slate-100 border border-base-300/60 shadow-lg ${
-              fillHeight ? "h-[460px] sm:h-[520px] lg:h-[calc(100vh-112px)] lg:min-h-[580px]" : ""
-            }`
-      }
-    >
-      {/* Top control bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d111d]/95 border-b border-slate-800/80 text-xs shrink-0">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="uppercase tracking-wider font-bold text-slate-400 mr-1">
-            Graph
-          </span>
-          <div className="flex items-center gap-1" title="Degrees of separation">
-            {meta.userCountByDistance.map((count, d) => {
-              if (d === 0 || count <= 0 || d > 4) return null;
-              const active = showDistance === d;
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setShowDistance(d)}
-                  className={`px-2 py-1 rounded-md font-medium transition-colors flex items-center gap-1 ${
-                    active
-                      ? "bg-violet-600 text-white"
-                      : "bg-slate-800/90 text-slate-300 hover:bg-slate-700"
-                  }`}
-                >
-                  <span
-                    className="inline-block w-2 h-2 rounded-full"
-                    style={{ backgroundColor: DISTANCE_PALETTE_CSS[Math.min(d, 5)] }}
-                  />
-                  <span>{d}°</span>
-                  <span className="opacity-75 hidden sm:inline">({formatCompact(count)})</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <select
-            aria-label="Node render limit"
-            value={nodeLimit}
-            onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
-            className="bg-slate-800 text-slate-200 rounded-md px-2 py-1 border border-slate-700 focus:outline-none focus:border-violet-500"
-          >
-            {NODE_LIMIT_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>
-                {formatCompact(opt)} nodes
-              </option>
-            ))}
-          </select>
-
+  const controlChips = (
+    <>
+      {meta.userCountByDistance.map((count, d) => {
+        if (d === 0 || count <= 0 || d > 4) return null;
+        const active = showDistance === d;
+        return (
           <button
+            key={d}
             type="button"
-            onClick={cycleDirection}
-            className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-            title="Cycle edge type: Follows / Mutual / All links"
-          >
-            {directionLabel}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setColorMode((m) => (m === "clusters" ? "distance" : "clusters"))}
-            className={`px-2 py-1 rounded-md border ${
-              colorMode === "clusters"
-                ? "bg-emerald-600/25 border-emerald-500/50 text-emerald-200"
-                : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
+            onClick={() => setShowDistance(d)}
+            className={`${CHIP_BASE} ${
+              active
+                ? "bg-violet-600/95 border-violet-400/70 text-white"
+                : CHIP_INACTIVE
             }`}
-            title="Toggle color mode: Community clusters vs Follow distance"
-          >
-            {colorMode === "clusters" ? "Clusters" : "Distance"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowAvatars((v) => !v)}
-            className={`px-2 py-1 rounded-md border ${
-              showAvatars
-                ? "bg-sky-600/25 border-sky-500/50 text-sky-200"
-                : "bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700"
-            }`}
-            title="Show round 2D avatars on zoom and selection"
-          >
-            Avatars
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIs3D((v) => !v)}
-            className={`px-2 py-1 rounded-md border ${
-              is3D
-                ? "bg-violet-600/30 border-violet-500/60 text-violet-200"
-                : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
-            }`}
-            title={
-              is3D
-                ? "Switch to 2D map view (pan & zoom to cursor)"
-                : "Switch to 3D free-fly view (scroll to fly through graph, drag to look, WASD/QE to fly)"
-            }
-          >
-            {is3D ? "3D" : "2D"}
-          </button>
-
-          <button
-            type="button"
-            onClick={cycleLiveMode}
-            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 ${
-              liveMode === "p2p"
-                ? "bg-violet-600/25 border-violet-500/55 text-violet-200"
-                : liveActive
-                  ? "bg-cyan-600/25 border-cyan-500/50 text-cyan-200"
-                  : "bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700"
-            }`}
-            title="Live Nostr activity via nostr-pubsub (click to cycle: Live social → All relay events → P2P only → Off). Comets = #p mentions, star twinkles = standalone events. Cyan: notes · Gold: zaps · Rose: reactions · Emerald: reposts."
+            title={`Show up to ${d}° follow distance (${count.toLocaleString()} accounts)`}
           >
             <span
-              className={`inline-block w-1.5 h-1.5 rounded-full ${
-                !liveActive
-                  ? "bg-slate-500"
-                  : liveConnected
-                    ? liveMode === "p2p"
-                      ? "bg-violet-400 animate-pulse"
-                      : "bg-emerald-400 animate-pulse"
-                    : "bg-amber-400 animate-pulse"
-              }`}
+              className="inline-block w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: DISTANCE_PALETTE_CSS[Math.min(d, 5)] }}
             />
-            <span>{liveButtonLabel}</span>
+            <span>{d}°</span>
+            <span className="opacity-75 hidden 2xl:inline">{formatCompact(count)}</span>
           </button>
+        );
+      })}
 
-          <button
-            type="button"
-            onClick={() => setPaused((v) => !v)}
-            className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-            title={paused ? "Resume simulation" : "Pause simulation"}
-          >
-            {paused ? "Play" : settled ? "Settled" : "Pause"}
-          </button>
+      <button
+        type="button"
+        onClick={() => setColorMode((m) => (m === "clusters" ? "distance" : "clusters"))}
+        className={`${CHIP_BASE} ${
+          colorMode === "clusters"
+            ? "bg-emerald-950/85 border-emerald-500/55 text-emerald-200 hover:bg-emerald-900/90"
+            : "bg-sky-950/85 border-sky-500/55 text-sky-200 hover:bg-sky-900/90"
+        }`}
+        title={
+          colorMode === "clusters"
+            ? "Colored by community cluster (brightness = follow distance). Click for pure follow-distance colors."
+            : "Colored by follow distance from root. Click for community clusters."
+        }
+      >
+        {colorMode === "clusters" ? "Clusters" : "Distance"}
+      </button>
 
-          <button
-            type="button"
-            onClick={() => rendererRef.current?.resetCamera()}
-            className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-            title="Reset camera view"
-          >
-            Fit
-          </button>
+      <button
+        type="button"
+        onClick={cycleLiveMode}
+        className={`${CHIP_BASE} ${
+          liveMode === "p2p"
+            ? "bg-violet-950/85 border-violet-500/60 text-violet-200"
+            : liveActive
+              ? "bg-cyan-950/85 border-cyan-500/55 text-cyan-200"
+              : CHIP_INACTIVE
+        }`}
+        title="Live Nostr activity via nostr-pubsub (click to cycle: Live → All → P2P → Off)"
+      >
+        <span
+          className={`inline-block w-1.5 h-1.5 rounded-full ${
+            !liveActive
+              ? "bg-slate-500"
+              : liveConnected
+                ? liveMode === "p2p"
+                  ? "bg-violet-400 animate-pulse"
+                  : "bg-emerald-400 animate-pulse"
+                : "bg-amber-400 animate-pulse"
+          }`}
+        />
+        <span>{liveButtonLabel}</span>
+      </button>
 
-          <button
-            type="button"
-            onClick={() => setFullscreen((v) => !v)}
-            className="px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white font-medium"
-            title={fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen graph"}
-          >
-            {fullscreen ? "Close" : "Fullscreen"}
-          </button>
+      <button
+        type="button"
+        onClick={() => setIs3D((v) => !v)}
+        className={`${CHIP_BASE} ${
+          is3D
+            ? "bg-violet-950/90 border-violet-500/60 text-violet-200"
+            : CHIP_INACTIVE
+        }`}
+        title={
+          is3D
+            ? "Switch to 2D map view (pan & zoom to cursor)"
+            : "Switch to 3D free-fly view (scroll to fly, drag to look, WASD/QE)"
+        }
+      >
+        {is3D ? "3D" : "2D"}
+      </button>
+
+      <select
+        aria-label="Node render limit"
+        value={nodeLimit}
+        onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
+        className="shrink-0 h-8 px-2.5 rounded-full text-xs font-medium bg-[#0e1322]/88 border border-slate-700/80 text-slate-200 shadow-md backdrop-blur-md focus:outline-none focus:border-violet-500 cursor-pointer"
+      >
+        {NODE_LIMIT_OPTIONS.map((opt) => (
+          <option key={opt} value={opt} className="bg-slate-900 text-slate-100">
+            {formatCompact(opt)}
+          </option>
+        ))}
+      </select>
+
+      <button
+        type="button"
+        onClick={cycleDirection}
+        className={`${CHIP_BASE} ${CHIP_INACTIVE}`}
+        title="Cycle edge filter: Follows / Mutual / All links"
+      >
+        {directionLabel}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setShowAvatars((v) => !v)}
+        className={`${CHIP_BASE} ${
+          showAvatars
+            ? "bg-sky-950/80 border-sky-500/50 text-sky-200 hover:bg-sky-900/85"
+            : CHIP_INACTIVE
+        }`}
+        title="Cross-fade stars into round avatars when zooming in"
+      >
+        Avatars
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setPaused((v) => !v)}
+        className={`${CHIP_BASE} ${CHIP_INACTIVE}`}
+        title={paused ? "Resume force layout" : "Pause force layout"}
+      >
+        {paused ? "Play" : settled ? "Settled" : "Pause"}
+      </button>
+    </>
+  );
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none">
+      {/* Full-viewport interactive WebGL + Canvas2D overlay */}
+      <div ref={containerRef} className="absolute inset-0">
+        <canvas ref={glCanvasRef} className="absolute inset-0 block" />
+        <canvas ref={labelCanvasRef} className="absolute inset-0 block touch-none" />
+      </div>
+
+      {/* Floating Google-Maps / Iris-Maps style Top Bar (1-row desktop, 2-row mobile) */}
+      <div className="pointer-events-none absolute top-0 inset-x-0 z-40 pt-[max(0.65rem,env(safe-area-inset-top))] md:pt-3.5 px-3 md:px-4">
+        <div className="flex flex-wrap md:flex-nowrap items-center gap-x-2 gap-y-2 md:gap-2.5">
+          <div className="order-1 flex-1 min-w-0 md:flex-none md:w-[320px] xl:w-[348px] md:shrink-0">
+            {headerLeft}
+          </div>
+          <div className="order-2 md:order-3 shrink-0 flex items-center gap-1.5">
+            {headerRight}
+          </div>
+          <div className="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            {controlChips}
+          </div>
         </div>
       </div>
 
-      {/* WebGL + Overlay viewport */}
-      <div
-        ref={containerRef}
-        className={`relative w-full select-none ${
-          fullscreen || fillHeight ? "flex-1 min-h-0" : "h-[440px] sm:h-[520px]"
-        }`}
-      >
-        <canvas ref={glCanvasRef} className="absolute inset-0 block" />
-        <canvas ref={labelCanvasRef} className="absolute inset-0 block touch-none" />
-
-        {(!ready || extracting) && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#090b13]/65 pointer-events-none">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 border border-slate-700 text-xs text-slate-300">
-              <span className="loading loading-spinner loading-xs text-violet-400" />
-              <span>{!ready ? "Loading graph…" : "Building subgraph…"}</span>
-            </div>
+      {/* Loading / subgraph building indicator */}
+      {(!ready || extracting) && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/55 pointer-events-none">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#0e1322]/92 border border-slate-700/80 text-xs text-slate-200 shadow-xl backdrop-blur-md">
+            <span className="loading loading-spinner loading-xs text-violet-400" />
+            <span>{!ready ? "Loading graph…" : "Building subgraph…"}</span>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Helpful empty-graph recovery when current perspective root has 0 known follows */}
-        {isEmptyGraph && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/75 p-4">
-            <div className="max-w-sm rounded-2xl bg-slate-900/95 border border-slate-700/90 p-5 text-center shadow-2xl flex flex-col items-center gap-3">
-              <div className="text-sm font-semibold text-white">
-                No follows found for this perspective
-              </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                This user follows 0 known accounts in the loaded snapshot. Switch back to the
-                default graph perspective or search for another user above.
-              </p>
-              {!isDefaultRoot && (
-                <button
-                  type="button"
-                  onClick={onResetToDefault}
-                  className="px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition-colors"
-                >
-                  Reset to default graph
-                </button>
-              )}
+      {/* Empty-graph recovery */}
+      {isEmptyGraph && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/75 p-4">
+          <div className="max-w-sm rounded-2xl bg-[#0e1322]/95 border border-slate-700/90 p-5 text-center shadow-2xl backdrop-blur-xl flex flex-col items-center gap-3">
+            <div className="text-sm font-semibold text-white">
+              No follows found for this perspective
             </div>
-          </div>
-        )}
-
-        {/* Compact clickable live activity whisper (auto-hides when spotlight connections pill is open) */}
-        {liveActive && !spotlight && !isEmptyGraph && liveFeed.length > 0 && (
-          <div className="pointer-events-none absolute bottom-10 left-3 z-20 flex flex-col items-start gap-1 max-w-[calc(100%-24px)]">
-            {liveFeed.map((item, idx) => {
-              const cat = LIVE_CATEGORY_META[item.category];
-              const rowOpacity = idx === 0 ? "opacity-95" : idx === 1 ? "opacity-80" : "opacity-60";
-              return (
-                <div
-                  key={item.id}
-                  className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-slate-950/78 border border-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 shadow-sm backdrop-blur-sm transition-opacity max-w-full ${rowOpacity}`}
-                >
-                  <span
-                    className="shrink-0 leading-none font-semibold"
-                    style={{ color: cat.color }}
-                    title={cat.title}
-                  >
-                    {cat.glyph || "•"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
-                    className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Avatar
-                      width={16}
-                      pubKey={item.srcPubKey}
-                      name={item.srcName}
-                      picture={item.srcPicture ?? undefined}
-                      showBadge={false}
-                      showTooltip={false}
-                    />
-                    <span className="truncate max-w-[115px] font-medium">{item.srcName}</span>
-                  </button>
-                  {item.dstPubKey && item.dstName && item.dstIdx !== undefined && (
-                    <>
-                      <span className="text-slate-500 shrink-0">→</span>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
-                        className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
-                      >
-                        <Avatar
-                          width={16}
-                          pubKey={item.dstPubKey}
-                          name={item.dstName}
-                          picture={item.dstPicture ?? undefined}
-                          showBadge={false}
-                          showTooltip={false}
-                        />
-                        <span className="truncate max-w-[115px] font-medium">{item.dstName}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Click-spotlight directed connection summary pill */}
-        {spotlight && !isEmptyGraph && (
-          <div className="absolute bottom-10 left-3 z-20 flex flex-wrap items-center gap-2.5 rounded-xl bg-slate-950/92 border border-slate-700/90 px-3 py-2 text-xs shadow-xl backdrop-blur-sm max-w-[calc(100%-24px)]">
-            <Avatar
-              width={26}
-              pubKey={spotlight.pubKey}
-              name={spotlight.name}
-              picture={spotlight.picture}
-              showBadge={false}
-              showTooltip={false}
-            />
-            <span className="font-semibold text-white max-w-[140px] truncate">
-              {spotlight.name}
-            </span>
-            <div className="flex items-center gap-2.5 text-[11px] text-slate-300">
-              <span
-                className="flex items-center gap-1"
-                title="Two-way mutual follow (solid line with opposing arrowheads)"
-              >
-                <span className="font-bold leading-none" style={{ color: EDGE_MUTUAL_CSS }}>
-                  ↔
-                </span>
-                {spotlight.mutualCount} mutual
-              </span>
-              <span
-                className="flex items-center gap-1"
-                title="One-way outgoing follow (dashed line with arrow out)"
-              >
-                <span className="font-bold leading-none" style={{ color: EDGE_OUTGOING_CSS }}>
-                  →
-                </span>
-                {spotlight.outgoingCount} following
-              </span>
-              <span
-                className="flex items-center gap-1"
-                title="One-way incoming follower (dashed line with arrow in)"
-              >
-                <span className="font-bold leading-none" style={{ color: EDGE_INCOMING_CSS }}>
-                  ←
-                </span>
-                {spotlight.incomingCount} followers
-              </span>
-            </div>
-            {spotlight.pubKey !== rootPubKey && (
+            <p className="text-xs text-slate-400 leading-relaxed">
+              This user follows 0 known accounts in the loaded snapshot. Switch back to the
+              default graph perspective or search for another user above.
+            </p>
+            {!isDefaultRoot && (
               <button
                 type="button"
-                onClick={() => onViewAsUser(spotlight.pubKey)}
-                className="px-2 py-0.5 rounded-md bg-violet-600/85 hover:bg-violet-500 text-white text-[11px] font-medium"
+                onClick={onResetToDefault}
+                className="px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition-colors cursor-pointer"
               >
-                View as
+                Reset to default graph
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Compact clickable live activity whisper (pinned while hovered; shifts cleanly around overlay panel) */}
+      {liveActive && !spotlight && !isEmptyGraph && liveFeed.length > 0 && (
+        <div
+          onMouseEnter={handleWhisperMouseEnter}
+          onMouseLeave={handleWhisperMouseLeave}
+          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 ${desktopLeftShift} z-20 flex-col items-start gap-1 max-w-[calc(100%-5rem)] md:max-w-[min(420px,calc(100%-460px))] transition-[left] duration-200`}
+        >
+          {liveFeed.map((item, idx) => {
+            const cat = LIVE_CATEGORY_META[item.category];
+            const rowOpacity = idx === 0 ? "opacity-95" : idx === 1 ? "opacity-82" : "opacity-65";
+            return (
+              <div
+                key={item.id}
+                className={`inline-flex items-center gap-1.5 rounded-full bg-[#0c1120]/85 border border-slate-700/75 px-2.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md transition-opacity max-w-full hover:opacity-100 hover:border-slate-500/80 ${rowOpacity}`}
+              >
+                <span
+                  className="shrink-0 leading-none font-semibold"
+                  style={{ color: cat.color }}
+                  title={cat.title}
+                >
+                  {cat.glyph || "•"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
+                  className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
+                >
+                  <Avatar
+                    width={16}
+                    pubKey={item.srcPubKey}
+                    name={item.srcName}
+                    picture={item.srcPicture ?? undefined}
+                    showBadge={false}
+                    showTooltip={false}
+                  />
+                  <span
+                    className={`truncate max-w-[120px] ${
+                      item.srcIsPlaceholder
+                        ? "italic font-normal text-slate-400"
+                        : "font-medium text-slate-100"
+                    }`}
+                  >
+                    {item.srcName}
+                  </span>
+                </button>
+                {item.dstPubKey && item.dstName && item.dstIdx !== undefined && (
+                  <>
+                    <span className="text-slate-500 shrink-0">→</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
+                      className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Avatar
+                        width={16}
+                        pubKey={item.dstPubKey}
+                        name={item.dstName}
+                        picture={item.dstPicture ?? undefined}
+                        showBadge={false}
+                        showTooltip={false}
+                      />
+                      <span
+                        className={`truncate max-w-[120px] ${
+                          item.dstIsPlaceholder
+                            ? "italic font-normal text-slate-400"
+                            : "font-medium text-slate-100"
+                        }`}
+                      >
+                        {item.dstName}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Click-spotlight directed connection summary pill */}
+      {spotlight && !isEmptyGraph && (
+        <div
+          className={`${hideOnMobileSheet} absolute bottom-11 left-3 ${desktopLeftShift} z-20 flex-wrap items-center gap-2.5 rounded-2xl bg-[#0d1220]/92 border border-slate-700/85 px-3 py-2 text-xs shadow-2xl backdrop-blur-xl max-w-[calc(100%-5rem)] transition-[left] duration-200`}
+        >
+          <Avatar
+            width={26}
+            pubKey={spotlight.pubKey}
+            name={spotlight.name}
+            picture={spotlight.picture}
+            showBadge={false}
+            showTooltip={false}
+          />
+          <span
+            className={`max-w-[150px] truncate ${
+              spotlight.isPlaceholder
+                ? "italic font-normal text-slate-300"
+                : "font-semibold text-white"
+            }`}
+          >
+            {spotlight.name}
+          </span>
+          <div className="flex items-center gap-2.5 text-[11px] text-slate-300">
+            <span
+              className="flex items-center gap-1"
+              title="Two-way mutual follow (solid line with opposing arrowheads)"
+            >
+              <span className="font-bold leading-none" style={{ color: EDGE_MUTUAL_CSS }}>
+                ↔
+              </span>
+              {spotlight.mutualCount} mutual
+            </span>
+            <span
+              className="flex items-center gap-1"
+              title="One-way outgoing follow (dashed line with arrow out)"
+            >
+              <span className="font-bold leading-none" style={{ color: EDGE_OUTGOING_CSS }}>
+                →
+              </span>
+              {spotlight.outgoingCount} following
+            </span>
+            <span
+              className="flex items-center gap-1"
+              title="One-way incoming follower (dashed line with arrow in)"
+            >
+              <span className="font-bold leading-none" style={{ color: EDGE_INCOMING_CSS }}>
+                ←
+              </span>
+              {spotlight.incomingCount} followers
+            </span>
+          </div>
+          {spotlight.pubKey !== rootPubKey && (
             <button
               type="button"
-              onClick={() => rendererRef.current?.clearSpotlight()}
-              className="px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
-              title="Clear highlight (Esc)"
-              aria-label="Clear highlight"
+              onClick={() => onViewAsUser(spotlight.pubKey)}
+              className="px-2.5 py-0.5 rounded-full bg-violet-600/90 hover:bg-violet-500 text-white text-[11px] font-medium cursor-pointer"
             >
-              ✕
+              View as
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => rendererRef.current?.clearSpotlight()}
+            className="px-1.5 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
+            title="Clear highlight (Esc)"
+            aria-label="Clear highlight"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
-        {/* Compact bottom status + hint */}
-        <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-          <div className="bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 truncate">
-            {meta.nodeCount.toLocaleString()} nodes · {formatCompact(meta.edgeCount)} links
-            {colorMode === "clusters" && clusterCount > 1 ? ` · ${clusterCount} clusters` : ""}
-            {liveActive && liveStats
-              ? `${liveStats.connectedRelays > 0 ? ` · ${liveStats.connectedRelays} relays` : ""}${
-                  liveStats.peerCount > 0 ? ` · ${liveStats.peerCount} P2P` : ""
-                }${liveStats.totalMatched > 0 ? ` · ${liveStats.totalMatched} live` : ""}`
-              : ""}
-            {fps > 0 ? ` · ${fps} fps` : ""}
-          </div>
-          <div className="hidden lg:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
-            {spotlight
-              ? "Click again to zoom · Esc to clear"
-              : hasSelection
-                ? "Click again for links · Esc to clear"
-                : is3D
-                  ? "Scroll fly · Drag look · WASD/QE fly · Shift boost"
-                  : "Click select · 2nd links · 3rd zoom · WASD pan"}
-          </div>
+      {/* Floating Maps-style Bottom-Right Zoom & Fit Controls */}
+      <div
+        className={`absolute right-3 md:right-4 z-20 flex-col items-center gap-2 transition-[bottom] duration-200 ${
+          mobileSheetState === "expanded"
+            ? "hidden md:flex md:bottom-11"
+            : mobileSheetState === "compact"
+              ? "flex bottom-[calc(44dvh+0.75rem)] md:bottom-11"
+              : "flex bottom-11"
+        }`}
+      >
+        <div className="flex flex-col rounded-2xl bg-[#0e1322]/90 border border-slate-700/80 shadow-xl backdrop-blur-xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => rendererRef.current?.zoomBy(0.72)}
+            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+            aria-label="Zoom in"
+            title="Zoom in"
+          >
+            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+              <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
+            </svg>
+          </button>
+          <div className="h-px bg-slate-700/70" />
+          <button
+            type="button"
+            onClick={() => rendererRef.current?.zoomBy(1.38)}
+            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+            aria-label="Zoom out"
+            title="Zoom out"
+          >
+            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+              <path
+                fillRule="evenodd"
+                d="M4 10a.75.75 0 01.75-.75h10.5a.75.75 0 010 1.5H4.75A.75.75 0 014 10z"
+                clipRule="evenodd"
+              />
+            </svg>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => rendererRef.current?.resetCamera()}
+          className="w-10 h-10 rounded-full bg-[#0e1322]/90 border border-slate-700/80 shadow-xl backdrop-blur-xl flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+          aria-label="Fit graph to view"
+          title="Recenter & fit graph"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+            <path
+              fillRule="evenodd"
+              d="M10 2a.75.75 0 01.75.75v1.31a6.002 6.002 0 015.19 5.19h1.31a.75.75 0 010 1.5h-1.31a6.002 6.002 0 01-5.19 5.19v1.31a.75.75 0 01-1.5 0v-1.31a6.002 6.002 0 01-5.19-5.19H2.75a.75.75 0 010-1.5h1.31a6.002 6.002 0 015.19-5.19V2.75A.75.75 0 0110 2zm0 3.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9zm0 2.5a2 2 0 100 4 2 2 0 000-4z"
+              clipRule="evenodd"
+            />
+          </svg>
+        </button>
+      </div>
+
+      {/* Compact bottom status + keyboard hint */}
+      <div
+        className={`${hideOnMobileSheet} pointer-events-none absolute bottom-2.5 left-3 ${desktopLeftShift} right-3 md:right-4 z-10 items-center justify-between gap-2 text-[11px] text-slate-400 transition-[left] duration-200`}
+      >
+        <div className="bg-[#0c1120]/80 px-2.5 py-1 rounded-full border border-slate-800/80 backdrop-blur-sm truncate">
+          {meta.nodeCount.toLocaleString()} stars · {formatCompact(meta.edgeCount)} links
+          {colorMode === "clusters" && clusterCount > 1 ? ` · ${clusterCount} clusters` : ""}
+          {liveActive && liveStats
+            ? `${liveStats.connectedRelays > 0 ? ` · ${liveStats.connectedRelays} relays` : ""}${
+                liveStats.peerCount > 0 ? ` · ${liveStats.peerCount} P2P` : ""
+              }${liveStats.totalMatched > 0 ? ` · ${liveStats.totalMatched} live` : ""}`
+            : ""}
+          {fps > 0 ? ` · ${fps} fps` : ""}
+        </div>
+        <div className="hidden lg:block bg-[#0c1120]/80 px-2.5 py-1 rounded-full border border-slate-800/80 backdrop-blur-sm shrink-0">
+          {spotlight
+            ? "Click again to zoom · Esc to clear"
+            : hasSelection
+              ? "Click again for links · Esc to clear"
+              : is3D
+                ? "Scroll fly · Drag look · WASD/QE fly · Shift boost"
+                : "Click select · 2nd links · 3rd zoom · WASD pan"}
         </div>
       </div>
     </div>

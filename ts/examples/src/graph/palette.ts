@@ -73,3 +73,60 @@ export function colorForClusterCss(clusterId: number): string {
   }
   return CLUSTER_OTHER_CSS;
 }
+
+export function rgbTupleToCss(rgb: [number, number, number]): string {
+  return `rgb(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)})`;
+}
+
+/**
+ * Modulate a cluster RGB color by BFS follow distance from root so direct follows (1°)
+ * gleam brighter and crisper while deeper hops (3°–4°+) recede into softer twilight.
+ */
+export function shadeColorByDistance(
+  rgb: [number, number, number],
+  distance: number
+): [number, number, number] {
+  const [r, g, b] = rgb;
+  if (distance <= 1) {
+    return [
+      Math.min(1, r * 0.82 + 0.22),
+      Math.min(1, g * 0.82 + 0.22),
+      Math.min(1, b * 0.82 + 0.22),
+    ];
+  }
+  if (distance === 2) {
+    return [r, g, b];
+  }
+  if (distance === 3) {
+    return [
+      r * 0.62 + 0.05,
+      g * 0.62 + 0.06,
+      b * 0.66 + 0.11,
+    ];
+  }
+  return [
+    r * 0.44 + 0.06,
+    g * 0.44 + 0.07,
+    b * 0.50 + 0.13,
+  ];
+}
+
+/**
+ * Map a user's follower count to a base star diameter (in logical px at 1x overview).
+ * Produces an astronomical magnitude hierarchy from delicate ~1.75px pinpoints (0–5 followers)
+ * to gleaming ~14–18px major stars (100k+ followers), with gentle upward scaling on small graphs.
+ */
+export function computeFollowerStarSize(
+  followers: number,
+  isRoot: boolean,
+  maxFollowers: number
+): number {
+  const safeF = Math.max(0, followers);
+  const logF = Math.log10(safeF + 1);
+  const maxLogF = Math.log10(Math.max(1, maxFollowers) + 1);
+  const norm = maxLogF > 0.5 && maxLogF < 4.5 ? 4.5 / Math.max(1.8, maxLogF) : 1.0;
+  const effLog = logF * norm;
+  const base = 1.75 + 0.56 * Math.pow(effLog, 1.92);
+  const clamped = Math.max(1.75, Math.min(19.5, base));
+  return isRoot ? Math.max(clamped, 12.5) : clamped;
+}

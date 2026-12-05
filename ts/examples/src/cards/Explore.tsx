@@ -12,6 +12,7 @@ interface ExploreProps {
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
+  embedded?: boolean;
   onResetToDefault: () => void;
 }
 
@@ -23,6 +24,7 @@ const Explore: React.FC<ExploreProps> = ({
   isDefaultRoot,
   graphVersion,
   ready,
+  embedded = false,
   onResetToDefault,
 }) => {
   const [buckets, setBuckets] = useState<ExploreBucket[]>([]);
@@ -42,7 +44,13 @@ const Explore: React.FC<ExploreProps> = ({
   }, [pubKey, graphVersion, ready, loadBuckets]);
 
   return (
-    <div className="flex flex-col gap-3 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm">
+    <div
+      className={
+        embedded
+          ? "flex flex-col gap-3"
+          : "flex flex-col gap-3 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
+      }
+    >
       <div className="flex flex-row justify-between items-center gap-2">
         <span className="uppercase text-xs text-base-content/55 font-bold tracking-wider">
           Your graph by follow distance
@@ -80,7 +88,7 @@ const Explore: React.FC<ExploreProps> = ({
           )}
         </div>
       ) : (
-        <div className="divide-y divide-base-200">
+        <div className="divide-y divide-slate-800/80">
           {buckets.map((b) => (
             <div
               key={b.distance}

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BrowserRouter as Router, Route, Routes, useParams, useNavigate, Link } from "react-router-dom";
+import { BrowserRouter as Router, Route, Routes, useParams, useNavigate } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import SearchBox from "./ui/SearchBox";
 import ProfileCard from "./cards/ProfileCard";
@@ -7,13 +7,14 @@ import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
 import { Avatar } from "./ui/Avatar";
 import useLocalStorage from "./hooks/useLocalStorage";
-import { formatDisplayName } from "./utils/coolName";
+import { resolveDisplayName } from "./utils/coolName";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
   LOCALSTORAGE_PUBLICKEY,
   graphClient,
 } from "./worker/graphClient";
 import type { GraphStatusSnapshot, ProfileSummary } from "./worker/protocol";
+import type { MobileSheetState } from "./cards/NetworkGraph";
 
 const NetworkGraph = lazy(() => import("./cards/NetworkGraph"));
 
@@ -31,6 +32,9 @@ function decodeRouteUser(param?: string): string | null {
   }
   return null;
 }
+
+type PanelMode = "none" | "profile" | "menu";
+type MenuTab = "explore" | "data";
 
 const Main = () => {
   const { selectedUser: paramSelectedUser } = useParams();
@@ -52,7 +56,20 @@ const Main = () => {
     [paramSelectedUser]
   );
 
-  const activePubKey = selectedUser ?? normalizedViewAs;
+  const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
+  const [menuTab, setMenuTab] = useState<MenuTab>("explore");
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const sheetDragStartYRef = useRef<number | null>(null);
+
+  // Open profile overlay automatically whenever a user route is selected; close if route cleared to /
+  useEffect(() => {
+    if (selectedUser) {
+      setPanelMode("profile");
+      setSheetExpanded(false);
+    } else {
+      setPanelMode((prev) => (prev === "profile" ? "none" : prev));
+    }
+  }, [selectedUser]);
 
   useEffect(() => {
     const unsubscribe = graphClient.subscribe(setStatus);
@@ -68,7 +85,6 @@ const Main = () => {
   }, [normalizedViewAs, status.ready, status.root]);
 
   // Auto-recover on initial page load if stale localStorage points to an unknown/0-follow pubkey
-  // so users never land trapped in an empty 1-node void with nowhere to explore.
   useEffect(() => {
     if (!status.ready || manualViewAsRef.current) return;
     if (status.root !== normalizedViewAs) return;
@@ -97,6 +113,8 @@ const Main = () => {
   const onSelect = useCallback(
     (pubkey: string) => {
       navigate(`/${nip19.npubEncode(pubkey)}`);
+      setPanelMode("profile");
+      setSheetExpanded(false);
     },
     [navigate]
   );
@@ -119,196 +137,285 @@ const Main = () => {
   const resetToDefault = useCallback(() => {
     manualViewAsRef.current = false;
     setViewAs(DEFAULT_SOCIAL_GRAPH_ROOT);
+    setPanelMode("none");
+    setSheetExpanded(false);
     navigate("/");
   }, [setViewAs, navigate]);
 
-  const rootDisplayName = formatDisplayName(
+  const closePanel = useCallback(() => {
+    setPanelMode("none");
+    setSheetExpanded(false);
+    if (paramSelectedUser) {
+      navigate("/");
+    }
+  }, [navigate, paramSelectedUser]);
+
+  const toggleMenu = useCallback(() => {
+    setPanelMode((prev) => {
+      if (prev === "menu") return "none";
+      setSheetExpanded(false);
+      return "menu";
+    });
+  }, []);
+
+  const handleRootAvatarClick = useCallback(() => {
+    const rootNpub = nip19.npubEncode(normalizedViewAs);
+    if (panelMode === "profile" && selectedUser === normalizedViewAs) {
+      closePanel();
+    } else {
+      navigate(`/${rootNpub}`);
+      setPanelMode("profile");
+      setSheetExpanded(false);
+    }
+  }, [normalizedViewAs, panelMode, selectedUser, closePanel, navigate]);
+
+  const handleSheetTouchStart = useCallback((e: React.TouchEvent) => {
+    sheetDragStartYRef.current = e.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleSheetTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      const startY = sheetDragStartYRef.current;
+      sheetDragStartYRef.current = null;
+      if (startY === null) return;
+      const endY = e.changedTouches[0]?.clientY ?? startY;
+      const deltaY = endY - startY;
+      if (deltaY > 40) {
+        if (sheetExpanded) setSheetExpanded(false);
+        else closePanel();
+      } else if (deltaY < -36) {
+        setSheetExpanded(true);
+      }
+    },
+    [sheetExpanded, closePanel]
+  );
+
+  const rootResolvedName = resolveDisplayName(
     rootProfile?.profile.name,
     normalizedViewAs,
     rootProfile?.profile.nip05
   );
 
-  return (
-    <div className="flex flex-col gap-4 p-3 sm:p-5 w-full max-w-[1760px] mx-auto">
-      {/* Compact Header + Search */}
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center justify-between lg:justify-start gap-3 flex-wrap">
-          <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-              <Link to="/" className="inline-flex items-center gap-2.5 hover:opacity-85">
-                <img
-                  src={`${import.meta.env.BASE_URL}favicon.svg`}
-                  alt=""
-                  className="w-7 h-7 sm:w-8 sm:h-8 shrink-0"
-                />
-                <span>Nostr Social Graph</span>
-              </Link>
-            </h1>
-            {status.ready ? (
-              <span className="badge badge-outline text-xs py-2.5 px-3 gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
-                {status.stats.users.toLocaleString()} users · {status.stats.follows.toLocaleString()} follows
-              </span>
-            ) : (
-              <span className="badge badge-ghost text-xs py-2.5 px-3 gap-1.5">
-                <span className="loading loading-spinner loading-xs" />
-                {status.progressStage || "Loading graph…"}
-              </span>
-            )}
-          </div>
+  const activeProfilePubKey = selectedUser ?? normalizedViewAs;
+  const mobileSheetState: MobileSheetState =
+    panelMode === "none" ? "closed" : sheetExpanded ? "expanded" : "compact";
 
-          <div className="flex lg:hidden items-center gap-1.5">
-            <Link
-              to={`/${nip19.npubEncode(normalizedViewAs)}`}
-              className="flex items-center gap-2 rounded-full bg-base-100 border border-base-300/70 pl-1.5 pr-3 py-1 hover:bg-base-200 transition-colors"
-              title="Current perspective root"
-            >
-              <Avatar
-                width={28}
-                pubKey={normalizedViewAs}
-                name={rootDisplayName}
-                picture={rootProfile?.profile.picture}
-                distance={0}
-                showBadge={true}
-              />
-              <span className="text-xs font-medium max-w-[120px] truncate">
-                {rootDisplayName}
-              </span>
-            </Link>
-            {!isDefaultRoot && (
-              <button
-                type="button"
-                onClick={resetToDefault}
-                className="btn btn-xs rounded-full btn-outline"
-                title="Reset perspective to default graph root"
-              >
-                Reset
-              </button>
-            )}
-          </div>
-        </div>
+  const headerLeft = (
+    <SearchBox
+      onSelect={onSelect}
+      profileCount={status.profileCount}
+      menuOpen={panelMode === "menu"}
+      onToggleMenu={toggleMenu}
+      onBrandClick={closePanel}
+    />
+  );
 
-        <div className="flex items-center gap-3 flex-1 lg:max-w-xl lg:justify-end">
-          <div className="flex-1 min-w-0">
-            <SearchBox onSelect={onSelect} profileCount={status.profileCount} />
-          </div>
-
-          <div className="hidden lg:flex items-center gap-2 shrink-0">
-            <Link
-              to={`/${nip19.npubEncode(normalizedViewAs)}`}
-              className="flex items-center gap-2 rounded-full bg-base-100 border border-base-300/70 pl-1.5 pr-3 py-1 hover:bg-base-200 transition-colors"
-              title="Current perspective root"
-            >
-              <Avatar
-                width={32}
-                pubKey={normalizedViewAs}
-                name={rootDisplayName}
-                picture={rootProfile?.profile.picture}
-                distance={0}
-                showBadge={true}
-              />
-              <span className="text-xs font-medium max-w-[140px] truncate">
-                {rootDisplayName}
-              </span>
-            </Link>
-            {!isDefaultRoot && (
-              <button
-                type="button"
-                onClick={resetToDefault}
-                className="btn btn-sm rounded-full btn-outline"
-                title="Reset perspective to default graph root"
-              >
-                Reset
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      {/* Responsive Workspace: 1-col mobile, 2-col desktop (lg), 3-col wide screen (2xl) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-5 items-start">
-        {/* Main Interactive Graph Canvas (Left 8/12 on lg, Center 6/12 on 2xl) */}
-        <div className="col-span-1 lg:col-span-8 lg:row-span-2 2xl:col-span-6 2xl:col-start-4 2xl:row-start-1 2xl:row-span-2 lg:sticky lg:top-4">
-          <Suspense
-            fallback={
-              <div className="h-[460px] sm:h-[520px] lg:h-[calc(100vh-112px)] lg:min-h-[580px] rounded-2xl bg-[#090b13] border border-base-300/60 flex items-center justify-center text-slate-400 text-sm">
-                Loading graph renderer…
-              </div>
-            }
-          >
-            <NetworkGraph
-              rootPubKey={normalizedViewAs}
-              selectedPubKey={activePubKey}
-              isDefaultRoot={isDefaultRoot}
-              graphVersion={status.version}
-              ready={status.ready}
-              fillHeight={true}
-              onSelectUser={onSelect}
-              onViewAsUser={handleViewAs}
-              onResetToDefault={resetToDefault}
-            />
-          </Suspense>
-        </div>
-
-        {/* Active User Profile Card (Right 4/12 on lg, Right 3/12 on 2xl) */}
-        <div className="col-span-1 lg:col-span-4 2xl:col-span-3 2xl:col-start-10 2xl:row-start-1 2xl:row-span-2">
-          <ProfileCard
-            pubKey={activePubKey}
-            currentUser={normalizedViewAs}
-            isDefaultRoot={isDefaultRoot}
-            graphVersion={status.version}
-            ready={status.ready}
-            viewAsSelectedUser={viewAsSelectedUser}
-            onResetToDefault={resetToDefault}
-          />
-        </div>
-
-        {/* Explore & Dataset Controls (Below ProfileCard on lg, Left 3/12 on 2xl) */}
-        <div className="col-span-1 lg:col-span-4 lg:col-start-9 2xl:col-span-3 2xl:col-start-1 2xl:row-start-1 2xl:row-span-2 flex flex-col gap-4">
-          <Explore
-            pubKey={normalizedViewAs}
-            selectedPubKey={activePubKey}
-            isDefaultRoot={isDefaultRoot}
-            graphVersion={status.version}
-            ready={status.ready}
-            onResetToDefault={resetToDefault}
-          />
-          <Stats status={status} />
-        </div>
-      </div>
-
-      {/* Footer */}
-      <footer className="text-sm text-base-content/55 mt-1 pb-4 flex flex-row flex-wrap gap-4 items-center justify-between">
-        <div className="flex flex-row gap-4">
-          <a
-            href="https://github.com/mmalmi/nostr-social-graph"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="link link-hover"
-          >
-            GitHub
-          </a>
-          <a
-            href="https://www.npmjs.com/package/nostr-social-graph"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="link link-hover"
-          >
-            npm
-          </a>
-          <a
-            href="https://mmalmi.github.io/nostr-social-graph/docs/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="link link-hover"
-          >
-            API Docs
-          </a>
-        </div>
-        <span className="text-xs opacity-70">
-          CSR Web Worker engine · Signed Hashtree snapshots
+  const headerRight = (
+    <>
+      <button
+        type="button"
+        onClick={handleRootAvatarClick}
+        className="pointer-events-auto flex items-center gap-2 h-11 md:h-12 rounded-full bg-[#0e1322]/92 border border-slate-700/80 shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-3 hover:border-slate-500/80 transition-colors cursor-pointer"
+        title={`Current perspective root: ${rootResolvedName.text}`}
+        aria-label={`Current perspective root: ${rootResolvedName.text}`}
+      >
+        <Avatar
+          width={32}
+          pubKey={normalizedViewAs}
+          name={rootResolvedName.text}
+          picture={rootProfile?.profile.picture}
+          distance={0}
+          showBadge={true}
+          showTooltip={false}
+        />
+        <span
+          className={`hidden md:inline text-xs max-w-[120px] truncate ${
+            rootResolvedName.isPlaceholder
+              ? "italic font-normal text-slate-400"
+              : "font-medium text-slate-100"
+          }`}
+        >
+          {rootResolvedName.text}
         </span>
-      </footer>
+      </button>
+      {!isDefaultRoot && (
+        <button
+          type="button"
+          onClick={resetToDefault}
+          className="pointer-events-auto h-9 px-3 rounded-full bg-[#0e1322]/92 border border-slate-700/80 hover:border-violet-400/70 text-xs font-medium text-slate-200 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer"
+          title="Reset perspective to default graph root"
+        >
+          Reset
+        </button>
+      )}
+    </>
+  );
+
+  return (
+    <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#090b13] text-slate-100">
+      {/* Fullscreen interactive social graph canvas */}
+      <Suspense
+        fallback={
+          <div className="absolute inset-0 bg-[#090b13] flex items-center justify-center text-slate-400 text-sm">
+            Loading graph renderer…
+          </div>
+        }
+      >
+        <NetworkGraph
+          rootPubKey={normalizedViewAs}
+          selectedPubKey={selectedUser ?? ""}
+          isDefaultRoot={isDefaultRoot}
+          graphVersion={status.version}
+          ready={status.ready}
+          leftPanelOpen={panelMode !== "none"}
+          mobileSheetState={mobileSheetState}
+          headerLeft={headerLeft}
+          headerRight={headerRight}
+          onSelectUser={onSelect}
+          onViewAsUser={handleViewAs}
+          onResetToDefault={resetToDefault}
+          onClickBackground={closePanel}
+        />
+      </Suspense>
+
+      {/* Google-Maps floating left card (desktop) / Iris-Maps bottom sheet (mobile) */}
+      {panelMode !== "none" && (
+        <aside
+          aria-label={panelMode === "profile" ? "Profile details" : "Explore and dataset menu"}
+          className={`fixed z-30 flex flex-col bg-[#0d1220]/94 border-slate-700/80 backdrop-blur-xl overflow-hidden transition-[max-height] duration-200 inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
+            sheetExpanded ? "max-h-[82dvh]" : "max-h-[44dvh]"
+          } md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.75rem] md:w-[320px] xl:w-[348px] md:max-h-[calc(100dvh-6rem)] md:rounded-2xl md:border md:shadow-2xl md:pb-0`}
+        >
+          {/* Mobile bottom-sheet grab handle (tap or swipe up/down) */}
+          <div
+            className="md:hidden shrink-0 pt-2.5 pb-1.5 flex items-center justify-center cursor-pointer touch-none"
+            onClick={() => setSheetExpanded((v) => !v)}
+            onTouchStart={handleSheetTouchStart}
+            onTouchEnd={handleSheetTouchEnd}
+            role="button"
+            tabIndex={0}
+            aria-label={sheetExpanded ? "Collapse sheet" : "Expand sheet"}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setSheetExpanded((v) => !v);
+              }
+            }}
+          >
+            <span className="w-10 h-1 rounded-full bg-slate-500/70" />
+          </div>
+
+          {panelMode === "profile" ? (
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              <ProfileCard
+                pubKey={activeProfilePubKey}
+                currentUser={normalizedViewAs}
+                isDefaultRoot={isDefaultRoot}
+                graphVersion={status.version}
+                ready={status.ready}
+                embedded={true}
+                onClose={closePanel}
+                viewAsSelectedUser={viewAsSelectedUser}
+                onResetToDefault={resetToDefault}
+              />
+            </div>
+          ) : (
+            <>
+              {/* Menu overlay header with Explore / Data & Stats tabs */}
+              <div className="shrink-0 flex items-center justify-between gap-2 px-4 pt-2 md:pt-3.5 pb-2.5 border-b border-slate-800/80">
+                <div className="flex items-center gap-1 p-0.5 rounded-full bg-slate-900/90 border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setMenuTab("explore")}
+                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                      menuTab === "explore"
+                        ? "bg-violet-600 text-white"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    Explore
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMenuTab("data")}
+                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      menuTab === "data"
+                        ? "bg-violet-600 text-white"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <span>Data &amp; Stats</span>
+                    {status.loading && (
+                      <span className="loading loading-spinner loading-xs" />
+                    )}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={closePanel}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+                  aria-label="Close menu"
+                  title="Close (Esc)"
+                >
+                  <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                    <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+                  </svg>
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+                {menuTab === "explore" ? (
+                  <Explore
+                    pubKey={normalizedViewAs}
+                    selectedPubKey={selectedUser ?? undefined}
+                    isDefaultRoot={isDefaultRoot}
+                    graphVersion={status.version}
+                    ready={status.ready}
+                    embedded={true}
+                    onResetToDefault={resetToDefault}
+                  />
+                ) : (
+                  <Stats status={status} embedded={true} />
+                )}
+
+                <footer className="pt-3 border-t border-slate-800/80 text-xs text-slate-400 flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-3">
+                    <a
+                      href="https://github.com/mmalmi/nostr-social-graph"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:text-white transition-colors"
+                    >
+                      GitHub
+                    </a>
+                    <a
+                      href="https://www.npmjs.com/package/nostr-social-graph"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:text-white transition-colors"
+                    >
+                      npm
+                    </a>
+                    <a
+                      href="https://mmalmi.github.io/nostr-social-graph/docs/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:text-white transition-colors"
+                    >
+                      API Docs
+                    </a>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    {status.ready
+                      ? `${status.stats.users.toLocaleString()} users · ${status.stats.follows.toLocaleString()} follows`
+                      : status.progressStage || "Loading…"}
+                  </span>
+                </footer>
+              </div>
+            </>
+          )}
+        </aside>
+      )}
     </div>
   );
 };
