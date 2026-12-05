@@ -35,6 +35,13 @@ export interface GraphSnapshotManifest {
   mobile_roots?: Record<string, SnapshotFile & {file: string}>;
 }
 
+export interface ReadSnapshotFileOptions {
+  signal?: AbortSignal;
+  maxBytes?: number;
+  prefetch?: number;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
+}
+
 export interface GraphSnapshot {
   publisher: string;
   treeName: string;
@@ -42,7 +49,7 @@ export interface GraphSnapshot {
   eventId: string;
   directoryHash: string;
   manifest: GraphSnapshotManifest;
-  readFile(name: GraphSnapshotFile, options?: {signal?: AbortSignal; maxBytes?: number}): Promise<Uint8Array>;
+  readFile(name: GraphSnapshotFile, options?: ReadSnapshotFileOptions): Promise<Uint8Array>;
 }
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -230,7 +237,7 @@ export async function openGraphSnapshot(options: GraphSnapshotOptions = {}): Pro
   for (const entry of Object.values(manifest.mobile_roots ?? {})) files.set(entry.file, {...entry});
   return {
     publisher, treeName: name, manifest, eventId: signed.eventId, directoryHash: toHex(signed.cid.hash),
-    async readFile(name, {maxBytes, signal: readSignal} = {}) {
+    async readFile(name, {maxBytes, signal: readSignal, prefetch = 6, onProgress} = {}) {
       const file = files.get(name);
       const entry = directory.get(name);
       if (!file || !entry || entry.type === LinkType.Dir || entry.size !== file.size ||
@@ -240,9 +247,22 @@ export async function openGraphSnapshot(options: GraphSnapshotOptions = {}): Pro
       const combined = options.signal && readSignal ? AbortSignal.any([options.signal, readSignal]) : readSignal ?? options.signal;
       const active = deadline(combined, 120000);
       active.throwIfAborted();
-      const data = await publicTree(servers, active).readFile(entry.cid, {maxBytes: file.size});
+      const clampedPrefetch = Number.isInteger(prefetch) ? Math.max(1, Math.min(16, prefetch)) : 6;
+      const tree = publicTree(servers, active);
+      const data = new Uint8Array(file.size);
+      let offset = 0;
+      onProgress?.(0, file.size);
+      for await (const chunk of tree.readFileStream(entry.cid, {prefetch: clampedPrefetch})) {
+        active.throwIfAborted();
+        if (offset + chunk.length > file.size) {
+          throw new Error('Graph snapshot file exceeds declared size');
+        }
+        data.set(chunk, offset);
+        offset += chunk.length;
+        onProgress?.(offset, file.size);
+      }
       active.throwIfAborted();
-      if (!data || data.length !== file.size || toHex(await sha256(data)) !== file.sha256) throw new Error('Graph snapshot file digest mismatch');
+      if (offset !== file.size || toHex(await sha256(data)) !== file.sha256) throw new Error('Graph snapshot file digest mismatch');
       return data;
     },
   };

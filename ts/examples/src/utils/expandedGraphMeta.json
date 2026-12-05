@@ -1,0 +1,23 @@
+{
+  "filename": "social-graph-expanded.bin",
+  "formatVersion": 5,
+  "root": "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0",
+  "sha256": "fed77cee8dfd2e1c8e843c779ea4e7475ea786c4ebb5461f4538748a676eeec4",
+  "bytes": 5889782,
+  "users": 120000,
+  "identities": 120193,
+  "follows": 997710,
+  "mutes": 2290,
+  "sizeByDistance": {
+    "0": 1,
+    "1": 411,
+    "2": 25392,
+    "3": 93111,
+    "4": 1085
+  },
+  "graphCompletedAt": 1796484272,
+  "sourceEventId": "e2da4e1daeca996f5428a80c21405cb0f6c60e4a83eefee26ba4a292329cd26d",
+  "sourceDirectoryHash": "f41489dd9f0ab320ff3e51daf193d64265d9410cd9ed03f2e6b9180e6a5a30c5",
+  "fullSnapshotBytes": 57424252,
+  "fullProfileDataBytes": 27647811
+}

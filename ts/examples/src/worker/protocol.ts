@@ -1,0 +1,93 @@
+import type {
+  CompactGraphSize,
+  GraphDirection,
+  NostrListEvent,
+  VisualSubgraphData,
+  VisualSubgraphOptions,
+} from "./compactGraph";
+import type { ProfileEntry, SearchHit } from "./profileIndex";
+
+export type DatasetTier = "expanded" | "full" | "mobile" | "custom";
+
+export interface GraphStatusSnapshot {
+  ready: boolean;
+  loading: boolean;
+  progressStage: string;
+  progressLoaded: number;
+  progressTotal: number;
+  error: string | null;
+  datasetTier: DatasetTier;
+  datasetLabel: string;
+  datasetBytes: number;
+  graphCompletedAt: number | null;
+  profileCount: number;
+  profilesSource: string;
+  fullSnapshotBytes: number;
+  fullProfileDataBytes: number;
+  root: string;
+  decodeMs: number;
+  bfsMs: number;
+  stats: CompactGraphSize;
+  version: number;
+}
+
+export interface ProfileSummary {
+  pubKey: string;
+  distance: number;
+  followingCount: number;
+  followerCount: number;
+  mutedCount: number;
+  mutedByCount: number;
+  isFollowingRoot: boolean;
+  isFollowedByRoot: boolean;
+  isMutedByRoot: boolean;
+  followedByFriendsCount: number;
+  followedByFriends: ProfileEntry[];
+  mutedByFriendsCount: number;
+  mutedByFriends: ProfileEntry[];
+  profile: ProfileEntry;
+}
+
+export interface ExploreBucket {
+  distance: number;
+  count: number;
+  samples: (ProfileEntry & { followerCount: number; distance: number })[];
+}
+
+export interface VisualGraphPayload extends VisualSubgraphData {
+  names: string[];
+  nip05s: string[];
+  pictures: (string | undefined)[];
+}
+
+export interface InitConfig {
+  root: string;
+  expandedUrl: string;
+  mobileUrl: string;
+  profileDataUrl: string;
+  hashtreeIndexRef: string | null;
+  blossomServersRaw: string | null;
+}
+
+export type WorkerRequest =
+  | { id: number; type: "init"; config: InitConfig }
+  | { id: number; type: "setRoot"; root: string }
+  | { id: number; type: "getProfileSummary"; pubKey: string }
+  | { id: number; type: "getExploreSummary"; sampleCount: number; reshuffle?: boolean }
+  | { id: number; type: "search"; query: string; limit: number }
+  | { id: number; type: "extractVisualSubgraph"; options: VisualSubgraphOptions }
+  | { id: number; type: "loadFullSnapshot"; includeProfiles: boolean }
+  | { id: number; type: "loadFullProfiles" }
+  | { id: number; type: "loadPreset"; tier: "expanded" | "mobile" }
+  | { id: number; type: "loadBinary"; buffer: ArrayBuffer; merge: boolean; label: string }
+  | { id: number; type: "exportBinary" }
+  | { id: number; type: "applyEvents"; events: NostrListEvent[] }
+  | { id: number; type: "upsertProfile"; profile: ProfileEntry }
+  | { id: number; type: "cancelDownload" };
+
+export type WorkerResponse =
+  | { type: "status"; status: GraphStatusSnapshot }
+  | { id: number; ok: true; result: unknown }
+  | { id: number; ok: false; error: string };
+
+export type { CompactGraphSize, GraphDirection, NostrListEvent, ProfileEntry, SearchHit, VisualSubgraphOptions };

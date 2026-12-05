@@ -1,99 +1,71 @@
-import React, {useEffect, useMemo, useState} from "react"
+import React, { useEffect, useState } from "react";
+import MinidenticonImg from "./MinidenticonImg";
+import ProxyImg from "./ProxyImg";
+import { Badge } from "./Badge";
 
-import MinidenticonImg from "./MinidenticonImg.tsx"
-import ProxyImg from "./ProxyImg.tsx"
-import useProfile from "../hooks/useProfile.ts"
-import {Badge} from "./Badge"
+export const Avatar: React.FC<{
+  width?: number;
+  pubKey: string;
+  name?: string;
+  picture?: string;
+  distance?: number;
+  followedByFriendsCount?: number;
+  showBadge?: boolean;
+  showTooltip?: boolean;
+}> = React.memo(
+  ({
+    width = 44,
+    pubKey,
+    name,
+    picture,
+    distance,
+    followedByFriendsCount,
+    showBadge = true,
+    showTooltip = true,
+  }) => {
+    const [loaded, setLoaded] = useState(false);
+    const [failed, setFailed] = useState(false);
 
-export const Avatar = ({
-  width = 45,
-  pubKey,
-  showBadge = true,
-  showTooltip = true,
-}: {
-  width?: number
-  pubKey: string
-  showBadge?: boolean
-  showTooltip?: boolean
-  showHoverCard?: boolean
-}) => {
-  const profile = useProfile(pubKey)
-  const [image, setImage] = useState("")
-  const [isLoading, setIsLoading] = useState(false)
-  const [hasImageError, setHasImageError] = useState(false)
+    useEffect(() => {
+      setLoaded(false);
+      setFailed(false);
+    }, [picture, pubKey]);
 
-  useEffect(() => {
-    // Reset all states when profile or pubKey changes
-    setHasImageError(false)
-    setIsLoading(false)
-    setImage("")
-    
-    if (profile?.picture) {
-      setIsLoading(true)
-      setImage(String(profile.picture))
-    }
-  }, [profile, pubKey])
+    const tooltip = showTooltip ? name || `${pubKey.slice(0, 8)}…` : "";
 
-  const handleImageError = () => {
-    setImage("")
-    setIsLoading(false)
-    setHasImageError(true)
-  }
-
-  const handleImageLoad = () => {
-    setIsLoading(false)
-    setHasImageError(false)
-  }
-
-  // Show minidenticon if no image, image failed to load, or still loading
-  const shouldShowMinidenticon = !image || hasImageError || isLoading
-
-  return (
-    <div
-      className={`aspect-square rounded-full bg-base-100 flex items-center justify-center select-none relative`}
-      style={{width, height: width}}
-    >
-      {showBadge && (
-        <Badge
-          pubKey={pubKey}
-          className="absolute top-0 right-0 transform translate-x-1/3 -translate-y-1/3"
-        />
-      )}
+    return (
       <div
-        className="w-full rounded-full overflow-hidden aspect-square not-prose"
-        title={
-          showTooltip
-            ? String(
-                profile?.name ||
-                  profile?.display_name ||
-                  profile?.username ||
-                  profile?.nip05?.split("@")[0] ||
-                  pubKey.slice(0,8) + "..."
-              )
-            : ""
-        }
+        className="aspect-square rounded-full bg-base-200 flex items-center justify-center select-none relative shrink-0"
+        style={{ width, height: width }}
       >
-        {image && !hasImageError ? (
-          <div key={`${pubKey}-${image}`} className="relative w-full h-full">
-            {/* Always show minidenticon as base layer */}
-            <MinidenticonImg username={pubKey} />
-            
-            {/* Only show image when it's loaded successfully */}
+        {showBadge && distance !== undefined && distance <= 2 && (
+          <Badge
+            distance={distance}
+            followedByFriendsCount={followedByFriendsCount}
+            className="absolute top-0 right-0 z-10 translate-x-1/4 -translate-y-1/4"
+          />
+        )}
+        <div
+          className="w-full h-full rounded-full overflow-hidden aspect-square not-prose relative"
+          title={tooltip}
+        >
+          <MinidenticonImg username={pubKey} className="w-full h-full object-cover" />
+          {picture && !failed && (
             <ProxyImg
               width={width}
               square={true}
-              src={image}
+              src={picture}
               alt=""
-              className={`absolute inset-0 w-full h-full object-cover ${isLoading || hasImageError ? 'opacity-0 pointer-events-none' : 'opacity-100'} transition-opacity duration-200`}
-              onError={handleImageError}
-              onLoad={handleImageLoad}
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                loaded ? "opacity-100" : "opacity-0 pointer-events-none"
+              }`}
+              onLoad={() => setLoaded(true)}
+              onError={() => setFailed(true)}
               hideBroken={true}
             />
-          </div>
-        ) : (
-          <MinidenticonImg username={pubKey} />
-        )}
+          )}
+        </div>
       </div>
-    </div>
-  )
-}
+    );
+  }
+);

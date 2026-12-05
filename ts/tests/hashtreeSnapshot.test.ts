@@ -43,6 +43,22 @@ describe('direct named graph snapshot', () => {
     } finally { await f.close(); }
   });
 
+  it('reports download progress via onProgress while verifying digests', async () => {
+    const f = await fixture();
+    try {
+      const snap = await openGraphSnapshot(f.options);
+      const ticks: [number, number][] = [];
+      const data = await snap.readFile('profile-data.json', {
+        prefetch: 4,
+        onProgress: (loaded, total) => ticks.push([loaded, total]),
+      });
+      expect(data).toEqual(f.profile);
+      expect(ticks.length).toBeGreaterThanOrEqual(2);
+      expect(ticks[0][0]).toBe(0);
+      expect(ticks[ticks.length - 1]).toEqual([f.profile.length, f.profile.length]);
+    } finally { await f.close(); }
+  });
+
   it('rejects an invalid signature before requesting any content', async () => {
     const f = await fixture();
     try {

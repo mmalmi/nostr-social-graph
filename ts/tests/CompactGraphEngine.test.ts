@@ -1,0 +1,108 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { SocialGraph } from "../src/SocialGraph";
+import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
+import { FastProfileStore } from "../examples/src/worker/profileIndex";
+
+const tsRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const DEFAULT_ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
+
+describe("CompactSocialGraph CSR engine", () => {
+  it("matches SocialGraph exactly on mobile v4 and expanded v5 snapshots", async () => {
+    const mobileBytes = new Uint8Array(fs.readFileSync(path.join(tsRoot, "data/socialGraph.bin")));
+    const refMobile = await SocialGraph.fromBinary(DEFAULT_ROOT, mobileBytes);
+    const compactMobile = CompactSocialGraph.fromBinary(DEFAULT_ROOT, mobileBytes);
+
+    expect(compactMobile.size().users).toBe(refMobile.size().users);
+    expect(compactMobile.size().follows).toBe(refMobile.size().follows);
+    expect(compactMobile.size().mutes).toBe(refMobile.size().mutes);
+    expect(compactMobile.size().sizeByDistance).toEqual(refMobile.size().sizeByDistance);
+
+    // Spot-check follows, followers, and followedByFriendsCount across direct follows
+    const rootFollows = Array.from(refMobile.getFollowedByUser(DEFAULT_ROOT)).slice(0, 25);
+    for (const target of rootFollows) {
+      const tid = compactMobile.idOf(target);
+      expect(compactMobile.isFollowing(DEFAULT_ROOT, target)).toBe(true);
+      expect(compactMobile.getFollowDistance(target)).toBe(1);
+      expect(compactMobile.followerCountById(tid)).toBe(refMobile.followerCount(target));
+      expect(compactMobile.followedByFriendsCountById(tid)).toBe(refMobile.followedByFriendsCount(target));
+    }
+
+    // Check v5 expanded snapshot (> iris-social's 96k users / 429k follows)
+    const expandedBytes = new Uint8Array(
+      fs.readFileSync(path.join(tsRoot, "examples/public/social-graph-expanded.bin"))
+    );
+    const compactExpanded = CompactSocialGraph.fromBinary(DEFAULT_ROOT, expandedBytes);
+    const sz = compactExpanded.size();
+    expect(sz.users).toBeGreaterThanOrEqual(100_000);
+    expect(sz.follows).toBeGreaterThanOrEqual(500_000);
+    expect(sz.sizeByDistance[0]).toBe(1);
+    expect(sz.sizeByDistance[1]).toBeGreaterThan(300);
+
+    // Test setRoot recalculation parity
+    const newRoot = rootFollows[0]!;
+    await refMobile.setRoot(newRoot);
+    compactMobile.setRoot(newRoot);
+    expect(compactMobile.size().sizeByDistance).toEqual(refMobile.size().sizeByDistance);
+  });
+
+  it("round-trips binary v5 export cleanly with SocialGraph.fromBinary and supports live events", async () => {
+    const a = "a".repeat(64);
+    const b = "b".repeat(64);
+    const c = "c".repeat(64);
+    const d = "d".repeat(64);
+
+    const g = CompactSocialGraph.empty(a);
+    expect(g.applyEvent({ kind: 3, pubkey: a, created_at: 100, tags: [["p", b], ["p", c]] })).toBe(true);
+    expect(g.applyEvent({ kind: 3, pubkey: b, created_at: 101, tags: [["p", c], ["p", d]] })).toBe(true);
+    expect(g.applyEvent({ kind: 10000, pubkey: a, created_at: 102, tags: [["p", d]] })).toBe(true);
+
+    expect(g.getFollowDistance(a)).toBe(0);
+    expect(g.getFollowDistance(b)).toBe(1);
+    expect(g.getFollowDistance(c)).toBe(1);
+    expect(g.getFollowDistance(d)).toBe(2);
+    expect(g.isMuting(a, d)).toBe(true);
+    expect(g.followedByFriendsCountById(g.idOf(c))).toBe(1);
+
+    // Export to v5 and decode with canonical SocialGraph
+    const exported = g.toBinaryV5();
+    const loaded = await SocialGraph.fromBinary(a, exported);
+    expect(loaded.getFollowDistance(d)).toBe(2);
+    expect(loaded.isFollowing(a, b)).toBe(true);
+    expect(loaded.isMuting(a, d)).toBe(true);
+    expect(loaded.size().follows).toBe(4);
+    expect(loaded.size().mutes).toBe(1);
+
+    // Subgraph extraction
+    const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 50, direction: "outbound" });
+    expect(sub.nodeCount).toBe(4);
+    expect(sub.edgeCount).toBe(4);
+    expect(sub.rootIndex).toBe(0);
+  });
+
+  it("indexes and ranks profiles accurately with FastProfileStore", () => {
+    const a = "1".repeat(64);
+    const b = "2".repeat(64);
+    const c = "3".repeat(64);
+    const g = CompactSocialGraph.empty(a);
+    g.applyEvent({ kind: 3, pubkey: a, created_at: 10, tags: [["p", b]] });
+
+    const store = new FastProfileStore();
+    store.loadRows(
+      [
+        [a, "Alice Root", "alice@iris.to", "cdn.iris.to/a.png"],
+        [b, "Sirius", "sirius@iris.to", "cdn.iris.to/b.png"],
+        [c, "Sirius Clone", "clone@spam.example", ""],
+      ],
+      "test"
+    );
+
+    const hits = store.search("sirius", g, 5);
+    expect(hits.length).toBe(2);
+    expect(hits[0].pubKey).toBe(b);
+    expect(hits[0].distance).toBe(1);
+    expect(hits[0].picture).toBe("https://cdn.iris.to/b.png");
+  });
+});

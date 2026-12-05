@@ -1,0 +1,732 @@
+/// <reference lib="webworker" />
+
+import { CompactSocialGraph } from "./compactGraph";
+import { FastProfileStore, type ProfileEntry, type SearchHit } from "./profileIndex";
+import type {
+  DatasetTier,
+  ExploreBucket,
+  GraphStatusSnapshot,
+  InitConfig,
+  ProfileSummary,
+  VisualGraphPayload,
+  WorkerRequest,
+} from "./protocol";
+import expandedMeta from "../utils/expandedGraphMeta.json";
+
+const CACHE_NAME = "iris-social-graph-v2";
+const CACHE_GRAPH_KEY = "https://graph.iris.to/__cache__/graph.bin";
+const CACHE_META_KEY = "https://graph.iris.to/__cache__/graph-meta.json";
+const CACHE_PROFILES_KEY = "https://graph.iris.to/__cache__/profiles.json";
+
+interface CachedGraphMeta {
+  tier: DatasetTier;
+  label: string;
+  bytes: number;
+  graphCompletedAt: number | null;
+  expandedSha256?: string;
+}
+
+let graph: CompactSocialGraph = CompactSocialGraph.empty(expandedMeta.root);
+const profiles = new FastProfileStore();
+let initConfig: InitConfig | null = null;
+let rawCurrentBytes: Uint8Array | null = null;
+let currentTier: DatasetTier = "expanded";
+let currentLabel = "Expanded (120k)";
+let currentBytes = expandedMeta.bytes;
+let currentCompletedAt: number | null = expandedMeta.graphCompletedAt;
+let lastDecodeMs = 0;
+let lastBfsMs = 0;
+let versionCounter = 0;
+let activeAbort: AbortController | null = null;
+let cachedExplore: { root: string; version: number; buckets: ExploreBucket[] } | null = null;
+let hashtreeSearchPromise: Promise<((q: string, limit: number) => Promise<SearchHit[]>) | null> | null = null;
+let profileInitPromise: Promise<void> | null = null;
+
+let status: GraphStatusSnapshot = {
+  ready: false,
+  loading: true,
+  progressStage: "Loading social graph…",
+  progressLoaded: 0,
+  progressTotal: expandedMeta.bytes,
+  error: null,
+  datasetTier: currentTier,
+  datasetLabel: currentLabel,
+  datasetBytes: currentBytes,
+  graphCompletedAt: currentCompletedAt,
+  profileCount: 0,
+  profilesSource: "loading",
+  fullSnapshotBytes: expandedMeta.fullSnapshotBytes,
+  fullProfileDataBytes: expandedMeta.fullProfileDataBytes,
+  root: expandedMeta.root,
+  decodeMs: 0,
+  bfsMs: 0,
+  stats: { users: 0, totalIdentities: 0, follows: 0, mutes: 0, sizeByDistance: {} },
+  version: 0,
+};
+
+function emitStatus(patch: Partial<GraphStatusSnapshot> = {}): void {
+  status = {
+    ...status,
+    ...patch,
+    datasetTier: currentTier,
+    datasetLabel: currentLabel,
+    datasetBytes: currentBytes,
+    graphCompletedAt: currentCompletedAt,
+    profileCount: profiles.count,
+    profilesSource: profiles.label,
+    root: graph.getRoot(),
+    decodeMs: lastDecodeMs,
+    bfsMs: lastBfsMs,
+    version: versionCounter,
+  };
+  self.postMessage({ type: "status", status });
+}
+
+async function openCacheSafe(): Promise<Cache | null> {
+  try {
+    if (typeof caches !== "undefined") {
+      return await caches.open(CACHE_NAME);
+    }
+  } catch {
+    // Private browsing or unsupported Cache API.
+  }
+  return null;
+}
+
+async function persistGraphToCache(bytes: Uint8Array, meta: CachedGraphMeta): Promise<void> {
+  const cache = await openCacheSafe();
+  if (!cache) return;
+  try {
+    await cache.put(
+      CACHE_GRAPH_KEY,
+      new Response(new Uint8Array(bytes), { headers: { "Content-Type": "application/octet-stream" } })
+    );
+    await cache.put(
+      CACHE_META_KEY,
+      new Response(JSON.stringify(meta), { headers: { "Content-Type": "application/json" } })
+    );
+  } catch {
+    // Storage quota exceeded on giant 57 MB full graph; gracefully keep in memory only.
+  }
+}
+
+async function readGraphFromCache(): Promise<{ bytes: Uint8Array; meta: CachedGraphMeta } | null> {
+  const cache = await openCacheSafe();
+  if (!cache) return null;
+  try {
+    const [binResp, metaResp] = await Promise.all([
+      cache.match(CACHE_GRAPH_KEY),
+      cache.match(CACHE_META_KEY),
+    ]);
+    if (!binResp || !metaResp) return null;
+    const meta = (await metaResp.json()) as CachedGraphMeta;
+    // Invalidate stale cached expanded snapshot if a newer build shipped a different sha256.
+    if (meta.tier === "expanded" && meta.expandedSha256 !== expandedMeta.sha256) {
+      return null;
+    }
+    const bytes = new Uint8Array(await binResp.arrayBuffer());
+    return { bytes, meta };
+  } catch {
+    return null;
+  }
+}
+
+async function persistProfilesToCache(bytes: Uint8Array): Promise<void> {
+  const cache = await openCacheSafe();
+  if (!cache) return;
+  try {
+    await cache.put(
+      CACHE_PROFILES_KEY,
+      new Response(new Uint8Array(bytes), { headers: { "Content-Type": "application/json" } })
+    );
+  } catch {
+    // Quota exceeded; ignore.
+  }
+}
+
+async function readProfilesFromCache(): Promise<string[][] | null> {
+  const cache = await openCacheSafe();
+  if (!cache) return null;
+  try {
+    const resp = await cache.match(CACHE_PROFILES_KEY);
+    if (!resp) return null;
+    return (await resp.json()) as string[][];
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWithProgress(
+  url: string,
+  expectedTotal: number,
+  stage: string,
+  signal?: AbortSignal
+): Promise<Uint8Array> {
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${url}`);
+  const headerTotal = Number(resp.headers.get("content-length")) || expectedTotal;
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  let lastReport = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    const now = performance.now();
+    if (now - lastReport > 80) {
+      lastReport = now;
+      emitStatus({ progressStage: stage, progressLoaded: loaded, progressTotal: Math.max(headerTotal, loaded) });
+    }
+  }
+  const out = new Uint8Array(loaded);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  emitStatus({ progressStage: stage, progressLoaded: loaded, progressTotal: loaded });
+  return out;
+}
+
+function loadGraphBytes(
+  root: string,
+  bytes: Uint8Array,
+  tier: DatasetTier,
+  label: string,
+  completedAt: number | null
+): void {
+  emitStatus({ loading: true, progressStage: "Indexing graph…", error: null });
+  const t0 = performance.now();
+  const next = CompactSocialGraph.fromBinary(root, bytes);
+  const decodeMs = +(performance.now() - t0).toFixed(1);
+  graph = next;
+  rawCurrentBytes = bytes;
+  currentTier = tier;
+  currentLabel = label;
+  currentBytes = bytes.length;
+  currentCompletedAt = completedAt;
+  lastDecodeMs = decodeMs;
+  lastBfsMs = 0;
+  versionCounter++;
+  cachedExplore = null;
+  emitStatus({
+    ready: true,
+    loading: false,
+    progressStage: "",
+    progressLoaded: 0,
+    progressTotal: 0,
+    error: null,
+    stats: graph.size(),
+  });
+}
+
+async function initProfiles(profileDataUrl: string): Promise<void> {
+  // Check cached full Hashtree profiles first; otherwise fetch starter profileData.json.
+  const cached = await readProfilesFromCache();
+  if (cached && cached.length > 0) {
+    profiles.loadRows(cached, "full-cached");
+    versionCounter++;
+    cachedExplore = null;
+    emitStatus();
+    return;
+  }
+  try {
+    const resp = await fetch(profileDataUrl);
+    if (!resp.ok) return;
+    const rows = (await resp.json()) as string[][];
+    profiles.loadRows(rows, "starter");
+    versionCounter++;
+    cachedExplore = null;
+    emitStatus();
+  } catch (err) {
+    console.warn("Could not load starter profile data:", err);
+  }
+}
+
+async function getHashtreeSearch(): Promise<((q: string, limit: number) => Promise<SearchHit[]>) | null> {
+  const indexRef = initConfig?.hashtreeIndexRef?.trim();
+  if (!indexRef || !indexRef.startsWith("nhash1")) return null;
+  if (!hashtreeSearchPromise) {
+    hashtreeSearchPromise = (async () => {
+      try {
+        const { createHashtreeProfileSearch } = await import("../utils/profileSearch");
+        const client = createHashtreeProfileSearch(indexRef, initConfig?.blossomServersRaw ?? null);
+        if (!client) return null;
+        return async (q: string, limit: number): Promise<SearchHit[]> => {
+          const results = await client.index.search(client.root, q, { limit });
+          return results.map((r) => {
+            const pk = r.id.toLowerCase();
+            const p = profiles.getProfile(pk);
+            const gid = graph.idOf(pk);
+            return {
+              pubKey: pk,
+              name: p?.name || pk,
+              nip05: p?.nip05,
+              picture: p?.picture,
+              distance: gid === -1 ? 1000 : graph.getDistanceById(gid),
+              followedByFriendsCount: gid === -1 ? 0 : graph.followedByFriendsCountById(gid),
+              followerCount: gid === -1 ? 0 : graph.followerCountById(gid),
+              score: 1 / Math.max(r.score, 1),
+            };
+          });
+        };
+      } catch (err) {
+        console.warn("Invalid hashtree profile search index:", err);
+        return null;
+      }
+    })();
+  }
+  return hashtreeSearchPromise;
+}
+
+function entryForId(id: number): ProfileEntry {
+  const pk = graph.strOf(id);
+  const p = profiles.getProfile(pk);
+  if (p) return p;
+  return { pubKey: pk, name: "" };
+}
+
+function buildProfileSummary(pubKey: string): ProfileSummary {
+  const pk = pubKey.toLowerCase();
+  const id = graph.idOf(pk);
+  const rootId = graph.getRootId();
+  const distance = id === -1 ? 1000 : graph.getDistanceById(id);
+  const followingCount = id === -1 ? 0 : graph.followingCountById(id);
+  const followerCount = id === -1 ? 0 : graph.followerCountById(id);
+  const mutedCount = id === -1 ? 0 : graph.mutedCountById(id);
+  const mutedByCount = id === -1 ? 0 : graph.mutedByCountById(id);
+  const isFollowingRoot = id !== -1 && id !== rootId && graph.isFollowingById(id, rootId);
+  const isFollowedByRoot = id !== -1 && id !== rootId && graph.isFollowingById(rootId, id);
+  const isMutedByRoot = id !== -1 && id !== rootId && graph.isMutingById(rootId, id);
+  const fbf = id === -1 ? { count: 0, sampleIds: [] } : graph.followedByFriendsSummaryById(id, 4);
+  const mbf = id === -1 ? { count: 0, sampleIds: [] } : graph.mutedByFriendsSummaryById(id, 3);
+  const profile = profiles.getProfile(pk) ?? { pubKey: pk, name: "" };
+
+  return {
+    pubKey: pk,
+    distance,
+    followingCount,
+    followerCount,
+    mutedCount,
+    mutedByCount,
+    isFollowingRoot,
+    isFollowedByRoot,
+    isMutedByRoot,
+    followedByFriendsCount: fbf.count,
+    followedByFriends: fbf.sampleIds.map(entryForId),
+    mutedByFriendsCount: mbf.count,
+    mutedByFriends: mbf.sampleIds.map(entryForId),
+    profile,
+  };
+}
+
+function buildExploreSummary(sampleCount: number, reshuffle = false): ExploreBucket[] {
+  const root = graph.getRoot();
+  if (!reshuffle && cachedExplore && cachedExplore.root === root && cachedExplore.version === versionCounter) {
+    return cachedExplore.buckets;
+  }
+  const sz = graph.size();
+  const distances = Object.keys(sz.sizeByDistance)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .slice(0, 7);
+
+  const buckets: ExploreBucket[] = distances.map((d) => {
+    const ids = reshuffle
+      ? graph.sampleUsersByDistance(d, sampleCount)
+      : d <= 1
+        ? graph.topUsersAtDistance(d, sampleCount)
+        : graph.sampleUsersByDistance(d, sampleCount);
+    return {
+      distance: d,
+      count: sz.sizeByDistance[d] ?? 0,
+      samples: ids.map((id) => ({
+        ...entryForId(id),
+        followerCount: graph.followerCountById(id),
+        distance: d,
+      })),
+    };
+  });
+  cachedExplore = { root, version: versionCounter, buckets };
+  return buckets;
+}
+
+async function handleLoadFullSnapshot(includeProfiles: boolean): Promise<void> {
+  activeAbort?.abort();
+  const controller = new AbortController();
+  activeAbort = controller;
+  try {
+    emitStatus({
+      loading: true,
+      progressStage: "Resolving signed Hashtree snapshot…",
+      progressLoaded: 0,
+      progressTotal: status.fullSnapshotBytes,
+      error: null,
+    });
+    const { openGraphSnapshot } = await import("../../../src/hashtreeSnapshot");
+    const snap = await openGraphSnapshot({ signal: controller.signal });
+    const fullSize = snap.manifest.files["social-graph-v4.bin"].size;
+    const profSize = snap.manifest.files["profile-data.json"].size;
+    emitStatus({
+      fullSnapshotBytes: fullSize,
+      fullProfileDataBytes: profSize,
+      progressStage: "Downloading full Nostr graph…",
+      progressLoaded: 0,
+      progressTotal: fullSize,
+    });
+    const fullBytes = await snap.readFile("social-graph-v4.bin", {
+      signal: controller.signal,
+      prefetch: 6,
+      onProgress: (loaded, total) => {
+        emitStatus({
+          progressStage: "Downloading full Nostr graph…",
+          progressLoaded: loaded,
+          progressTotal: total,
+        });
+      },
+    });
+    loadGraphBytes(
+      graph.getRoot(),
+      fullBytes,
+      "full",
+      "Full Nostr Graph (Live Hashtree)",
+      snap.manifest.graph_completed_at
+    );
+    void persistGraphToCache(fullBytes, {
+      tier: "full",
+      label: "Full Nostr Graph (Live Hashtree)",
+      bytes: fullBytes.length,
+      graphCompletedAt: snap.manifest.graph_completed_at,
+    });
+
+    if (includeProfiles && profiles.label !== "full" && profiles.label !== "full-cached") {
+      emitStatus({
+        loading: true,
+        progressStage: "Downloading 197k live profiles…",
+        progressLoaded: 0,
+        progressTotal: profSize,
+      });
+      const profBytes = await snap.readFile("profile-data.json", {
+        signal: controller.signal,
+        prefetch: 6,
+        onProgress: (loaded, total) => {
+          emitStatus({
+            progressStage: "Downloading 197k live profiles…",
+            progressLoaded: loaded,
+            progressTotal: total,
+          });
+        },
+      });
+      emitStatus({ progressStage: "Indexing profiles…" });
+      const rows = JSON.parse(new TextDecoder().decode(profBytes)) as string[][];
+      profiles.loadRows(rows, "full");
+      versionCounter++;
+      cachedExplore = null;
+      void persistProfilesToCache(profBytes);
+      emitStatus({
+        loading: false,
+        progressStage: "",
+        progressLoaded: 0,
+        progressTotal: 0,
+      });
+    }
+  } catch (err) {
+    if (controller.signal.aborted) {
+      emitStatus({ loading: false, progressStage: "", progressLoaded: 0, progressTotal: 0 });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : "Failed to load full graph snapshot";
+    emitStatus({ loading: false, progressStage: "", error: msg });
+    throw err;
+  } finally {
+    if (activeAbort === controller) activeAbort = null;
+  }
+}
+
+async function handleLoadFullProfiles(): Promise<void> {
+  activeAbort?.abort();
+  const controller = new AbortController();
+  activeAbort = controller;
+  try {
+    emitStatus({
+      loading: true,
+      progressStage: "Resolving signed Hashtree profiles…",
+      progressLoaded: 0,
+      progressTotal: status.fullProfileDataBytes,
+      error: null,
+    });
+    const { openGraphSnapshot } = await import("../../../src/hashtreeSnapshot");
+    const snap = await openGraphSnapshot({ signal: controller.signal });
+    const profSize = snap.manifest.files["profile-data.json"].size;
+    const profBytes = await snap.readFile("profile-data.json", {
+      signal: controller.signal,
+      prefetch: 6,
+      onProgress: (loaded, total) => {
+        emitStatus({
+          progressStage: "Downloading live profiles…",
+          progressLoaded: loaded,
+          progressTotal: total,
+        });
+      },
+    });
+    emitStatus({ progressStage: "Indexing profiles…" });
+    const rows = JSON.parse(new TextDecoder().decode(profBytes)) as string[][];
+    profiles.loadRows(rows, "full");
+    versionCounter++;
+    cachedExplore = null;
+    void persistProfilesToCache(profBytes);
+    emitStatus({ loading: false, progressStage: "", progressLoaded: 0, progressTotal: 0 });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      emitStatus({ loading: false, progressStage: "", progressLoaded: 0, progressTotal: 0 });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : "Failed to load live profiles";
+    emitStatus({ loading: false, progressStage: "", error: msg });
+    throw err;
+  } finally {
+    if (activeAbort === controller) activeAbort = null;
+  }
+}
+
+async function handleLoadPreset(tier: "expanded" | "mobile"): Promise<void> {
+  if (!initConfig) throw new Error("Worker not initialized");
+  activeAbort?.abort();
+  const controller = new AbortController();
+  activeAbort = controller;
+  try {
+    const isExpanded = tier === "expanded";
+    const url = isExpanded ? initConfig.expandedUrl : initConfig.mobileUrl;
+    const expected = isExpanded ? expandedMeta.bytes : 1_420_000;
+    const label = isExpanded ? "Expanded (120k)" : "Compact Mobile (26k)";
+    const bytes = await fetchWithProgress(url, expected, `Loading ${label}…`, controller.signal);
+    loadGraphBytes(graph.getRoot(), bytes, tier, label, isExpanded ? expandedMeta.graphCompletedAt : null);
+    void persistGraphToCache(bytes, {
+      tier,
+      label,
+      bytes: bytes.length,
+      graphCompletedAt: isExpanded ? expandedMeta.graphCompletedAt : null,
+      expandedSha256: isExpanded ? expandedMeta.sha256 : undefined,
+    });
+  } finally {
+    if (activeAbort === controller) activeAbort = null;
+  }
+}
+
+async function handleInit(config: InitConfig): Promise<GraphStatusSnapshot> {
+  initConfig = config;
+  profileInitPromise = initProfiles(config.profileDataUrl);
+  const profileTask = profileInitPromise;
+
+  // Try locally cached graph first (e.g. if user previously loaded the Full 57 MB Nostr graph).
+  const cached = await readGraphFromCache();
+  if (cached) {
+    try {
+      loadGraphBytes(
+        config.root,
+        cached.bytes,
+        cached.meta.tier,
+        cached.meta.label,
+        cached.meta.graphCompletedAt
+      );
+      await profileTask;
+      return status;
+    } catch {
+      // Fall back to fresh expanded snapshot.
+    }
+  }
+
+  try {
+    const bytes = await fetchWithProgress(
+      config.expandedUrl,
+      expandedMeta.bytes,
+      "Downloading expanded graph…"
+    );
+    loadGraphBytes(
+      config.root,
+      bytes,
+      "expanded",
+      "Expanded (120k)",
+      expandedMeta.graphCompletedAt
+    );
+    void persistGraphToCache(bytes, {
+      tier: "expanded",
+      label: "Expanded (120k)",
+      bytes: bytes.length,
+      graphCompletedAt: expandedMeta.graphCompletedAt,
+      expandedSha256: expandedMeta.sha256,
+    });
+  } catch (err) {
+    // Fallback to compact mobile snapshot if expanded asset is absent in custom setups.
+    console.warn("Expanded snapshot unavailable, falling back to mobile snapshot:", err);
+    const bytes = await fetchWithProgress(config.mobileUrl, 1_420_000, "Downloading mobile graph…");
+    loadGraphBytes(config.root, bytes, "mobile", "Compact Mobile (26k)", null);
+  }
+
+  await profileTask;
+  return status;
+}
+
+self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+  const req = event.data;
+  try {
+    switch (req.type) {
+      case "init": {
+        const res = await handleInit(req.config);
+        self.postMessage({ id: req.id, ok: true, result: res });
+        break;
+      }
+      case "setRoot": {
+        const bfsMs = graph.setRoot(req.root);
+        lastBfsMs = +bfsMs.toFixed(1);
+        versionCounter++;
+        cachedExplore = null;
+        emitStatus({ stats: graph.size() });
+        self.postMessage({ id: req.id, ok: true, result: status });
+        break;
+      }
+      case "getProfileSummary": {
+        self.postMessage({ id: req.id, ok: true, result: buildProfileSummary(req.pubKey) });
+        break;
+      }
+      case "getExploreSummary": {
+        self.postMessage({
+          id: req.id,
+          ok: true,
+          result: buildExploreSummary(req.sampleCount, req.reshuffle),
+        });
+        break;
+      }
+      case "search": {
+        if (profileInitPromise) await profileInitPromise;
+        const htSearch = await getHashtreeSearch();
+        const hits = htSearch
+          ? await htSearch(req.query, req.limit)
+          : profiles.search(req.query, graph, req.limit);
+        self.postMessage({ id: req.id, ok: true, result: hits });
+        break;
+      }
+      case "extractVisualSubgraph": {
+        const sub = graph.extractVisualSubgraph(req.options);
+        const names = new Array<string>(sub.nodeCount);
+        const nip05s = new Array<string>(sub.nodeCount);
+        const pictures = new Array<string | undefined>(sub.nodeCount);
+        for (let i = 0; i < sub.nodeCount; i++) {
+          const p = profiles.getProfile(sub.pubKeys[i]);
+          names[i] = p?.name || "";
+          nip05s[i] = p?.nip05 || "";
+          pictures[i] = p?.picture;
+        }
+        const payload: VisualGraphPayload = { ...sub, names, nip05s, pictures };
+        self.postMessage(
+          { id: req.id, ok: true, result: payload },
+          [
+            payload.distances.buffer,
+            payload.followerCounts.buffer,
+            payload.followingCounts.buffer,
+            payload.mutualFriendCounts.buffer,
+            payload.edges.buffer,
+            payload.edgeDistances.buffer,
+            payload.edgeFlags.buffer,
+          ]
+        );
+        break;
+      }
+      case "loadFullSnapshot": {
+        await handleLoadFullSnapshot(req.includeProfiles);
+        self.postMessage({ id: req.id, ok: true, result: status });
+        break;
+      }
+      case "loadFullProfiles": {
+        await handleLoadFullProfiles();
+        self.postMessage({ id: req.id, ok: true, result: status });
+        break;
+      }
+      case "loadPreset": {
+        await handleLoadPreset(req.tier);
+        self.postMessage({ id: req.id, ok: true, result: status });
+        break;
+      }
+      case "loadBinary": {
+        const incoming = new Uint8Array(req.buffer);
+        if (req.merge) {
+          emitStatus({ loading: true, progressStage: "Merging graph file…", error: null });
+          const t0 = performance.now();
+          graph = graph.mergeBinary(incoming);
+          rawCurrentBytes = null;
+          lastDecodeMs = +(performance.now() - t0).toFixed(1);
+          currentTier = "custom";
+          currentLabel = `Merged (${req.label})`;
+          versionCounter++;
+          cachedExplore = null;
+          const exported = graph.toBinaryV5();
+          rawCurrentBytes = exported;
+          currentBytes = exported.length;
+          emitStatus({
+            ready: true,
+            loading: false,
+            progressStage: "",
+            stats: graph.size(),
+          });
+          void persistGraphToCache(exported, {
+            tier: "custom",
+            label: currentLabel,
+            bytes: exported.length,
+            graphCompletedAt: null,
+          });
+        } else {
+          loadGraphBytes(graph.getRoot(), incoming, "custom", req.label || "Custom file", null);
+          void persistGraphToCache(incoming, {
+            tier: "custom",
+            label: currentLabel,
+            bytes: incoming.length,
+            graphCompletedAt: null,
+          });
+        }
+        self.postMessage({ id: req.id, ok: true, result: status });
+        break;
+      }
+      case "exportBinary": {
+        const bytes = rawCurrentBytes ? new Uint8Array(rawCurrentBytes) : graph.toBinaryV5();
+        self.postMessage({ id: req.id, ok: true, result: bytes.buffer }, [bytes.buffer]);
+        break;
+      }
+      case "applyEvents": {
+        let changed = false;
+        for (const ev of req.events) {
+          if (graph.applyEvent(ev)) changed = true;
+        }
+        if (changed) {
+          rawCurrentBytes = null;
+          versionCounter++;
+          cachedExplore = null;
+          emitStatus({ stats: graph.size() });
+        }
+        self.postMessage({ id: req.id, ok: true, result: changed });
+        break;
+      }
+      case "upsertProfile": {
+        profiles.upsertLiveProfile(req.profile);
+        if (req.profile.pubKey.toLowerCase() === graph.getRoot()) {
+          versionCounter++;
+          emitStatus();
+        }
+        self.postMessage({ id: req.id, ok: true, result: true });
+        break;
+      }
+      case "cancelDownload": {
+        activeAbort?.abort();
+        self.postMessage({ id: req.id, ok: true, result: true });
+        break;
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    self.postMessage({ id: req.id, ok: false, error: msg });
+  }
+};

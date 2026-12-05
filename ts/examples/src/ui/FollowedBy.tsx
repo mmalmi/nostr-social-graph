@@ -1,63 +1,58 @@
-import React, {Fragment, useMemo} from "react"
+import React, { Fragment } from "react";
+import { Link } from "react-router-dom";
+import * as nip19 from "nostr-tools/nip19";
+import { AvatarGroup } from "./AvatarGroup";
+import { Badge } from "./Badge";
+import type { ProfileEntry } from "../worker/protocol";
 
-import {AvatarGroup} from "./AvatarGroup"
-import {Name} from "./Name"
+const MAX_DISPLAY = 3;
 
-import socialGraph from "../utils/socialGraph"
-import {Badge} from "./Badge"
-
-const MAX_FOLLOWED_BY_FRIENDS = 3
-
-// Extracted function
-const getFollowedByFriends = (pubkey: string, max: number) => {
-  const followedByFriends = socialGraph().followedByFriends(pubkey)
-  return {
-    followedByFriendsArray: Array.from(followedByFriends).slice(
-      0,
-      max
-    ),
-    totalFollowedByFriends: followedByFriends.size,
-  }
-}
-
-export default function FollowedBy({pubkey}: {pubkey: string}) {
-  const followDistance = socialGraph().getFollowDistance(pubkey)
-  const {followedByFriendsArray, totalFollowedByFriends} = useMemo(() => getFollowedByFriends(pubkey, MAX_FOLLOWED_BY_FRIENDS), [pubkey, followDistance])
-
-  const renderFollowedByFriendsLinks = () => {
-    return followedByFriendsArray.map((a, index) => (
-      <Fragment key={a}>
-        <Name pubKey={a} />
-        {index < followedByFriendsArray.length - 1 && ","}{" "}
-      </Fragment>
-    ))
-  }
+export default function FollowedBy({
+  distance,
+  followedByFriendsCount,
+  followedByFriends,
+}: {
+  distance: number;
+  followedByFriendsCount: number;
+  followedByFriends: ProfileEntry[];
+}) {
+  const sample = followedByFriends.slice(0, MAX_DISPLAY);
 
   return (
-    <div className="flex flex-row items-center gap-2 text-sm text-base-content/50">
-      <Badge pubKey={pubkey} />
-      {!!followedByFriendsArray.length && (
-        <div className="flex flex-row items-center">
-          <AvatarGroup pubKeys={followedByFriendsArray} avatarWidth={20} />
-        </div>
-      )}
-      {totalFollowedByFriends > 0 && (
-        <div className="text-base-content/50">
+    <div className="flex flex-row items-center flex-wrap gap-2 text-sm text-base-content/65">
+      <Badge distance={distance} followedByFriendsCount={followedByFriendsCount} />
+      {sample.length > 0 && <AvatarGroup profiles={sample} avatarWidth={22} />}
+      {followedByFriendsCount > 0 ? (
+        <div>
           <span className="mr-1">Followed by</span>
-          {renderFollowedByFriendsLinks()}
-          {totalFollowedByFriends > MAX_FOLLOWED_BY_FRIENDS && (
+          {sample.map((p, idx) => (
+            <Fragment key={p.pubKey}>
+              <Link
+                to={`/${nip19.npubEncode(p.pubKey)}`}
+                className="font-medium hover:underline text-base-content/90"
+              >
+                {p.name || `${p.pubKey.slice(0, 8)}…`}
+              </Link>
+              {idx < sample.length - 1 && ", "}
+            </Fragment>
+          ))}
+          {followedByFriendsCount > sample.length && (
             <span>
-              and {totalFollowedByFriends - MAX_FOLLOWED_BY_FRIENDS} others you follow
+              {" "}
+              and {(followedByFriendsCount - sample.length).toLocaleString()} other
+              {followedByFriendsCount - sample.length === 1 ? "" : "s"} you follow
             </span>
           )}
         </div>
-      )}
-      {followDistance !== 3 && totalFollowedByFriends < 1 && (
-        <div className="text-gray-light">Not followed by anyone you follow</div>
-      )}
-      {followDistance === 3 && (
-        <div className="text-gray-light">Followed by friends of friends</div>
+      ) : distance === 0 ? (
+        <span>Current perspective root (distance 0)</span>
+      ) : distance === 1 ? (
+        <span>Directly followed (distance 1)</span>
+      ) : distance < 1000 ? (
+        <span>Follow distance {distance} from current root</span>
+      ) : (
+        <span>Outside current follow graph</span>
       )}
     </div>
-  )
+  );
 }

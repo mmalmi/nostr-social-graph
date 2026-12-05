@@ -1,20 +1,34 @@
-import React, {useMemo} from "react"
-import {minidenticon} from "minidenticons"
+import React, { useMemo } from "react";
+import { minidenticon } from "minidenticons";
 
-type Props = {
-  username: string
-  saturation?: number
-  lightness?: number
+const svgCache = new Map<string, string>();
+const MAX_CACHE = 512;
+
+function getIdenticonUri(username: string, saturation?: number, lightness?: number): string {
+  const key = `${username}|${saturation ?? ""}|${lightness ?? ""}`;
+  let uri = svgCache.get(key);
+  if (!uri) {
+    uri = "data:image/svg+xml;utf8," + encodeURIComponent(minidenticon(username, saturation, lightness));
+    if (svgCache.size >= MAX_CACHE) {
+      const first = svgCache.keys().next().value;
+      if (first !== undefined) svgCache.delete(first);
+    }
+    svgCache.set(key, uri);
+  }
+  return uri;
 }
 
-const MinidenticonImg = ({username, saturation, lightness}: Props) => {
+const MinidenticonImg: React.FC<{
+  username: string;
+  saturation?: number;
+  lightness?: number;
+  className?: string;
+}> = React.memo(({ username, saturation, lightness, className }) => {
   const svgURI = useMemo(
-    () =>
-      "data:image/svg+xml;utf8," +
-      encodeURIComponent(minidenticon(username, saturation, lightness)),
+    () => getIdenticonUri(username, saturation, lightness),
     [username, saturation, lightness]
-  )
-  return <img src={svgURI} alt={username} />
-}
+  );
+  return <img src={svgURI} alt="" className={className} decoding="async" />;
+});
 
-export default MinidenticonImg
+export default MinidenticonImg;
