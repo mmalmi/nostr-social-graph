@@ -215,9 +215,16 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           type="button"
           onClick={copyNpub}
           title={`Copy ${npub}`}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-base-200/80 hover:bg-base-300/80 text-xs font-mono text-base-content/75 transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full bg-base-200/80 hover:bg-base-300/80 text-xs font-mono text-base-content/75 transition-colors cursor-pointer"
         >
-          <span>{copied ? "Copied" : shortNpub}</span>
+          <span className="inline-grid">
+            <span className={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>
+              {shortNpub}
+            </span>
+            <span className={`col-start-1 row-start-1 text-center ${copied ? "" : "invisible"}`}>
+              Copied
+            </span>
+          </span>
           {copied ? (
             <svg
               viewBox="0 0 20 20"
