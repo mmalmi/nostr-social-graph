@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { SocialGraph } from "../src/SocialGraph";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import { FastProfileStore } from "../examples/src/worker/profileIndex";
+import { detectCommunities } from "../examples/src/graph/community";
 
 const tsRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
@@ -104,5 +105,21 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(hits[0].pubKey).toBe(b);
     expect(hits[0].distance).toBe(1);
     expect(hits[0].picture).toBe("https://cdn.iris.to/b.png");
+  });
+
+  it("detects distinct communities cleanly on real expanded subgraph without root collapse", () => {
+    const expandedBytes = new Uint8Array(
+      fs.readFileSync(path.join(tsRoot, "examples/public/social-graph-expanded.bin"))
+    );
+    const g = CompactSocialGraph.fromBinary(DEFAULT_ROOT, expandedBytes);
+    const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 1000, direction: "outbound" });
+    const comm = detectCommunities(sub.nodeCount, sub.edges, sub.edgeFlags, sub.rootIndex);
+
+    expect(comm.clusterIds.length).toBe(sub.nodeCount);
+    expect(comm.clusterCount).toBeGreaterThanOrEqual(4);
+    // Largest cluster should not swallow the entire graph
+    expect(comm.clusterSizes[0]).toBeLessThan(sub.nodeCount * 0.45);
+    // Multiple substantial communities should emerge
+    expect(comm.clusterSizes[3]).toBeGreaterThanOrEqual(20);
   });
 });

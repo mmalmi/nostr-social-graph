@@ -2,18 +2,29 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
-import { DISTANCE_PALETTE_CSS, NetworkGraphRenderer } from "../graph/webglRenderer";
+import { Avatar } from "../ui/Avatar";
+import { colorForClusterCss } from "../graph/palette";
+import {
+  DISTANCE_PALETTE_CSS,
+  EDGE_INCOMING_CSS,
+  EDGE_MUTUAL_CSS,
+  EDGE_OUTGOING_CSS,
+  NetworkGraphRenderer,
+  type GraphColorMode,
+  type SpotlightSummary,
+} from "../graph/webglRenderer";
 
 interface NetworkGraphProps {
   rootPubKey: string;
   selectedPubKey: string;
   graphVersion: number;
   ready: boolean;
+  fillHeight?: boolean;
   onSelectUser: (pubKey: string) => void;
   onViewAsUser: (pubKey: string) => void;
 }
 
-const NODE_LIMIT_OPTIONS = [250, 500, 1000, 3000, 8000, 15000] as const;
+const NODE_LIMIT_OPTIONS = [500, 1000, 3000, 5000, 8000, 15000] as const;
 
 function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -26,6 +37,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   selectedPubKey,
   graphVersion,
   ready,
+  fillHeight = false,
   onSelectUser,
   onViewAsUser,
 }) => {
@@ -36,17 +48,23 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const layoutWorkerRef = useRef<Worker | null>(null);
   const graphDataRef = useRef<VisualGraphPayload | null>(null);
   const runIdRef = useRef(0);
+  const lastGraphClickPubKeyRef = useRef<string | null>(null);
+  const prevSyncedPubKeyRef = useRef<string>(selectedPubKey);
 
   const [fullscreen, setFullscreen] = useState(false);
   const [showDistance, setShowDistance] = useState(2);
-  const [nodeLimit, setNodeLimit] = useState<number>(1000);
+  const [nodeLimit, setNodeLimit] = useState<number>(5000);
   const [direction, setDirection] = useState<GraphDirection>("outbound");
+  const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
+  const [showAvatars, setShowAvatars] = useState(true);
   const [is3D, setIs3D] = useState(true);
   const [showParticles, setShowParticles] = useState(true);
   const [paused, setPaused] = useState(false);
   const [settled, setSettled] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [fps, setFps] = useState(0);
+  const [spotlight, setSpotlight] = useState<SpotlightSummary | null>(null);
+  const [clusterCount, setClusterCount] = useState(0);
 
   const [meta, setMeta] = useState<{
     nodeCount: number;
@@ -67,13 +85,15 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     pubKey: string;
     name: string;
     nip05: string;
+    picture?: string;
     distance: number;
+    clusterId: number;
+    clusterLabel: string;
     followers: number;
     following: number;
     mutuals: number;
   } | null>(null);
 
-  // Refs for latest callbacks inside renderer
   const onSelectRef = useRef(onSelectUser);
   const onViewAsRef = useRef(onViewAsUser);
   onSelectRef.current = onSelectUser;
@@ -86,7 +106,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     if (!glCanvas || !labelCanvas) return;
 
     const renderer = new NetworkGraphRenderer(glCanvas, labelCanvas, {
-      onHoverNode: (index, x, y) => {
+      onHoverNode: (index, x, y, clusterId, clusterLabel) => {
         const d = graphDataRef.current;
         if (index < 0 || !d) {
           setHoverInfo(null);
@@ -99,7 +119,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           pubKey: d.pubKeys[index],
           name: d.names[index] || `${d.pubKeys[index].slice(0, 10)}…`,
           nip05: d.nip05s[index] || "",
+          picture: d.pictures[index],
           distance: d.distances[index],
+          clusterId,
+          clusterLabel,
           followers: d.followerCounts[index],
           following: d.followingCounts[index],
           mutuals: d.mutualFriendCounts[index],
@@ -108,6 +131,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       onClickNode: (index) => {
         const d = graphDataRef.current;
         if (d && d.pubKeys[index]) {
+          lastGraphClickPubKeyRef.current = d.pubKeys[index];
           onSelectRef.current(d.pubKeys[index]);
         }
       },
@@ -116,6 +140,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (d && d.pubKeys[index]) {
           onViewAsRef.current(d.pubKeys[index]);
         }
+      },
+      onSpotlightChange: (summary) => {
+        setSpotlight(summary);
+      },
+      onClustersChange: (clusters) => {
+        setClusterCount(clusters.length);
       },
       onFps: (val) => setFps(val),
     });
@@ -126,7 +156,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     });
     layoutWorker.onmessage = (event: MessageEvent<LayoutWorkerOut>) => {
       const msg = event.data;
-      if (msg.type === "positions" && msg.runId === runIdRef.current) {
+      if (msg.runId !== runIdRef.current) return;
+      if (msg.type === "clusters") {
+        renderer.setClusters(msg.clusterIds, msg.clusterCount, msg.clusterSizes);
+      } else if (msg.type === "positions") {
         renderer.updatePositions(msg.positions);
         setSettled(msg.settled);
       }
@@ -146,29 +179,55 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     };
   }, []);
 
-  // Resize when fullscreen changes + Escape key handler
+  // Resize on fullscreen change + Escape clears spotlight first, then exits fullscreen
   useEffect(() => {
     const id = requestAnimationFrame(() => rendererRef.current?.resize());
-    if (!fullscreen) return () => cancelAnimationFrame(id);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullscreen(false);
+      if (e.key !== "Escape") return;
+      if (spotlight) {
+        rendererRef.current?.clearSpotlight();
+      } else if (fullscreen) {
+        setFullscreen(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       cancelAnimationFrame(id);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen]);
+  }, [fullscreen, spotlight]);
 
-  // Keep renderer highlight in sync with selected user
+  // Sync external active-user selection (clicks on Explore / ProfileCard / SearchBox) into graph
   useEffect(() => {
-    rendererRef.current?.setSelectedPubKey(selectedPubKey);
-  }, [selectedPubKey]);
+    const prev = prevSyncedPubKeyRef.current;
+    prevSyncedPubKeyRef.current = selectedPubKey;
+    if (!selectedPubKey || selectedPubKey === prev) return;
+
+    if (lastGraphClickPubKeyRef.current === selectedPubKey) {
+      lastGraphClickPubKeyRef.current = null;
+      return;
+    }
+
+    if (selectedPubKey === rootPubKey) {
+      rendererRef.current?.clearSpotlight();
+      rendererRef.current?.resetCamera();
+    } else {
+      rendererRef.current?.setSelectedPubKey(selectedPubKey, true);
+    }
+  }, [selectedPubKey, rootPubKey]);
 
   useEffect(() => {
     rendererRef.current?.setMode(is3D);
     layoutWorkerRef.current?.postMessage({ type: "setMode", is3D });
   }, [is3D]);
+
+  useEffect(() => {
+    rendererRef.current?.setColorMode(colorMode);
+  }, [colorMode]);
+
+  useEffect(() => {
+    rendererRef.current?.setShowAvatars(showAvatars);
+  }, [showAvatars]);
 
   useEffect(() => {
     rendererRef.current?.setShowParticles(showParticles);
@@ -178,7 +237,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     layoutWorkerRef.current?.postMessage({ type: "setPaused", paused });
   }, [paused]);
 
-  // Extract visual subgraph from graphWorker and start Barnes-Hut layout in layoutWorker
+  // Extract visual subgraph from graphWorker and start Louvain + Barnes-Hut layout in layoutWorker
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -186,6 +245,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     setExtracting(true);
     setSettled(false);
     setHoverInfo(null);
+    setSpotlight(null);
 
     const t0 = performance.now();
     graphClient
@@ -208,7 +268,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         });
         setExtracting(false);
 
-        // Clone TypedArrays sent to layoutWorker so renderer retains its copy cleanly
         const distancesCopy = payload.distances.slice();
         const followersCopy = payload.followerCounts.slice();
         const edgesCopy = payload.edges.slice();
@@ -255,14 +314,16 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       className={
         fullscreen
           ? "fixed inset-0 z-50 flex flex-col bg-[#090b13] text-slate-100"
-          : "flex flex-col rounded-2xl overflow-hidden bg-[#090b13] text-slate-100 border border-base-300/60 shadow-lg"
+          : `flex flex-col rounded-2xl overflow-hidden bg-[#090b13] text-slate-100 border border-base-300/60 shadow-lg ${
+              fillHeight ? "h-[460px] sm:h-[520px] lg:h-[calc(100vh-112px)] lg:min-h-[580px]" : ""
+            }`
       }
     >
       {/* Top control bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d111d]/95 border-b border-slate-800/80 text-xs">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="uppercase tracking-wider font-bold text-slate-400">
-            Network Graph
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d111d]/95 border-b border-slate-800/80 text-xs shrink-0">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="uppercase tracking-wider font-bold text-slate-400 mr-1">
+            Graph
           </span>
           <div className="flex items-center gap-1" title="Degrees of separation">
             {meta.userCountByDistance.map((count, d) => {
@@ -284,7 +345,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                     style={{ backgroundColor: DISTANCE_PALETTE_CSS[Math.min(d, 5)] }}
                   />
                   <span>{d}°</span>
-                  <span className="opacity-75">({formatCompact(count)})</span>
+                  <span className="opacity-75 hidden sm:inline">({formatCompact(count)})</span>
                 </button>
               );
             })}
@@ -312,6 +373,32 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             title="Cycle edge type: Follows / Mutual / All links"
           >
             {directionLabel}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setColorMode((m) => (m === "clusters" ? "distance" : "clusters"))}
+            className={`px-2 py-1 rounded-md border ${
+              colorMode === "clusters"
+                ? "bg-emerald-600/25 border-emerald-500/50 text-emerald-200"
+                : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
+            }`}
+            title="Toggle color mode: Community clusters vs Follow distance"
+          >
+            {colorMode === "clusters" ? "Clusters" : "Distance"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAvatars((v) => !v)}
+            className={`px-2 py-1 rounded-md border ${
+              showAvatars
+                ? "bg-sky-600/25 border-sky-500/50 text-sky-200"
+                : "bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700"
+            }`}
+            title="Show round 2D avatars on zoom, hover, and selection"
+          >
+            Avatars
           </button>
 
           <button
@@ -369,11 +456,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       </div>
 
-      {/* WebGL + Label overlay viewport */}
+      {/* WebGL + Overlay viewport */}
       <div
         ref={containerRef}
         className={`relative w-full select-none ${
-          fullscreen ? "flex-1 min-h-0" : "h-[420px] sm:h-[500px]"
+          fullscreen || fillHeight ? "flex-1 min-h-0" : "h-[440px] sm:h-[520px]"
         }`}
       >
         <canvas ref={glCanvasRef} className="absolute inset-0 block" />
@@ -388,32 +475,47 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           </div>
         )}
 
-        {/* Floating hover tooltip */}
+        {/* Calm floating hover tooltip */}
         {hoverInfo && (
           <div
             className="pointer-events-none absolute z-20 max-w-xs rounded-xl bg-slate-950/92 border border-slate-700/90 px-3 py-2 shadow-xl text-xs backdrop-blur-sm"
             style={{
               left: Math.min(
-                (containerRef.current?.clientWidth ?? 400) - 220,
-                Math.max(10, hoverInfo.x + 14)
+                (containerRef.current?.clientWidth ?? 400) - 240,
+                Math.max(10, hoverInfo.x + 16)
               ),
-              top: Math.max(10, hoverInfo.y - 12),
+              top: Math.max(10, hoverInfo.y - 14),
             }}
           >
-            <div className="flex items-center gap-1.5 font-semibold text-white">
-              <span
-                className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-                style={{
-                  backgroundColor: DISTANCE_PALETTE_CSS[Math.min(hoverInfo.distance, 5)],
-                }}
+            <div className="flex items-center gap-2">
+              <Avatar
+                width={32}
+                pubKey={hoverInfo.pubKey}
+                name={hoverInfo.name}
+                picture={hoverInfo.picture}
+                showBadge={false}
+                showTooltip={false}
               />
-              <span className="truncate">{hoverInfo.name}</span>
-              <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                {hoverInfo.distance === 0 ? "Origin" : `${hoverInfo.distance}°`}
-              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-semibold text-white">
+                  <span className="truncate">{hoverInfo.name}</span>
+                  <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
+                    {hoverInfo.distance === 0 ? "Origin" : `${hoverInfo.distance}°`}
+                  </span>
+                </div>
+                {hoverInfo.nip05 && (
+                  <div className="text-slate-400 truncate text-[11px]">{hoverInfo.nip05}</div>
+                )}
+              </div>
             </div>
-            {hoverInfo.nip05 && (
-              <div className="text-slate-400 truncate mt-0.5">{hoverInfo.nip05}</div>
+            {colorMode === "clusters" && hoverInfo.clusterLabel && (
+              <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-slate-300">
+                <span
+                  className="inline-block w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: colorForClusterCss(hoverInfo.clusterId) }}
+                />
+                <span className="truncate">{hoverInfo.clusterLabel}</span>
+              </div>
             )}
             <div className="flex items-center gap-3 mt-1.5 text-slate-300">
               <span>{hoverInfo.followers.toLocaleString()} followers</span>
@@ -425,19 +527,80 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               </div>
             )}
             <div className="text-[10px] text-slate-500 mt-1">
-              Click to inspect · Double-click to view as
+              Click to highlight links · Double-click to view as
             </div>
           </div>
         )}
 
-        {/* Compact bottom legend + metrics */}
-        <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between text-[11px] text-slate-400">
-          <div className="bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80">
+        {/* Click-spotlight directed connection summary pill */}
+        {spotlight && (
+          <div className="absolute bottom-10 left-3 z-20 flex flex-wrap items-center gap-2.5 rounded-xl bg-slate-950/92 border border-slate-700/90 px-3 py-2 text-xs shadow-xl backdrop-blur-sm max-w-[calc(100%-24px)]">
+            <Avatar
+              width={26}
+              pubKey={spotlight.pubKey}
+              name={spotlight.name}
+              picture={spotlight.picture}
+              showBadge={false}
+              showTooltip={false}
+            />
+            <span className="font-semibold text-white max-w-[140px] truncate">
+              {spotlight.name}
+            </span>
+            <div className="flex items-center gap-2.5 text-[11px] text-slate-300">
+              <span className="flex items-center gap-1">
+                <span
+                  className="inline-block w-2 h-2 rounded-full"
+                  style={{ backgroundColor: EDGE_MUTUAL_CSS }}
+                />
+                {spotlight.mutualCount} mutual
+              </span>
+              <span className="flex items-center gap-1">
+                <span
+                  className="inline-block w-2 h-2 rounded-full"
+                  style={{ backgroundColor: EDGE_OUTGOING_CSS }}
+                />
+                {spotlight.outgoingCount} following
+              </span>
+              <span className="flex items-center gap-1">
+                <span
+                  className="inline-block w-2 h-2 rounded-full"
+                  style={{ backgroundColor: EDGE_INCOMING_CSS }}
+                />
+                {spotlight.incomingCount} followers
+              </span>
+            </div>
+            {spotlight.pubKey !== rootPubKey && (
+              <button
+                type="button"
+                onClick={() => onViewAsUser(spotlight.pubKey)}
+                className="px-2 py-0.5 rounded-md bg-violet-600/85 hover:bg-violet-500 text-white text-[11px] font-medium"
+              >
+                View as
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => rendererRef.current?.clearSpotlight()}
+              className="px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+              title="Clear highlight (Esc)"
+              aria-label="Clear highlight"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Compact bottom status + hint */}
+        <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 truncate">
             {meta.nodeCount.toLocaleString()} nodes · {meta.edgeCount.toLocaleString()} links
+            {colorMode === "clusters" && clusterCount > 1 ? ` · ${clusterCount} clusters` : ""}
             {fps > 0 ? ` · ${fps} fps` : ""}
           </div>
-          <div className="hidden sm:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80">
-            Drag to {is3D ? "orbit" : "pan"} · Scroll to zoom · Click node to inspect
+          <div className="hidden md:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
+            {spotlight
+              ? "Click empty space or Esc to clear highlight"
+              : `Drag to ${is3D ? "orbit" : "pan"} · Scroll to zoom into avatars · Click node to highlight`}
           </div>
         </div>
       </div>

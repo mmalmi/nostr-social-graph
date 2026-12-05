@@ -1,8 +1,11 @@
 /// <reference lib="webworker" />
 
-// Dedicated Web Worker running a zero-GC 3D / 2D Barnes-Hut force-directed layout.
+// Dedicated Web Worker running fast Louvain community detection + a zero-GC
+// 3D / 2D Barnes-Hut force-directed layout with cluster-separating springs.
 // Uses pre-allocated flat TypedArrays for the Octree/Quadtree so 500–15,000 nodes
-// settle smoothly without ever touching the UI main thread.
+// settle into distinct organic communities without ever touching the UI thread.
+
+import { detectCommunities } from "./community";
 
 export type LayoutWorkerIn =
   | {
@@ -21,13 +24,21 @@ export type LayoutWorkerIn =
   | { type: "reheat" }
   | { type: "stop" };
 
-export type LayoutWorkerOut = {
-  type: "positions";
-  runId: number;
-  positions: Float32Array;
-  alpha: number;
-  settled: boolean;
-};
+export type LayoutWorkerOut =
+  | {
+      type: "clusters";
+      runId: number;
+      clusterIds: Uint16Array;
+      clusterCount: number;
+      clusterSizes: Uint32Array;
+    }
+  | {
+      type: "positions";
+      runId: number;
+      positions: Float32Array;
+      alpha: number;
+      settled: boolean;
+    };
 
 let runId = 0;
 let N = 0;
@@ -35,6 +46,7 @@ let rootIdx = 0;
 let is3D = true;
 let paused = false;
 let alpha = 0;
+let layoutScale = 1;
 
 let posX = new Float32Array(0);
 let posY = new Float32Array(0);
@@ -42,11 +54,23 @@ let posZ = new Float32Array(0);
 let velX = new Float32Array(0);
 let velY = new Float32Array(0);
 let velZ = new Float32Array(0);
-let targetRadius = new Float32Array(0);
 let nodeWeight = new Float32Array(0);
 let nodeDegree = new Uint32Array(0);
+let clusterIds = new Uint16Array(0);
+let clusterCount = 0;
+let majorClusterCount = 0;
 let edges = new Uint32Array(0);
 let edgeFlags = new Uint8Array(0);
+
+// Reusable per-tick cluster centroid buffers (at most MAX_MAJOR_CLUSTERS major clusters)
+const MAX_MAJOR_CLUSTERS = 16;
+const cSumX = new Float64Array(MAX_MAJOR_CLUSTERS);
+const cSumY = new Float64Array(MAX_MAJOR_CLUSTERS);
+const cSumZ = new Float64Array(MAX_MAJOR_CLUSTERS);
+const cCnt = new Uint32Array(MAX_MAJOR_CLUSTERS);
+const cPushX = new Float64Array(MAX_MAJOR_CLUSTERS);
+const cPushY = new Float64Array(MAX_MAJOR_CLUSTERS);
+const cPushZ = new Float64Array(MAX_MAJOR_CLUSTERS);
 
 // Flat Octree pool (reused every tick -> zero GC allocations).
 let maxTreeNodes = 0;
@@ -132,7 +156,6 @@ function insertBody(rootNode: number, body: number): void {
     }
 
     if (existing >= 0) {
-      // Subdivide leaf
       tBody[cur] = -2;
       const oldBody = existing;
       const ox = posX[oldBody];
@@ -140,7 +163,6 @@ function insertBody(rootNode: number, body: number): void {
       const oz = is3D ? posZ[oldBody] : 0;
       const half = tHalf[cur] * 0.5;
       if (half < 1e-3) {
-        // Coincident points; merge mass
         const newM = tMass[cur] + bw;
         tCOMX[cur] = (tCOMX[cur] * tMass[cur] + bx * bw) / newM;
         tCOMY[cur] = (tCOMY[cur] * tMass[cur] + by * bw) / newM;
@@ -166,7 +188,6 @@ function insertBody(rootNode: number, body: number): void {
       tCOMZ[oldChild] = oz;
     }
 
-    // Update running center of mass of internal node
     const prevM = tMass[cur];
     const nextM = prevM + bw;
     tCOMX[cur] = (tCOMX[cur] * prevM + bx * bw) / nextM;
@@ -193,7 +214,6 @@ function insertBody(rootNode: number, body: number): void {
   }
 }
 
-// Iterative traversal stack (reused every tick).
 const stack = new Int32Array(256);
 
 function computeBarnesHutRepulsion(thetaSq: number, repulsionStrength: number): void {
@@ -226,7 +246,7 @@ function computeBarnesHutRepulsion(thetaSq: number, repulsionStrength: number): 
   }
 
   const childLimit = is3D ? 8 : 4;
-  const softening = 14.0;
+  const softening = 18.0;
 
   for (let i = 0; i < N; i++) {
     const bx = posX[i];
@@ -271,11 +291,14 @@ function computeBarnesHutRepulsion(thetaSq: number, repulsionStrength: number): 
   }
 }
 
-function initializeShellPositions(distances: Uint8Array, followerCounts: Uint32Array): void {
+function initializeClusterPositions(
+  distances: Uint8Array,
+  followerCounts: Uint32Array,
+  clusterSizes: Uint32Array
+): void {
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  const scale = Math.max(1, Math.pow(N / 450, 0.36));
+  layoutScale = Math.max(1, Math.pow(N / 450, 0.36));
 
-  // Count visual degree per node for ForceAtlas2-style degree-normalized springs
   nodeDegree = new Uint32Array(N);
   const edgeCount = edges.length >>> 1;
   for (let e = 0; e < edgeCount; e++) {
@@ -283,46 +306,82 @@ function initializeShellPositions(distances: Uint8Array, followerCounts: Uint32A
     nodeDegree[edges[e * 2 + 1]]++;
   }
 
-  // Count nodes per distance for balanced Fibonacci shell spacing
-  const countByDist = new Uint32Array(16);
-  const idxByDist = new Uint32Array(16);
-  for (let i = 0; i < N; i++) {
-    const d = Math.min(distances[i], 15);
-    countByDist[d]++;
+  // Count how many major clusters deserve dedicated spatial sectors
+  majorClusterCount = 0;
+  for (let c = 0; c < Math.min(clusterCount, MAX_MAJOR_CLUSTERS); c++) {
+    if (clusterSizes[c] >= 5) majorClusterCount++;
+    else break;
   }
+  const sectorCount = Math.max(1, majorClusterCount);
+
+  // Place each major cluster center on a well-spaced Fibonacci sphere (3D) or circle (2D)
+  const sectorX = new Float32Array(sectorCount);
+  const sectorY = new Float32Array(sectorCount);
+  const sectorZ = new Float32Array(sectorCount);
+  const sectorRadius = (sectorCount <= 1 ? 0 : 170) * layoutScale;
+
+  for (let c = 0; c < sectorCount; c++) {
+    if (sectorCount === 1) {
+      sectorX[c] = 0;
+      sectorY[c] = 0;
+      sectorZ[c] = 0;
+      continue;
+    }
+    if (is3D) {
+      const y = 1 - ((c + 0.5) / sectorCount) * 2;
+      const radAtY = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = goldenAngle * c + 0.4;
+      sectorX[c] = Math.cos(theta) * radAtY * sectorRadius;
+      sectorY[c] = y * sectorRadius;
+      sectorZ[c] = Math.sin(theta) * radAtY * sectorRadius;
+    } else {
+      const theta = (c / sectorCount) * Math.PI * 2 - Math.PI * 0.5;
+      sectorX[c] = Math.cos(theta) * sectorRadius;
+      sectorY[c] = Math.sin(theta) * sectorRadius;
+      sectorZ[c] = 0;
+    }
+  }
+
+  const seenInCluster = new Uint32Array(Math.max(1, clusterCount));
 
   for (let i = 0; i < N; i++) {
     const d = Math.min(distances[i], 15);
     const followers = followerCounts[i];
-    nodeWeight[i] = d === 0 ? 7.0 : 1.0 + Math.log10(followers + 1) * 0.65;
+    nodeWeight[i] = d === 0 ? 5.5 : 1.0 + Math.log10(followers + 1) * 0.58;
 
     if (i === rootIdx || d === 0) {
       posX[i] = 0;
       posY[i] = 0;
       posZ[i] = 0;
-      targetRadius[i] = 0;
       continue;
     }
 
-    const r = (d === 1 ? 105 : d === 2 ? 215 : 215 + (d - 2) * 105) * scale;
-    targetRadius[i] = r;
+    const c = clusterIds[i];
+    const localIdx = seenInCluster[c]++;
+    const cSize = Math.max(1, clusterSizes[c] ?? 1);
 
-    const idx = idxByDist[d]++;
-    const total = Math.max(1, countByDist[d]);
+    // Scatter nodes in a compact organic cloud around their cluster's sector center
+    const hasSector = c < sectorCount;
+    const baseX = hasSector ? sectorX[c] : Math.cos(goldenAngle * i) * 220 * layoutScale;
+    const baseY = hasSector ? sectorY[c] : Math.sin(goldenAngle * i) * 220 * layoutScale;
+    const baseZ = hasSector ? sectorZ[c] : (is3D ? Math.sin(i * 1.13) * 140 * layoutScale : 0);
+
+    const spreadR = (24 + Math.sqrt(cSize) * 4.4) * Math.sqrt((localIdx + 0.5) / cSize);
     if (is3D) {
-      const y = 1 - ((idx + 0.5) / total) * 2;
+      const y = 1 - ((localIdx + 0.5) / cSize) * 2;
       const radAtY = Math.sqrt(Math.max(0, 1 - y * y));
-      const theta = goldenAngle * idx + d * 1.1;
-      posX[i] = Math.cos(theta) * radAtY * r;
-      posY[i] = y * r;
-      posZ[i] = Math.sin(theta) * radAtY * r;
+      const theta = goldenAngle * localIdx + c * 1.7;
+      posX[i] = baseX + Math.cos(theta) * radAtY * spreadR;
+      posY[i] = baseY + y * spreadR;
+      posZ[i] = baseZ + Math.sin(theta) * radAtY * spreadR;
     } else {
-      const theta = (idx / total) * Math.PI * 2 + d * 0.7;
-      posX[i] = Math.cos(theta) * r;
-      posY[i] = Math.sin(theta) * r;
+      const theta = goldenAngle * localIdx + c * 1.7;
+      posX[i] = baseX + Math.cos(theta) * spreadR;
+      posY[i] = baseY + Math.sin(theta) * spreadR;
       posZ[i] = 0;
     }
   }
+
   velX.fill(0);
   velY.fill(0);
   velZ.fill(0);
@@ -332,14 +391,16 @@ function stepPhysics(): void {
   if (N <= 1) return;
 
   const theta = N > 5000 ? 1.2 : N > 1500 ? 0.95 : 0.8;
-  const repulsion = N > 5000 ? 220 : N > 1500 ? 280 : 360;
+  const repulsion = N > 5000 ? 210 : N > 1500 ? 270 : 340;
   computeBarnesHutRepulsion(theta * theta, repulsion);
 
-  // Degree-normalized spring attraction along edges so high-degree hubs form
-  // airy, distinct clusters instead of collapsing the entire graph into one dense clump.
+  // Cluster-aware, degree-normalized spring attraction:
+  // - Intra-cluster edges pull tightly so communities form crisp constellations
+  // - Inter-cluster bridge edges stretch gently so communities stay clearly separated
+  // - Root star edges stay light so root doesn't collapse distinct clusters into one ball
   const edgeCount = edges.length >>> 1;
-  const baseRestLen = N > 3000 ? 52 : 66;
-  const springK = (N > 3000 ? 0.08 : 0.11) * alpha;
+  const baseRestLen = N > 3000 ? 48 : 60;
+  const springK = (N > 3000 ? 0.085 : 0.115) * alpha;
 
   for (let e = 0; e < edgeCount; e++) {
     const u = edges[e * 2];
@@ -349,9 +410,24 @@ function stepPhysics(): void {
     const dz = is3D ? posZ[v] - posZ[u] : 0;
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz + 1.0);
     const isMutual = (edgeFlags[e] & 1) !== 0;
-    const rest = isMutual ? baseRestLen * 0.78 : baseRestLen;
+    const isRootEdge = u === rootIdx || v === rootIdx;
+    const sameCluster = !isRootEdge && clusterIds[u] === clusterIds[v];
+
+    let rest = baseRestLen;
+    let mult = 1.0;
+    if (isRootEdge) {
+      rest = baseRestLen * 1.5;
+      mult = isMutual ? 0.24 : 0.16;
+    } else if (sameCluster) {
+      rest = isMutual ? baseRestLen * 0.56 : baseRestLen * 0.72;
+      mult = isMutual ? 2.05 : 1.45;
+    } else {
+      rest = baseRestLen * 1.85;
+      mult = isMutual ? 0.34 : 0.20;
+    }
+
     const degNorm = 1 / Math.sqrt(Math.max(nodeDegree[u], nodeDegree[v], 1));
-    const k = (isMutual ? springK * 1.35 : springK) * degNorm;
+    const k = springK * mult * degNorm;
     const f = ((dist - rest) / dist) * k;
     const fx = dx * f;
     const fy = dy * f;
@@ -367,8 +443,63 @@ function stepPhysics(): void {
     }
   }
 
-  // Gentle radial shell gravity + velocity integration
-  const shellK = 0.032 * alpha;
+  // Compute live centroids of major clusters and gentle inter-cluster separation
+  const M = majorClusterCount;
+  if (M > 1) {
+    for (let c = 0; c < M; c++) {
+      cSumX[c] = 0;
+      cSumY[c] = 0;
+      cSumZ[c] = 0;
+      cCnt[c] = 0;
+      cPushX[c] = 0;
+      cPushY[c] = 0;
+      cPushZ[c] = 0;
+    }
+    for (let i = 0; i < N; i++) {
+      if (i === rootIdx) continue;
+      const c = clusterIds[i];
+      if (c < M) {
+        cSumX[c] += posX[i];
+        cSumY[c] += posY[i];
+        if (is3D) cSumZ[c] += posZ[i];
+        cCnt[c]++;
+      }
+    }
+    for (let c = 0; c < M; c++) {
+      if (cCnt[c] > 0) {
+        cSumX[c] /= cCnt[c];
+        cSumY[c] /= cCnt[c];
+        if (is3D) cSumZ[c] /= cCnt[c];
+      }
+    }
+
+    // O(M^2) centroid separation keeps distinct communities cleanly spaced apart
+    const minSep = (is3D ? 245 : 215) * layoutScale;
+    const sepK = 0.052 * alpha;
+    for (let a = 0; a < M; a++) {
+      if (cCnt[a] === 0) continue;
+      for (let b = a + 1; b < M; b++) {
+        if (cCnt[b] === 0) continue;
+        const dx = cSumX[a] - cSumX[b];
+        const dy = cSumY[a] - cSumY[b];
+        const dz = is3D ? cSumZ[a] - cSumZ[b] : 0;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        if (dist < minSep) {
+          const push = ((minSep - dist) / dist) * sepK;
+          cPushX[a] += dx * push;
+          cPushY[a] += dy * push;
+          cPushZ[a] += dz * push;
+          cPushX[b] -= dx * push;
+          cPushY[b] -= dy * push;
+          cPushZ[b] -= dz * push;
+        }
+      }
+    }
+  }
+
+  // Soft global center gravity + cluster cohesion + velocity integration
+  const centerK = 0.009 * alpha;
+  const cohesionK = 0.026 * alpha;
   const damping = 0.76;
   const maxSpeed = 30;
 
@@ -382,16 +513,25 @@ function stepPhysics(): void {
       velZ[i] = 0;
       continue;
     }
+
     const x = posX[i];
     const y = posY[i];
     const z = is3D ? posZ[i] : 0;
-    const curR = Math.sqrt(x * x + y * y + z * z) || 1;
-    const tgtR = targetRadius[i];
-    const radialF = ((tgtR - curR) / curR) * shellK;
 
-    let vx = (velX[i] + x * radialF) * damping;
-    let vy = (velY[i] + y * radialF) * damping;
-    let vz = is3D ? (velZ[i] + z * radialF) * damping : 0;
+    let ax = -x * centerK;
+    let ay = -y * centerK;
+    let az = is3D ? -z * centerK : 0;
+
+    const c = clusterIds[i];
+    if (M > 1 && c < M && cCnt[c] > 0) {
+      ax += (cSumX[c] - x) * cohesionK + cPushX[c];
+      ay += (cSumY[c] - y) * cohesionK + cPushY[c];
+      if (is3D) az += (cSumZ[c] - z) * cohesionK + cPushZ[c];
+    }
+
+    let vx = (velX[i] + ax) * damping;
+    let vy = (velY[i] + ay) * damping;
+    let vz = is3D ? (velZ[i] + az) * damping : 0;
 
     const speedSq = vx * vx + vy * vy + vz * vz;
     if (speedSq > maxSpeed * maxSpeed) {
@@ -409,8 +549,7 @@ function stepPhysics(): void {
     posZ[i] = is3D ? z + vz : posZ[i] * 0.82;
   }
 
-  // Smooth cooling
-  const decay = N > 5000 ? 0.962 : N > 1500 ? 0.972 : 0.978;
+  const decay = N > 5000 ? 0.964 : N > 1500 ? 0.974 : 0.980;
   alpha *= decay;
 }
 
@@ -437,7 +576,6 @@ function loop(): void {
   if (paused || N === 0) return;
 
   const t0 = performance.now();
-  // Do 1–2 ticks per frame budget while keeping updates responsive
   const ticks = N <= 800 ? 2 : 1;
   for (let t = 0; t < ticks && alpha > 0.006; t++) {
     stepPhysics();
@@ -474,13 +612,27 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       velX = new Float32Array(N);
       velY = new Float32Array(N);
       velZ = new Float32Array(N);
-      targetRadius = new Float32Array(N);
       nodeWeight = new Float32Array(N);
 
-      initializeShellPositions(msg.distances, msg.followerCounts);
+      // Run Louvain community detection before seeding layout positions
+      const comm = detectCommunities(N, edges, edgeFlags, rootIdx);
+      clusterIds = comm.clusterIds;
+      clusterCount = comm.clusterCount;
+
+      const clusterIdsOut = clusterIds.slice();
+      const clusterSizesOut = comm.clusterSizes.slice();
+      const clusterMsg: LayoutWorkerOut = {
+        type: "clusters",
+        runId,
+        clusterIds: clusterIdsOut,
+        clusterCount,
+        clusterSizes: clusterSizesOut,
+      };
+      self.postMessage(clusterMsg, [clusterIdsOut.buffer, clusterSizesOut.buffer]);
+
+      initializeClusterPositions(msg.distances, msg.followerCounts, comm.clusterSizes);
       alpha = 1.0;
       lastEmitMs = 0;
-      // Immediately emit frame 0 so the graph paints instantly with zero blank wait!
       emitPositions(N <= 1);
       if (!paused && N > 1) {
         timerId = setTimeout(loop, 8);
@@ -491,11 +643,13 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       if (is3D === msg.is3D) break;
       is3D = msg.is3D;
       if (is3D && N > 1) {
-        // Give Z a gentle golden-angle spread when transitioning from 2D -> 3D
+        // Spread cluster bands cleanly along Z when transitioning 2D -> 3D
+        const M = Math.max(1, majorClusterCount);
         for (let i = 0; i < N; i++) {
           if (i === rootIdx) continue;
-          const s = Math.sin(i * 1.6180339) * Math.min(80, targetRadius[i] * 0.45);
-          posZ[i] = s;
+          const c = clusterIds[i];
+          const bandZ = c < M ? ((c + 0.5) / M - 0.5) * 190 * layoutScale : 0;
+          posZ[i] = bandZ + Math.sin(i * 1.6180339) * 35 * layoutScale;
         }
       }
       alpha = Math.max(alpha, 0.55);

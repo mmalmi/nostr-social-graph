@@ -8,13 +8,14 @@ import { DISTANCE_PALETTE_CSS } from "../graph/palette";
 
 interface ExploreProps {
   pubKey: string;
+  selectedPubKey?: string;
   graphVersion: number;
   ready: boolean;
 }
 
 const SAMPLE_COUNT = 5;
 
-const Explore: React.FC<ExploreProps> = ({ pubKey, graphVersion, ready }) => {
+const Explore: React.FC<ExploreProps> = ({ pubKey, selectedPubKey, graphVersion, ready }) => {
   const [buckets, setBuckets] = useState<ExploreBucket[]>([]);
 
   const loadBuckets = useCallback(async (reshuffle = false) => {
@@ -85,22 +86,29 @@ const Explore: React.FC<ExploreProps> = ({ pubKey, graphVersion, ready }) => {
               </div>
 
               <div className="flex flex-row gap-2 items-center flex-wrap justify-end">
-                {b.samples.map((user) => (
-                  <Link
-                    key={user.pubKey}
-                    className="cursor-pointer transition-transform hover:scale-105"
-                    to={`/${nip19.npubEncode(user.pubKey)}`}
-                  >
-                    <Avatar
-                      width={38}
-                      pubKey={user.pubKey}
-                      name={user.name}
-                      picture={user.picture}
-                      distance={b.distance}
-                      showBadge={b.distance <= 2}
-                    />
-                  </Link>
-                ))}
+                {b.samples.map((user) => {
+                  const isActive =
+                    selectedPubKey !== undefined &&
+                    user.pubKey.toLowerCase() === selectedPubKey.toLowerCase();
+                  return (
+                    <Link
+                      key={user.pubKey}
+                      className={`cursor-pointer rounded-full transition-transform hover:scale-105 ${
+                        isActive ? "ring-2 ring-primary ring-offset-2 ring-offset-base-100" : ""
+                      }`}
+                      to={`/${nip19.npubEncode(user.pubKey)}`}
+                    >
+                      <Avatar
+                        width={38}
+                        pubKey={user.pubKey}
+                        name={user.name}
+                        picture={user.picture}
+                        distance={b.distance}
+                        showBadge={b.distance <= 2}
+                      />
+                    </Link>
+                  );
+                })}
                 {b.distance > 0 && b.count > b.samples.length && (
                   <span className="text-xs font-medium text-base-content/50 pl-0.5">
                     +{(b.count - b.samples.length).toLocaleString()}

@@ -1618,35 +1618,102 @@ export class CompactSocialGraph {
     const edgeDistList: number[] = [];
     const edgeFlagList: number[] = [];
     const seenUndirected = direction === "mutual" || direction === "all" ? new Set<number>() : null;
+    const seenMutual = new Set<number>();
 
     // Always include tree-spanning edges from closer rings first so every visible node stays connected!
     const hasIncoming = new Uint8Array(nodeCount);
     hasIncoming[0] = 1;
 
-    // Pass 1: root's edges + spanning parent edges (distance d-1 -> d)
+    // Pass 1: root's edges + spanning parent edges + prioritized mutual/peer community edges.
+    // Prioritizing mutual & non-mega-hub peer links preserves real community clusters instead
+    // of letting raw CSR ID order connect every node only to the same handful of global hubs.
+    const candTargets: number[] = [];
+    const candMutual: number[] = [];
+    const candScore: number[] = [];
+    const candOrder: number[] = [];
+
     for (let i = 0; i < nodeCount && edgeSrc.length < maxTotalEdges; i++) {
       const uGid = selectedIds[i];
       const uDist = distances[i];
-      let added = 0;
       const cap = i === 0 ? Math.min(nodeCount, 500) : perNodeEdgeCap;
 
+      if (i === 0) {
+        let added = 0;
+        this.forEachFollowedId(uGid, (vGid) => {
+          if (edgeSrc.length >= maxTotalEdges) return;
+          const vIdx = selectedMap.get(vGid);
+          if (vIdx === undefined || vIdx === i) return;
+          const isMutual = this.isFollowingById(vGid, uGid);
+          if (direction === "mutual" && !isMutual) return;
+          const isSpanning = distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0;
+          if (!isSpanning && added >= cap) return;
+
+          const a = i < vIdx ? i : vIdx;
+          const b = i < vIdx ? vIdx : i;
+          const pairKey = a * 131072 + b;
+          if (seenUndirected) {
+            if (seenUndirected.has(pairKey)) return;
+            seenUndirected.add(pairKey);
+          } else if (isMutual) {
+            if (seenMutual.has(pairKey)) return;
+            seenMutual.add(pairKey);
+          }
+
+          edgeSrc.push(i);
+          edgeDst.push(vIdx);
+          edgeDistList.push(Math.min(uDist, distances[vIdx]));
+          edgeFlagList.push(isMutual ? 1 : 0);
+          hasIncoming[vIdx] = 1;
+          added++;
+        });
+        continue;
+      }
+
+      candTargets.length = 0;
+      candMutual.length = 0;
+      candScore.length = 0;
+
       this.forEachFollowedId(uGid, (vGid) => {
-        if (edgeSrc.length >= maxTotalEdges) return;
         const vIdx = selectedMap.get(vGid);
         if (vIdx === undefined || vIdx === i) return;
         const isMutual = this.isFollowingById(vGid, uGid);
         if (direction === "mutual" && !isMutual) return;
-
-        // Prioritize spanning edges (uDist + 1 === vDist) or mutual edges when over cap
         const isSpanning = distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0;
-        if (!isSpanning && added >= cap) return;
+        // Prefer spanning edges first, then mutual peer links (attenuating mega-celebrities),
+        // then non-mutual peer follows so communities stay tightly connected.
+        const specificity = 10 / Math.log10(followerCounts[vIdx] + 25);
+        const score = (isSpanning ? 1000 : 0) + (isMutual ? 100 : 0) + specificity;
+        candTargets.push(vIdx);
+        candMutual.push(isMutual ? 1 : 0);
+        candScore.push(score);
+      });
 
+      const candLen = candTargets.length;
+      if (candLen === 0) continue;
+
+      candOrder.length = candLen;
+      for (let k = 0; k < candLen; k++) candOrder[k] = k;
+      if (candLen > cap) {
+        candOrder.sort((a, b) => candScore[b] - candScore[a]);
+      }
+
+      let added = 0;
+      for (let k = 0; k < candLen && edgeSrc.length < maxTotalEdges; k++) {
+        const idx = candOrder[k];
+        const vIdx = candTargets[idx];
+        const isMutual = candMutual[idx] !== 0;
+        const isSpanning = distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0;
+        if (!isSpanning && added >= cap) break;
+
+        const a = i < vIdx ? i : vIdx;
+        const b = i < vIdx ? vIdx : i;
+        const pairKey = a * 131072 + b;
         if (seenUndirected) {
-          const a = i < vIdx ? i : vIdx;
-          const b = i < vIdx ? vIdx : i;
-          const key = a * 65536 + b;
-          if (seenUndirected.has(key)) return;
-          seenUndirected.add(key);
+          if (seenUndirected.has(pairKey)) continue;
+          seenUndirected.add(pairKey);
+        } else if (isMutual) {
+          if (seenMutual.has(pairKey)) continue;
+          seenMutual.add(pairKey);
         }
 
         edgeSrc.push(i);
@@ -1655,7 +1722,7 @@ export class CompactSocialGraph {
         edgeFlagList.push(isMutual ? 1 : 0);
         hasIncoming[vIdx] = 1;
         added++;
-      });
+      }
     }
 
     // Pass 2: if "all" or "outbound" left any distance > 0 node without a visible edge,
