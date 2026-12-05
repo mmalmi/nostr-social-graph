@@ -188,7 +188,7 @@ export class LiveNostrActivityStream {
 
   private async restart(): Promise<void> {
     const gen = ++this.generation;
-    await this.teardown();
+    await Promise.all([this.teardown(), warmupVerifier().catch(() => false)]);
     if (this.destroyed || gen !== this.generation || this.mode === "off") {
       this.emitStats();
       return;

@@ -1,143 +1,223 @@
+import type { NostrEvent, NostrRuntime, RuntimeSubscription } from "nostr-pubsub";
 import type { NostrListEvent, ProfileEntry } from "../worker/protocol";
 
-const LIVE_RELAYS = [
+export const LIVE_USER_RELAYS = [
   "wss://relay.damus.io",
   "wss://relay.primal.net",
   "wss://nos.lol",
   "wss://temp.iris.to",
-];
+] as const;
+
+const DEFAULT_TIMEOUT_MS = 4500;
+const IDLE_RUNTIME_CLOSE_MS = 30_000;
+const MAX_PROFILE_CONTENT_BYTES = 256_000;
+
+export interface FetchUserLiveCallbacks {
+  onProfile?: (profile: ProfileEntry) => void;
+  onListEvent?: (event: NostrListEvent) => void;
+}
+
+export interface FetchUserLiveOptions {
+  relays?: readonly string[];
+  timeoutMs?: number;
+  websocketImplementation?: typeof WebSocket;
+  force?: boolean;
+}
 
 const fetchedUsers = new Set<string>();
+let sharedRuntime: NostrRuntime | null = null;
+let activeSharedSubs = 0;
+let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
+let runtimeGeneration = 0;
+
+export async function closeLiveUserFetcher(): Promise<void> {
+  runtimeGeneration++;
+  activeSharedSubs = 0;
+  if (idleCloseTimer !== null) {
+    clearTimeout(idleCloseTimer);
+    idleCloseTimer = null;
+  }
+  const rt = sharedRuntime;
+  sharedRuntime = null;
+  if (rt) {
+    await rt.close().catch(() => {});
+  }
+}
+
+export function clearFetchedLiveUsers(): void {
+  fetchedUsers.clear();
+}
 
 /**
- * Lightweight zero-dependency WebSocket fetcher for a single user's latest
- * kind 0 (profile) and kind 3 (follow list) events. Avoids bundling heavy
- * Nostr client libraries into the initial bundle and never spams relays.
+ * Lazy nostr-pubsub fetcher for a single user's latest kind 0 (profile) and
+ * kind 3 (follow list) events. Warms up and uses nostr-pubsub's freestanding
+ * secp256k1 WASM verifier so every admitted profile and follow list is
+ * cryptographically verified while reusing relay connections across views.
  */
 export function fetchUserLiveFromRelays(
   pubKey: string,
-  callbacks: {
-    onProfile?: (profile: ProfileEntry) => void;
-    onListEvent?: (event: NostrListEvent) => void;
-  }
+  callbacks: FetchUserLiveCallbacks,
+  options?: FetchUserLiveOptions
 ): () => void {
   const pk = pubKey.toLowerCase();
-  if (fetchedUsers.has(pk) || typeof WebSocket === "undefined") {
+  if (
+    (!options?.force && fetchedUsers.has(pk)) ||
+    (typeof WebSocket === "undefined" && !options?.websocketImplementation)
+  ) {
     return () => {};
   }
-  fetchedUsers.add(pk);
-
-  let closed = false;
-  let bestKind0Ts = -1;
-  let bestKind3Ts = -1;
-  const sockets: WebSocket[] = [];
-  const subId = `u_${pk.slice(0, 8)}`;
-
-  const closeAll = () => {
-    if (closed) return;
-    closed = true;
-    for (const ws of sockets) {
-      try {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(["CLOSE", subId]));
-        }
-        ws.close();
-      } catch {
-        // ignore
-      }
-    }
-  };
-
-  const timeout = setTimeout(closeAll, 4500);
-  let eoseCount = 0;
-
-  for (const url of LIVE_RELAYS) {
-    try {
-      const ws = new WebSocket(url);
-      sockets.push(ws);
-      ws.onopen = () => {
-        if (closed) {
-          ws.close();
-          return;
-        }
-        ws.send(
-          JSON.stringify([
-            "REQ",
-            subId,
-            { kinds: [0, 3], authors: [pk], limit: 4 },
-          ])
-        );
-      };
-      ws.onmessage = ({ data }) => {
-        if (closed || typeof data !== "string" || data.length > 256_000) return;
-        try {
-          const msg = JSON.parse(data);
-          if (!Array.isArray(msg) || msg[1] !== subId) return;
-          if (msg[0] === "EOSE") {
-            ws.close();
-            if (++eoseCount >= LIVE_RELAYS.length) {
-              clearTimeout(timeout);
-              closeAll();
-            }
-            return;
-          }
-          if (msg[0] !== "EVENT" || !msg[2]) return;
-          const ev = msg[2] as {
-            kind?: number;
-            pubkey?: string;
-            created_at?: number;
-            content?: string;
-            tags?: string[][];
-          };
-          if (ev.pubkey?.toLowerCase() !== pk || typeof ev.created_at !== "number") return;
-
-          if (ev.kind === 0 && ev.created_at > bestKind0Ts && typeof ev.content === "string") {
-            bestKind0Ts = ev.created_at;
-            try {
-              const parsed = JSON.parse(ev.content) as Record<string, unknown>;
-              const name =
-                (typeof parsed.display_name === "string" && parsed.display_name.trim()) ||
-                (typeof parsed.name === "string" && parsed.name.trim()) ||
-                (typeof parsed.username === "string" && parsed.username.trim()) ||
-                "";
-              callbacks.onProfile?.({
-                pubKey: pk,
-                name,
-                nip05: typeof parsed.nip05 === "string" ? parsed.nip05 : undefined,
-                picture: typeof parsed.picture === "string" ? parsed.picture : undefined,
-                about: typeof parsed.about === "string" ? parsed.about : undefined,
-                website: typeof parsed.website === "string" ? parsed.website : undefined,
-              });
-            } catch {
-              // ignore malformed kind 0 JSON
-            }
-          } else if (ev.kind === 3 && ev.created_at > bestKind3Ts && Array.isArray(ev.tags)) {
-            bestKind3Ts = ev.created_at;
-            callbacks.onListEvent?.({
-              kind: 3,
-              pubkey: pk,
-              created_at: ev.created_at,
-              tags: ev.tags,
-            });
-          }
-        } catch {
-          // ignore malformed frame
-        }
-      };
-      ws.onerror = () => {
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-      };
-    } catch {
-      // ignore invalid socket
-    }
+  if (!options?.force) {
+    fetchedUsers.add(pk);
   }
 
+  let closed = false;
+  let receivedOrCompleted = false;
+  let sub: RuntimeSubscription | null = null;
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+  let cleanupRuntime: (() => void) | null = null;
+
+  const finish = (completed: boolean) => {
+    if (closed) return;
+    closed = true;
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    if (!completed && !receivedOrCompleted && !options?.force) {
+      fetchedUsers.delete(pk);
+    }
+    const activeSub = sub;
+    sub = null;
+    activeSub?.close();
+    const release = cleanupRuntime;
+    cleanupRuntime = null;
+    release?.();
+  };
+
+  void (async () => {
+    try {
+      const { NostrRuntime: RuntimeCtor, warmupVerifier } = await import("nostr-pubsub");
+      await warmupVerifier().catch(() => false);
+      if (closed) return;
+
+      const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const useScoped = Boolean(options?.relays || options?.websocketImplementation);
+      let runtime: NostrRuntime;
+
+      if (useScoped) {
+        runtime = new RuntimeCtor({
+          relays: [...(options?.relays ?? LIVE_USER_RELAYS)],
+          historyTimeoutMs: timeoutMs,
+          websocketImplementation: options?.websocketImplementation,
+          onError: () => {},
+        });
+        cleanupRuntime = () => {
+          void runtime.close().catch(() => {});
+        };
+      } else {
+        if (idleCloseTimer !== null) {
+          clearTimeout(idleCloseTimer);
+          idleCloseTimer = null;
+        }
+        if (!sharedRuntime) {
+          sharedRuntime = new RuntimeCtor({
+            relays: [...LIVE_USER_RELAYS],
+            historyTimeoutMs: DEFAULT_TIMEOUT_MS,
+            onError: () => {},
+          });
+        }
+        runtime = sharedRuntime;
+        const gen = runtimeGeneration;
+        activeSharedSubs++;
+        cleanupRuntime = () => {
+          if (gen !== runtimeGeneration) return;
+          activeSharedSubs = Math.max(0, activeSharedSubs - 1);
+          if (activeSharedSubs === 0 && sharedRuntime) {
+            idleCloseTimer = setTimeout(() => {
+              idleCloseTimer = null;
+              void closeLiveUserFetcher();
+            }, IDLE_RUNTIME_CLOSE_MS);
+          }
+        };
+      }
+
+      if (closed) {
+        cleanupRuntime?.();
+        cleanupRuntime = null;
+        return;
+      }
+
+      let bestKind0Ts = -1;
+      let bestKind3Ts = -1;
+
+      safetyTimer = setTimeout(() => finish(true), timeoutMs + 250);
+
+      const nextSub = runtime.subscribe(
+        [{ kinds: [0, 3], authors: [pk], limit: 4 }],
+        {
+          onEvent: (ev: NostrEvent) => {
+            if (closed) return;
+            if (ev.pubkey.toLowerCase() !== pk || typeof ev.created_at !== "number") return;
+            receivedOrCompleted = true;
+
+            if (
+              ev.kind === 0 &&
+              ev.created_at > bestKind0Ts &&
+              typeof ev.content === "string" &&
+              ev.content.length <= MAX_PROFILE_CONTENT_BYTES
+            ) {
+              bestKind0Ts = ev.created_at;
+              try {
+                const parsed = JSON.parse(ev.content) as unknown;
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+                const record = parsed as Record<string, unknown>;
+                const name =
+                  (typeof record.display_name === "string" && record.display_name.trim()) ||
+                  (typeof record.name === "string" && record.name.trim()) ||
+                  (typeof record.username === "string" && record.username.trim()) ||
+                  "";
+                callbacks.onProfile?.({
+                  pubKey: pk,
+                  name,
+                  nip05: typeof record.nip05 === "string" ? record.nip05 : undefined,
+                  picture: typeof record.picture === "string" ? record.picture : undefined,
+                  about: typeof record.about === "string" ? record.about : undefined,
+                  website: typeof record.website === "string" ? record.website : undefined,
+                });
+              } catch {
+                // ignore malformed kind 0 JSON
+              }
+            } else if (ev.kind === 3 && ev.created_at > bestKind3Ts && Array.isArray(ev.tags)) {
+              bestKind3Ts = ev.created_at;
+              callbacks.onListEvent?.({
+                kind: 3,
+                pubkey: pk,
+                created_at: ev.created_at,
+                tags: ev.tags.map((t) => [...t]),
+              });
+            }
+          },
+          onEose: () => {
+            receivedOrCompleted = true;
+            finish(true);
+          },
+          onError: () => {
+            // Non-fatal relay disconnects are expected on public Nostr relays
+          },
+        },
+        { cache: "network-only", deadline: Date.now() + timeoutMs }
+      );
+      if (closed) {
+        nextSub.close();
+      } else {
+        sub = nextSub;
+      }
+    } catch {
+      finish(false);
+    }
+  })();
+
   return () => {
-    clearTimeout(timeout);
-    closeAll();
+    finish(false);
   };
 }

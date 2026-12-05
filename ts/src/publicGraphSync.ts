@@ -1,4 +1,5 @@
-import { verifyEvent, type Event } from 'nostr-tools';
+import { verifyEvent, warmupVerifier } from 'nostr-pubsub/verify';
+import type { Event } from 'nostr-tools';
 import { SocialGraph } from './SocialGraph.js';
 import { fromBinary } from './SocialGraphBinary.js';
 import { checkMobileGraphCoverage, openGraphSnapshot, mobileGraphFile, MOBILE_GRAPH_MAX_BYTES, type GraphSnapshotOptions } from './hashtreeSnapshot.js';
@@ -87,6 +88,7 @@ export async function syncGraphLists(options:GraphSyncOptions):Promise<GraphSync
   const overallDeadline=Date.now()+bounded(options.maxDurationMs??30000,100,120000);
   const Socket=options.webSocket??globalThis.WebSocket;
   if (!Socket) throw new Error('WebSocket is unavailable');
+  const verifierReady = warmupVerifier().catch(() => false);
   let serial=0;
   const abort=()=>options.signal?.throwIfAborted();
   try {
@@ -121,7 +123,10 @@ export async function syncGraphLists(options:GraphSyncOptions):Promise<GraphSync
         }
       };
       try {
-        await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Graph relay connect timeout')),Math.min(timeout,Math.max(1,overallDeadline-Date.now())));socket.onopen=()=>{clearTimeout(timer);resolve();};waiting=()=>{clearTimeout(timer);reject(terminal??new Error('Graph relay unavailable'));};});waiting=undefined;
+        await Promise.all([
+          verifierReady,
+          new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Graph relay connect timeout')),Math.min(timeout,Math.max(1,overallDeadline-Date.now())));socket.onopen=()=>{clearTimeout(timer);waiting=undefined;resolve();};waiting=()=>{clearTimeout(timer);waiting=undefined;reject(terminal??new Error('Graph relay unavailable'));};}),
+        ]);
         for(let offset=0;offset<authors.length;offset+=256){
           const batch=authors.slice(offset,offset+256), allowed=new Set(batch), filter={kinds:[3,10000],authors:batch};
           const storage=new NegentropyStorageVector();

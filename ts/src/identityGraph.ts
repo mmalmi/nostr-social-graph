@@ -9,7 +9,8 @@ import {
   type FactOp,
 } from './factEvents.js';
 import type { NostrEvent } from './utils.js';
-import { finalizeEvent, getPublicKey, nip44, verifyEvent, type Event } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
+import { finalizeEvent, getPublicKey, nip44, type Event } from 'nostr-tools';
 
 export const IDENTITY_GRAPH_ROSTER_SCHEMA = 1;
 export const IDENTITY_GRAPH_KEY_ACCEPTANCE_SCHEMA = 1;

@@ -1,6 +1,7 @@
 import { BLOB_MAX_BYTES, HashTree, LinkType, sha256, toHex, type CID, type Store } from '@hashtree/core';
 import { parseHashtreeRootEvent, HASHTREE_ROOT_KIND } from '@hashtree/nostr';
-import { nip19, verifyEvent, type Event } from 'nostr-tools';
+import { verifyEvent, warmupVerifier } from 'nostr-pubsub/verify';
+import { nip19, type Event } from 'nostr-tools';
 
 /** Signing identity of the named directory, independent of the scoring root in its manifest. */
 export const DEFAULT_GRAPH_SNAPSHOT = {
@@ -81,6 +82,7 @@ async function resolveDirectory(publisher: string, treeName: string, relays: str
   const done = new AbortController();
   const active = AbortSignal.any([signal, done.signal]);
   const subscription = 'graph-name';
+  const verifierReady = warmupVerifier().catch(() => false);
   // Own the sockets so that resolving one relay closes even a second relay
   // whose handshake is still in progress. Bootstrap never waits for all EOSEs.
   const query = (url: string) => new Promise<{cid: CID; eventId: string}>((resolve, reject) => {
@@ -88,7 +90,13 @@ async function resolveDirectory(publisher: string, treeName: string, relays: str
     const socket = new WebSocket(url);
     const abort = () => { socket.close(); reject(active.reason); };
     active.addEventListener('abort', abort, {once: true});
-    socket.onopen = () => socket.send(JSON.stringify(['REQ', subscription, filter]));
+    socket.onopen = () => {
+      void verifierReady.then(() => {
+        if (!active.aborted && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify(['REQ', subscription, filter]));
+        }
+      });
+    };
     socket.onerror = () => reject(new Error('Graph snapshot relay unavailable'));
     socket.onclose = () => { active.removeEventListener('abort', abort); reject(new Error('Graph snapshot relay closed')); };
     socket.onmessage = ({data}) => {

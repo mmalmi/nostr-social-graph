@@ -12,7 +12,9 @@ export default defineConfig({
     },
   },
   build: {
-    rollupOptions: { external: ['nostr-tools'] },
+    rollupOptions: {
+      external: (id) => id === "nostr-tools" || id.startsWith("nostr-tools/"),
+    },
     lib: {
       entry: {
         "testing/namedGraph": path.resolve(__dirname, "src/testing/namedGraph.ts"),
