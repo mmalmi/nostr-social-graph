@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import { AvatarGroup } from "./AvatarGroup";
 import { Badge } from "./Badge";
+import { formatDisplayName } from "../utils/coolName";
 import type { ProfileEntry } from "../worker/protocol";
 
 const MAX_DISPLAY = 3;
@@ -31,7 +32,7 @@ export default function FollowedBy({
                 to={`/${nip19.npubEncode(p.pubKey)}`}
                 className="font-medium hover:underline text-base-content/90"
               >
-                {p.name || `${p.pubKey.slice(0, 8)}…`}
+                {formatDisplayName(p.name, p.pubKey, p.nip05)}
               </Link>
               {idx < sample.length - 1 && ", "}
             </Fragment>

@@ -1440,7 +1440,7 @@ export class CompactSocialGraph {
    */
   extractVisualSubgraph(options: VisualSubgraphOptions): VisualSubgraphData {
     const maxDist = Math.max(1, Math.min(options.maxDistance, Math.max(1, this.maxDistance)));
-    const nodeLimit = Math.max(10, Math.min(options.nodeLimit, 25_000));
+    const nodeLimit = Math.max(10, Math.min(options.nodeLimit, 120_000));
     const direction = options.direction;
     const focusGraphId = options.focusPubKey ? this.idOf(options.focusPubKey) : -1;
 
@@ -1608,10 +1608,32 @@ export class CompactSocialGraph {
       });
     });
 
-    // Extract visual edges with an adaptive per-node cap so even 15,000-node graphs
-    // render crisp structure at 60 FPS instead of an opaque hairball.
-    const maxTotalEdges = nodeCount <= 500 ? 6_000 : nodeCount <= 1500 ? 11_000 : nodeCount <= 5000 ? 24_000 : 45_000;
-    const perNodeEdgeCap = nodeCount <= 500 ? 18 : nodeCount <= 1500 ? 12 : nodeCount <= 5000 ? 7 : 5;
+    // Extract visual edges with an adaptive per-node cap so even 25k–100k node graphs
+    // stay connected and render crisp structure at 60 FPS without turning into an opaque hairball.
+    const maxTotalEdges =
+      nodeCount <= 500
+        ? 6_000
+        : nodeCount <= 1_500
+          ? 11_000
+          : nodeCount <= 5_000
+            ? 24_000
+            : nodeCount <= 15_000
+              ? 45_000
+              : nodeCount <= 40_000
+                ? Math.floor(nodeCount * 2.4)
+                : Math.min(180_000, Math.floor(nodeCount * 1.9));
+    const perNodeEdgeCap =
+      nodeCount <= 500
+        ? 18
+        : nodeCount <= 1_500
+          ? 12
+          : nodeCount <= 5_000
+            ? 7
+            : nodeCount <= 15_000
+              ? 4
+              : nodeCount <= 40_000
+                ? 3
+                : 2;
 
     const edgeSrc: number[] = [];
     const edgeDst: number[] = [];
@@ -1650,7 +1672,7 @@ export class CompactSocialGraph {
 
           const a = i < vIdx ? i : vIdx;
           const b = i < vIdx ? vIdx : i;
-          const pairKey = a * 131072 + b;
+          const pairKey = a * 262144 + b;
           if (seenUndirected) {
             if (seenUndirected.has(pairKey)) return;
             seenUndirected.add(pairKey);
@@ -1707,7 +1729,7 @@ export class CompactSocialGraph {
 
         const a = i < vIdx ? i : vIdx;
         const b = i < vIdx ? vIdx : i;
-        const pairKey = a * 131072 + b;
+        const pairKey = a * 262144 + b;
         if (seenUndirected) {
           if (seenUndirected.has(pairKey)) continue;
           seenUndirected.add(pairKey);

@@ -1,5 +1,5 @@
 import React, { CSSProperties, useEffect, useState, MouseEvent } from "react";
-import { generateProxyUrl } from "../utils/imgproxy";
+import { DefaultImgProxy, generateProxyUrl } from "../utils/imgproxy";
 
 type Props = {
   src: string;
@@ -14,48 +14,57 @@ type Props = {
   hideBroken?: boolean;
 };
 
-const safeOrigins = [
-  "data:image",
-  "https://imgur.com/",
-  "https://i.imgur.com/",
-  "https://imgproxy.iris.to/",
-];
-
-const shouldSkipProxy = (url: string) => safeOrigins.some((origin) => url.startsWith(origin));
+function resolveStrictProxyUrl(
+  rawSrc: string,
+  options: { width?: number; square?: boolean }
+): string {
+  const src = rawSrc.trim();
+  if (!src) return "";
+  const lower = src.toLowerCase();
+  if (lower.startsWith("data:image/") || lower.startsWith("blob:")) {
+    return src;
+  }
+  if (src.startsWith("/")) {
+    return src.startsWith("//") ? "" : src;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(src);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return "";
+  }
+  if (parsed.origin === DefaultImgProxy.url) {
+    return src;
+  }
+  return options.width
+    ? generateProxyUrl(src, { width: options.width, square: options.square })
+    : generateProxyUrl(src);
+}
 
 const ProxyImg: React.FC<Props> = React.memo((props) => {
-  const [proxyFailed, setProxyFailed] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [src, setSrc] = useState("");
 
   useEffect(() => {
-    setProxyFailed(false);
     setLoadFailed(false);
-    let mySrc = props.src;
-    if (
-      props.src &&
-      !props.src.startsWith("data:image") &&
-      (!shouldSkipProxy(props.src) || props.width)
-    ) {
-      mySrc = props.width
-        ? generateProxyUrl(props.src, { width: props.width, square: props.square })
-        : generateProxyUrl(props.src);
-    }
-    setSrc(mySrc);
+    setSrc(
+      props.src
+        ? resolveStrictProxyUrl(props.src, { width: props.width, square: props.square })
+        : ""
+    );
   }, [props.src, props.width, props.square]);
 
   const handleError = () => {
-    if (proxyFailed) {
-      setLoadFailed(true);
-      props.onError?.();
-      setSrc("");
-    } else {
-      setProxyFailed(true);
-      setSrc(props.src);
-    }
+    // Strictly keep imgproxy (matching iris-kit / iris-social): never fall back to raw external URLs.
+    setLoadFailed(true);
+    props.onError?.();
+    setSrc("");
   };
 
-  if (!src || loadFailed || (props.hideBroken && (proxyFailed || loadFailed))) {
+  if (!src || loadFailed) {
     return null;
   }
 
@@ -64,6 +73,7 @@ const ProxyImg: React.FC<Props> = React.memo((props) => {
       src={src}
       loading="lazy"
       decoding="async"
+      referrerPolicy="no-referrer"
       onError={handleError}
       onLoad={props.onLoad}
       onClick={props.onClick}

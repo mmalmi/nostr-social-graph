@@ -1,4 +1,5 @@
 import type { VisualGraphPayload } from "../worker/protocol";
+import { formatDisplayName } from "../utils/coolName";
 import { AvatarCache } from "./avatarCache";
 import {
   BRIDGE_EDGE_RGB,
@@ -118,6 +119,7 @@ uniform mat4 uMVP;
 uniform float uPixelRatio;
 uniform float uPointScale;
 uniform float uIs3D;
+uniform float uMinPointSize;
 
 varying vec3 vColor;
 varying float vHighlight;
@@ -132,7 +134,7 @@ void main() {
     : aSize * uPointScale * uPixelRatio;
   if (aHighlight > 1.5) ps *= 1.48;
   else if (aHighlight > 0.5) ps *= 1.24;
-  gl_PointSize = clamp(ps, 2.4 * uPixelRatio, 38.0 * uPixelRatio);
+  gl_PointSize = clamp(ps, uMinPointSize * uPixelRatio, 38.0 * uPixelRatio);
   vColor = aColor;
   vHighlight = aHighlight;
   vDepthFade = uIs3D > 0.5 ? clamp(1.28 - clip.w * 0.00052, 0.42, 1.0) : 1.0;
@@ -462,6 +464,9 @@ export class NetworkGraphRenderer {
   private defaultDistance = 520;
   private topLabelIndices: number[] = [];
   private topAvatarIndices: number[] = [];
+  private pictureNodeIndices: Uint32Array = new Uint32Array(0);
+  private fullProjectionDirty = true;
+  private lastHoverPickMs = 0;
 
   // Visual modes & camera state
   private is3D = true;
@@ -516,6 +521,9 @@ export class NetworkGraphRenderer {
   private halosDirty = false;
   private labelsDirty = true;
   private labelWidthCache = new Map<string, number>();
+  private avatarAnim = new Map<number, { r: number; alpha: number; img: HTMLImageElement }>();
+  private animatingAvatars = false;
+  private lastFrameTime = performance.now();
 
   constructor(
     glCanvas: HTMLCanvasElement,
@@ -632,6 +640,8 @@ export class NetworkGraphRenderer {
     const E = data.edgeCount;
 
     this.avatarCache.clearPending();
+    this.avatarAnim.clear();
+    this.animatingAvatars = false;
     this.hoveredIndex = -1;
     this.selectedIndex = data.focusIndex >= 0 ? data.focusIndex : data.rootIndex;
     // Start un-dimmed so all clusters and avatars shine immediately on load!
@@ -686,6 +696,8 @@ export class NetworkGraphRenderer {
     avatarCandidates.sort(rankSort);
     this.topLabelIndices = hubCandidates.slice(0, 64);
     this.topAvatarIndices = avatarCandidates.slice(0, 140);
+    this.pictureNodeIndices = Uint32Array.from(avatarCandidates);
+    this.fullProjectionDirty = true;
 
     this.edgePos = new Float32Array(E * 6);
     this.baseEdgeColors = new Float32Array(E * 6);
@@ -746,6 +758,11 @@ export class NetworkGraphRenderer {
         const raw = data.names[members[k]]?.trim();
         if (!raw) continue;
         hubNames.push(truncateCodePoints(raw, 16));
+      }
+      if (hubNames.length === 0 && members.length > 0) {
+        hubNames.push(
+          truncateCodePoints(formatDisplayName("", data.pubKeys[members[0]], data.nip05s[members[0]]), 16)
+        );
       }
       const label = hubNames.length > 0 ? hubNames.join(" · ") : `Cluster ${c + 1}`;
       infos.push({
@@ -894,7 +911,7 @@ export class NetworkGraphRenderer {
       this.callbacks.onSpotlightChange?.({
         index: idx,
         pubKey: this.data.pubKeys[idx],
-        name: this.data.names[idx] || `${this.data.pubKeys[idx].slice(0, 10)}…`,
+        name: formatDisplayName(this.data.names[idx], this.data.pubKeys[idx], this.data.nip05s[idx]),
         picture: this.data.pictures[idx],
         clusterId: cid,
         clusterLabel: this.clusterLabelFor(cid),
@@ -1081,8 +1098,8 @@ export class NetworkGraphRenderer {
         }
       }
     } else {
-      // Ambient mode: calm directional flow across the graph (favoring intra-cluster edges in cluster mode)
-      const maxParticles = Math.min(E, 5_500);
+      // Ambient mode: calm directional flow across the graph
+      const maxParticles = Math.min(E, 4_500);
       const step = maxParticles > 0 ? Math.max(1, Math.floor(E / maxParticles)) : 1;
       const count = E > 0 ? Math.min(maxParticles, Math.ceil(E / step)) : 0;
 
@@ -1204,7 +1221,18 @@ export class NetworkGraphRenderer {
 
     // Start from clean base palette colors and override incident edges when a node is clicked
     this.edgeColors.set(this.baseEdgeColors);
-    const baseAlpha = E > 20000 ? 0.048 : E > 8000 ? 0.08 : E > 3000 ? 0.135 : 0.22;
+    const baseAlpha =
+      E > 90_000
+        ? 0.020
+        : E > 45_000
+          ? 0.032
+          : E > 20_000
+            ? 0.048
+            : E > 8_000
+              ? 0.08
+              : E > 3_000
+                ? 0.135
+                : 0.22;
 
     if (active >= 0) {
       const dimAlpha = Math.max(0.014, baseAlpha * 0.12);
@@ -1310,39 +1338,72 @@ export class NetworkGraphRenderer {
     }
   }
 
+  private projectSingleNode(i: number, hw: number, hh: number, pointScale3D: number, scale2D: number): void {
+    const m = this.mvpMat;
+    const pos = this.positions;
+    const x = pos[i * 3];
+    const y = pos[i * 3 + 1];
+    const z = this.is3D ? pos[i * 3 + 2] : 0;
+    const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+    const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const cz = m[2] * x + m[6] * y + m[10] * z + m[14];
+    const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (cw <= 0.001) {
+      this.screenZ[i] = 2;
+      this.rawScreenR[i] = 0;
+      return;
+    }
+    const invW = 1 / cw;
+    this.screenX[i] = (cx * invW + 1) * hw;
+    this.screenY[i] = (1 - cy * invW) * hh;
+    this.screenZ[i] = cz * invW;
+    const rawR = this.is3D
+      ? this.nodeSizes[i] * pointScale3D * invW * 0.5
+      : this.nodeSizes[i] * scale2D * 0.5;
+    this.rawScreenR[i] = rawR;
+    this.screenR[i] = Math.min(22, Math.max(2.0, rawR));
+  }
+
   private projectNodes(): void {
     if (!this.data) return;
     const N = this.data.nodeCount;
-    const m = this.mvpMat;
-    const pos = this.positions;
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
+    const pointScale3D = 320;
+    const scale2D = (this.height / Math.max(40, this.distance * 1.04)) * 0.72;
+    for (let i = 0; i < N; i++) {
+      this.projectSingleNode(i, hw, hh, pointScale3D, scale2D);
+    }
+    this.fullProjectionDirty = false;
+  }
+
+  /**
+   * Fast overlay-only projection for huge graphs (N > 15,000) during active 60fps camera orbit/drag.
+   * WebGL already projects all N vertices on the GPU; JS only projects nodes that can display
+   * avatars, labels, or spotlight arrowheads, keeping frame times < 1ms even at 100k nodes.
+   */
+  private projectOverlaySubset(): void {
+    if (!this.data) return;
     const hw = this.width * 0.5;
     const hh = this.height * 0.5;
     const pointScale3D = 320;
     const scale2D = (this.height / Math.max(40, this.distance * 1.04)) * 0.72;
 
-    for (let i = 0; i < N; i++) {
-      const x = pos[i * 3];
-      const y = pos[i * 3 + 1];
-      const z = this.is3D ? pos[i * 3 + 2] : 0;
-      const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
-      const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
-      const cz = m[2] * x + m[6] * y + m[10] * z + m[14];
-      const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-      if (cw <= 0.001) {
-        this.screenZ[i] = 2;
-        this.rawScreenR[i] = 0;
-        continue;
+    this.projectSingleNode(this.data.rootIndex, hw, hh, pointScale3D, scale2D);
+    if (this.hoveredIndex >= 0) this.projectSingleNode(this.hoveredIndex, hw, hh, pointScale3D, scale2D);
+    if (this.spotlightIndex >= 0) {
+      this.projectSingleNode(this.spotlightIndex, hw, hh, pointScale3D, scale2D);
+      for (const nb of this.spotlightNeighbors) {
+        this.projectSingleNode(nb, hw, hh, pointScale3D, scale2D);
       }
-      const invW = 1 / cw;
-      this.screenX[i] = (cx * invW + 1) * hw;
-      this.screenY[i] = (1 - cy * invW) * hh;
-      this.screenZ[i] = cz * invW;
-      const rawR = this.is3D
-        ? this.nodeSizes[i] * pointScale3D * invW * 0.5
-        : this.nodeSizes[i] * scale2D * 0.5;
-      this.rawScreenR[i] = rawR;
-      this.screenR[i] = Math.min(22, Math.max(2.2, rawR));
     }
+    for (let i = 0; i < this.topLabelIndices.length; i++) {
+      this.projectSingleNode(this.topLabelIndices[i], hw, hh, pointScale3D, scale2D);
+    }
+    for (let i = 0; i < this.pictureNodeIndices.length; i++) {
+      this.projectSingleNode(this.pictureNodeIndices[i], hw, hh, pointScale3D, scale2D);
+    }
+    this.fullProjectionDirty = true;
   }
 
   private projectPoint(x: number, y: number, z: number): [number, number, number, number] | null {
@@ -1361,6 +1422,9 @@ export class NetworkGraphRenderer {
 
   private pickNode(x: number, y: number): number {
     if (!this.data) return -1;
+    if (this.fullProjectionDirty) {
+      this.projectNodes();
+    }
     const N = this.data.nodeCount;
     let best = -1;
     let bestZ = 2;
@@ -1586,6 +1650,10 @@ export class NetworkGraphRenderer {
       gl.uniform1f(gl.getUniformLocation(this.nodeProg, "uPixelRatio"), this.dpr);
       gl.uniform1f(gl.getUniformLocation(this.nodeProg, "uPointScale"), pointScale);
       gl.uniform1f(gl.getUniformLocation(this.nodeProg, "uIs3D"), this.is3D ? 1.0 : 0.0);
+      gl.uniform1f(
+        gl.getUniformLocation(this.nodeProg, "uMinPointSize"),
+        N > 25_000 ? 1.55 : N > 10_000 ? 1.9 : 2.35
+      );
 
       const aPos = gl.getAttribLocation(this.nodeProg, "aPos");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodePosBuf);
@@ -1683,7 +1751,7 @@ export class NetworkGraphRenderer {
     ctx.restore();
   }
 
-  private renderOverlay(): void {
+  private renderOverlay(dtSec = 0.016): void {
     const ctx = this.ctx2d;
     if (this.gl) {
       ctx.clearRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
@@ -1692,6 +1760,8 @@ export class NetworkGraphRenderer {
 
     const data = this.data;
     const N = data.nodeCount;
+    const lerpK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 14);
+    let anyAvatarAnimating = false;
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
@@ -1796,8 +1866,11 @@ export class NetworkGraphRenderer {
           considerNode(idx, 0, 100 - i * 0.4);
         }
         if (candidates.length < 110) {
-          for (let i = 0; i < N; i++) {
-            if (this.rawScreenR[i] < 1.8 || !data.pictures[i]) continue;
+          // Scan only pre-indexed nodes that actually have profile pictures (O(P) instead of O(N))
+          const pics = this.pictureNodeIndices;
+          for (let k = 0; k < pics.length; k++) {
+            const i = pics[k];
+            if (this.rawScreenR[i] < 1.8) continue;
             if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
             considerNode(i, 0, 30);
             if (candidates.length >= 140) break;
@@ -1807,20 +1880,64 @@ export class NetworkGraphRenderer {
 
       candidates.sort((a, b) => b.score - a.score);
       const maxAvatars = this.width < 640 ? 40 : 68;
-      const toDraw: { idx: number; img: HTMLImageElement; radius: number; fade: number; z: number }[] = [];
+      const targetMap = new Map<number, { img: HTMLImageElement; radius: number; alpha: number; z: number }>();
 
-      for (let i = 0; i < candidates.length && toDraw.length < maxAvatars; i++) {
+      for (let i = 0; i < candidates.length && targetMap.size < maxAvatars; i++) {
         const c = candidates[i];
         const img = this.avatarCache.getOrLoad(data.pictures[c.idx]!, c.score);
         if (img) {
-          toDraw.push({ idx: c.idx, img, radius: c.radius, fade: c.fade, z: c.z });
+          const dimmed = this.nodeHighlights[c.idx] < -0.5;
+          targetMap.set(c.idx, {
+            img,
+            radius: c.radius,
+            alpha: (dimmed ? 0.22 : 1.0) * c.fade,
+            z: c.z,
+          });
+        }
+      }
+
+      // Smoothly transition avatar radius & opacity on zoom, hover, click, and initial decode
+      const toDraw: { idx: number; img: HTMLImageElement; radius: number; alpha: number; z: number }[] = [];
+
+      for (const [idx, tgt] of targetMap) {
+        let state = this.avatarAnim.get(idx);
+        if (!state) {
+          state = { r: Math.max(3, Math.min(tgt.radius, this.screenR[idx])), alpha: 0, img: tgt.img };
+          this.avatarAnim.set(idx, state);
+        } else {
+          state.img = tgt.img;
+        }
+        state.r += (tgt.radius - state.r) * lerpK;
+        state.alpha += (tgt.alpha - state.alpha) * lerpK;
+        if (Math.abs(tgt.radius - state.r) > 0.12 || Math.abs(tgt.alpha - state.alpha) > 0.012) {
+          anyAvatarAnimating = true;
+        } else {
+          state.r = tgt.radius;
+          state.alpha = tgt.alpha;
+        }
+        if (state.alpha > 0.02) {
+          toDraw.push({ idx, img: state.img, radius: state.r, alpha: state.alpha, z: tgt.z });
+        }
+      }
+
+      // Smoothly shrink & fade out avatars that are no longer active/zoomed-in
+      for (const [idx, state] of this.avatarAnim) {
+        if (targetMap.has(idx)) continue;
+        const shrinkR = Math.max(2.5, this.screenR[idx]);
+        state.r += (shrinkR - state.r) * lerpK;
+        state.alpha += (0 - state.alpha) * lerpK;
+        if (state.alpha <= 0.02 || idx >= N || this.screenZ[idx] < -1 || this.screenZ[idx] > 1) {
+          this.avatarAnim.delete(idx);
+        } else {
+          anyAvatarAnimating = true;
+          toDraw.push({ idx, img: state.img, radius: state.r, alpha: state.alpha, z: this.screenZ[idx] });
         }
       }
 
       // Draw farthest-to-nearest so closer 2D avatars overlap naturally in 3D space
       toDraw.sort((a, b) => b.z - a.z);
       for (let i = 0; i < toDraw.length; i++) {
-        const { idx, img, radius, fade } = toDraw[i];
+        const { idx, img, radius, alpha } = toDraw[i];
         const sx = this.screenX[idx];
         const sy = this.screenY[idx];
         const isHovered = idx === this.hoveredIndex;
@@ -1829,7 +1946,6 @@ export class NetworkGraphRenderer {
         const isRoot = idx === data.rootIndex;
         const isGlowing = isSpotlight || isHovered || isActiveUser || isRoot;
         const dimmed = this.nodeHighlights[idx] < -0.5;
-        const alpha = (dimmed ? 0.22 : 1.0) * fade;
         const [cr, cg, cb] = this.nodeColorRgb(idx);
         const r255 = Math.round(cr * 255);
         const g255 = Math.round(cg * 255);
@@ -1908,7 +2024,10 @@ export class NetworkGraphRenderer {
         ctx.restore();
         avatarDrawnRadius.set(idx, radius);
       }
+    } else if (this.avatarAnim.size > 0) {
+      this.avatarAnim.clear();
     }
+    this.animatingAvatars = anyAvatarAnimating;
 
     // 3. Calm single-node hover ring (no spiderweb flash, no dimming!)
     if (this.hoveredIndex >= 0 && this.hoveredIndex < N) {
@@ -2011,7 +2130,7 @@ export class NetworkGraphRenderer {
       const sy = this.screenY[idx];
       if (sx < 16 || sx > this.width - 16 || sy < 16 || sy > this.height - 16) return;
 
-      const rawLabel = data.names[idx] || `${data.pubKeys[idx].slice(0, 8)}…`;
+      const rawLabel = formatDisplayName(data.names[idx], data.pubKeys[idx], data.nip05s[idx]);
       const label = truncateCodePoints(rawLabel, 22);
       let textW = this.labelWidthCache.get(label);
       if (textW === undefined) {
@@ -2085,26 +2204,35 @@ export class NetworkGraphRenderer {
       this.rafId = requestAnimationFrame(frame);
       if (!this.data) return;
 
+      const dtSec = Math.max(0.001, (now - this.lastFrameTime) * 0.001);
+      this.lastFrameTime = now;
+
       const cameraMoving =
         this.animatingCamera ||
         this.dragging ||
         (this.is3D && this.autoRotate && this.hoveredIndex === -1 && this.spotlightIndex === -1);
 
-      if (cameraMoving || this.gpuBuffersDirty || this.labelsDirty) {
+      if (cameraMoving || this.gpuBuffersDirty || this.labelsDirty || this.animatingAvatars) {
         this.updateCameraMatrix();
-        this.projectNodes();
+        // On huge WebGL graphs (N > 15k), project only the overlay subset during active camera
+        // movement so 25k–100k nodes orbit smoothly at 60 FPS; full projection runs lazily on pick.
+        if (this.gl && this.data.nodeCount > 15_000) {
+          this.projectOverlaySubset();
+        } else {
+          this.projectNodes();
+        }
         this.labelsDirty = true;
       }
 
       if (this.gl) {
         this.renderWebGL((now - this.startTime) * 0.001);
         if (this.labelsDirty) {
-          this.renderOverlay();
+          this.renderOverlay(dtSec);
           this.labelsDirty = false;
         }
       } else if (this.labelsDirty) {
         this.renderCanvas2DFallback();
-        this.renderOverlay();
+        this.renderOverlay(dtSec);
         this.labelsDirty = false;
       }
 
@@ -2164,6 +2292,12 @@ export class NetworkGraphRenderer {
         return;
       }
 
+      if (this.data && this.data.nodeCount > 20_000) {
+        const now = performance.now();
+        if (now - this.lastHoverPickMs < 32) return;
+        this.lastHoverPickMs = now;
+      }
+
       const hit = this.pickNode(x, y);
       if (hit !== this.hoveredIndex) {
         this.hoveredIndex = hit;
@@ -2190,10 +2324,10 @@ export class NetworkGraphRenderer {
         const rect = el.getBoundingClientRect();
         const hit = this.pickNode(e.clientX - rect.left, e.clientY - rect.top);
         if (hit >= 0) {
-          // Click toggles directed spotlight highlight for this node
+          // Click toggles directed spotlight highlight and gently focuses the node (never changes root!)
           const nextSpotlight = hit === this.spotlightIndex ? -1 : hit;
           this.selectedIndex = hit;
-          this.setSpotlight(nextSpotlight, false);
+          this.setSpotlight(nextSpotlight, nextSpotlight >= 0);
           this.callbacks.onClickNode?.(hit);
         } else if (this.spotlightIndex !== -1) {
           // Clicking empty background clears the spotlight cleanly
@@ -2206,8 +2340,16 @@ export class NetworkGraphRenderer {
       const rect = el.getBoundingClientRect();
       const hit = this.pickNode(e.clientX - rect.left, e.clientY - rect.top);
       if (hit >= 0) {
-        this.focusNode(hit);
-        this.callbacks.onDoubleClickNode?.(hit);
+        // Zoom closer & spotlight without hijacking the perspective root
+        this.selectedIndex = hit;
+        this.setSpotlight(hit, false);
+        this.goalTargetX = this.positions[hit * 3];
+        this.goalTargetY = this.positions[hit * 3 + 1];
+        this.goalTargetZ = this.is3D ? this.positions[hit * 3 + 2] : 0;
+        this.goalDistance = Math.max(85, Math.min(this.distance * 0.6, 150));
+        this.animatingCamera = true;
+        this.autoRotate = false;
+        this.callbacks.onClickNode?.(hit);
       }
     };
 

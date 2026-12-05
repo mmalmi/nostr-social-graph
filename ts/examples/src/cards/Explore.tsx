@@ -9,13 +9,22 @@ import { DISTANCE_PALETTE_CSS } from "../graph/palette";
 interface ExploreProps {
   pubKey: string;
   selectedPubKey?: string;
+  isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
+  onResetToDefault: () => void;
 }
 
 const SAMPLE_COUNT = 5;
 
-const Explore: React.FC<ExploreProps> = ({ pubKey, selectedPubKey, graphVersion, ready }) => {
+const Explore: React.FC<ExploreProps> = ({
+  pubKey,
+  selectedPubKey,
+  isDefaultRoot,
+  graphVersion,
+  ready,
+  onResetToDefault,
+}) => {
   const [buckets, setBuckets] = useState<ExploreBucket[]>([]);
 
   const loadBuckets = useCallback(async (reshuffle = false) => {
@@ -55,9 +64,20 @@ const Explore: React.FC<ExploreProps> = ({ pubKey, selectedPubKey, graphVersion,
           <div className="skeleton h-10 w-full rounded-xl" />
           <div className="skeleton h-10 w-full rounded-xl" />
         </div>
-      ) : buckets.length === 0 ? (
-        <div className="flex p-4 items-center justify-center text-base-content/55 text-sm">
-          No reachable users
+      ) : buckets.length <= 1 ? (
+        <div className="flex flex-col items-center gap-2.5 py-4 px-2 text-center">
+          <div className="text-base-content/60 text-sm">
+            No reachable follows from this perspective.
+          </div>
+          {!isDefaultRoot && (
+            <button
+              type="button"
+              onClick={onResetToDefault}
+              className="btn btn-sm btn-primary rounded-full"
+            >
+              Reset to default graph
+            </button>
+          )}
         </div>
       ) : (
         <div className="divide-y divide-base-200">

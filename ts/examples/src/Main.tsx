@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter as Router, Route, Routes, useParams, useNavigate, Link } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import SearchBox from "./ui/SearchBox";
@@ -7,6 +7,7 @@ import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
 import { Avatar } from "./ui/Avatar";
 import useLocalStorage from "./hooks/useLocalStorage";
+import { formatDisplayName } from "./utils/coolName";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
   LOCALSTORAGE_PUBLICKEY,
@@ -37,11 +38,14 @@ const Main = () => {
   const [viewAs, setViewAs] = useLocalStorage(LOCALSTORAGE_PUBLICKEY, DEFAULT_SOCIAL_GRAPH_ROOT);
   const [status, setStatus] = useState<GraphStatusSnapshot>(() => graphClient.getStatus());
   const [rootProfile, setRootProfile] = useState<ProfileSummary | null>(null);
+  const manualViewAsRef = useRef(false);
 
   const normalizedViewAs = useMemo(
     () => (typeof viewAs === "string" && HEX_64.test(viewAs) ? viewAs.toLowerCase() : DEFAULT_SOCIAL_GRAPH_ROOT),
     [viewAs]
   );
+
+  const isDefaultRoot = normalizedViewAs === DEFAULT_SOCIAL_GRAPH_ROOT;
 
   const selectedUser = useMemo(
     () => decodeRouteUser(paramSelectedUser),
@@ -62,6 +66,19 @@ const Main = () => {
       void graphClient.setRoot(normalizedViewAs);
     }
   }, [normalizedViewAs, status.ready, status.root]);
+
+  // Auto-recover on initial page load if stale localStorage points to an unknown/0-follow pubkey
+  // so users never land trapped in an empty 1-node void with nowhere to explore.
+  useEffect(() => {
+    if (!status.ready || manualViewAsRef.current) return;
+    if (status.root !== normalizedViewAs) return;
+    if (normalizedViewAs === DEFAULT_SOCIAL_GRAPH_ROOT) return;
+    const directFollows = status.stats.sizeByDistance[1] ?? 0;
+    if (directFollows === 0) {
+      setViewAs(DEFAULT_SOCIAL_GRAPH_ROOT);
+      if (!paramSelectedUser) navigate("/", { replace: true });
+    }
+  }, [status.ready, status.root, status.stats.sizeByDistance, normalizedViewAs, setViewAs, paramSelectedUser, navigate]);
 
   useEffect(() => {
     if (!status.ready) return;
@@ -86,6 +103,7 @@ const Main = () => {
 
   const handleViewAs = useCallback(
     (pubkey: string) => {
+      manualViewAsRef.current = true;
       setViewAs(pubkey.toLowerCase());
     },
     [setViewAs]
@@ -93,9 +111,22 @@ const Main = () => {
 
   const viewAsSelectedUser = useCallback(() => {
     if (selectedUser) {
+      manualViewAsRef.current = true;
       setViewAs(selectedUser);
     }
   }, [selectedUser, setViewAs]);
+
+  const resetToDefault = useCallback(() => {
+    manualViewAsRef.current = false;
+    setViewAs(DEFAULT_SOCIAL_GRAPH_ROOT);
+    navigate("/");
+  }, [setViewAs, navigate]);
+
+  const rootDisplayName = formatDisplayName(
+    rootProfile?.profile.name,
+    normalizedViewAs,
+    rootProfile?.profile.nip05
+  );
 
   return (
     <div className="flex flex-col gap-4 p-3 sm:p-5 w-full max-w-[1760px] mx-auto">
@@ -121,23 +152,35 @@ const Main = () => {
             )}
           </div>
 
-          <Link
-            to={`/${nip19.npubEncode(normalizedViewAs)}`}
-            className="flex lg:hidden items-center gap-2 rounded-full bg-base-100 border border-base-300/70 pl-1.5 pr-3 py-1 hover:bg-base-200 transition-colors"
-            title="Current perspective root"
-          >
-            <Avatar
-              width={28}
-              pubKey={normalizedViewAs}
-              name={rootProfile?.profile.name}
-              picture={rootProfile?.profile.picture}
-              distance={0}
-              showBadge={true}
-            />
-            <span className="text-xs font-medium max-w-[120px] truncate">
-              {rootProfile?.profile.name || `${normalizedViewAs.slice(0, 8)}…`}
-            </span>
-          </Link>
+          <div className="flex lg:hidden items-center gap-1.5">
+            <Link
+              to={`/${nip19.npubEncode(normalizedViewAs)}`}
+              className="flex items-center gap-2 rounded-full bg-base-100 border border-base-300/70 pl-1.5 pr-3 py-1 hover:bg-base-200 transition-colors"
+              title="Current perspective root"
+            >
+              <Avatar
+                width={28}
+                pubKey={normalizedViewAs}
+                name={rootDisplayName}
+                picture={rootProfile?.profile.picture}
+                distance={0}
+                showBadge={true}
+              />
+              <span className="text-xs font-medium max-w-[120px] truncate">
+                {rootDisplayName}
+              </span>
+            </Link>
+            {!isDefaultRoot && (
+              <button
+                type="button"
+                onClick={resetToDefault}
+                className="btn btn-xs rounded-full btn-outline"
+                title="Reset perspective to default graph root"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-3 flex-1 lg:max-w-xl lg:justify-end">
@@ -145,23 +188,35 @@ const Main = () => {
             <SearchBox onSelect={onSelect} profileCount={status.profileCount} />
           </div>
 
-          <Link
-            to={`/${nip19.npubEncode(normalizedViewAs)}`}
-            className="hidden lg:flex items-center gap-2 rounded-full bg-base-100 border border-base-300/70 pl-1.5 pr-3 py-1 hover:bg-base-200 transition-colors shrink-0"
-            title="Current perspective root"
-          >
-            <Avatar
-              width={32}
-              pubKey={normalizedViewAs}
-              name={rootProfile?.profile.name}
-              picture={rootProfile?.profile.picture}
-              distance={0}
-              showBadge={true}
-            />
-            <span className="text-xs font-medium max-w-[140px] truncate">
-              {rootProfile?.profile.name || `${normalizedViewAs.slice(0, 8)}…`}
-            </span>
-          </Link>
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
+            <Link
+              to={`/${nip19.npubEncode(normalizedViewAs)}`}
+              className="flex items-center gap-2 rounded-full bg-base-100 border border-base-300/70 pl-1.5 pr-3 py-1 hover:bg-base-200 transition-colors"
+              title="Current perspective root"
+            >
+              <Avatar
+                width={32}
+                pubKey={normalizedViewAs}
+                name={rootDisplayName}
+                picture={rootProfile?.profile.picture}
+                distance={0}
+                showBadge={true}
+              />
+              <span className="text-xs font-medium max-w-[140px] truncate">
+                {rootDisplayName}
+              </span>
+            </Link>
+            {!isDefaultRoot && (
+              <button
+                type="button"
+                onClick={resetToDefault}
+                className="btn btn-sm rounded-full btn-outline"
+                title="Reset perspective to default graph root"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -179,11 +234,13 @@ const Main = () => {
             <NetworkGraph
               rootPubKey={normalizedViewAs}
               selectedPubKey={activePubKey}
+              isDefaultRoot={isDefaultRoot}
               graphVersion={status.version}
               ready={status.ready}
               fillHeight={true}
               onSelectUser={onSelect}
               onViewAsUser={handleViewAs}
+              onResetToDefault={resetToDefault}
             />
           </Suspense>
         </div>
@@ -193,9 +250,11 @@ const Main = () => {
           <ProfileCard
             pubKey={activePubKey}
             currentUser={normalizedViewAs}
+            isDefaultRoot={isDefaultRoot}
             graphVersion={status.version}
             ready={status.ready}
             viewAsSelectedUser={viewAsSelectedUser}
+            onResetToDefault={resetToDefault}
           />
         </div>
 
@@ -204,8 +263,10 @@ const Main = () => {
           <Explore
             pubKey={normalizedViewAs}
             selectedPubKey={activePubKey}
+            isDefaultRoot={isDefaultRoot}
             graphVersion={status.version}
             ready={status.ready}
+            onResetToDefault={resetToDefault}
           />
           <Stats status={status} />
         </div>

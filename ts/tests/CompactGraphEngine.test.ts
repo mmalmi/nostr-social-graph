@@ -6,6 +6,7 @@ import { SocialGraph } from "../src/SocialGraph";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import { FastProfileStore } from "../examples/src/worker/profileIndex";
 import { detectCommunities } from "../examples/src/graph/community";
+import { coolName, formatDisplayName } from "../examples/src/utils/coolName";
 
 const tsRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
@@ -121,5 +122,14 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(comm.clusterSizes[0]).toBeLessThan(sub.nodeCount * 0.45);
     // Multiple substantial communities should emerge
     expect(comm.clusterSizes[3]).toBeGreaterThanOrEqual(20);
+  });
+
+  it("formats deterministic iris-kit coolNames instead of hex prefixes", () => {
+    const pk = "32e1827635450ebb3c5a7d12c1f8e7b2b514439ac10a67eef3d9fd9c5c68e245";
+    expect(coolName(pk)).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+    expect(coolName(pk)).toBe(coolName(pk.toUpperCase()));
+    expect(formatDisplayName("", pk, "")).toBe(coolName(pk));
+    expect(formatDisplayName("", pk, "alice@iris.to")).toBe("alice");
+    expect(formatDisplayName("Bob", pk, "alice@iris.to")).toBe("Bob");
   });
 });

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import FollowedBy from "../ui/FollowedBy";
+import { formatDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
@@ -9,17 +10,21 @@ import { fetchUserLiveFromRelays } from "../utils/liveNostr";
 interface ProfileCardProps {
   pubKey: string;
   currentUser: string;
+  isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
   viewAsSelectedUser: () => void;
+  onResetToDefault: () => void;
 }
 
 const ProfileCard: React.FC<ProfileCardProps> = ({
   pubKey,
   currentUser,
+  isDefaultRoot,
   graphVersion,
   ready,
   viewAsSelectedUser,
+  onResetToDefault,
 }) => {
   const [summary, setSummary] = useState<ProfileSummary | null>(null);
   const [copied, setCopied] = useState(false);
@@ -78,10 +83,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     }
   }, [summary?.profile.website]);
 
-  const displayName =
-    summary?.profile.name ||
-    summary?.profile.nip05?.split("@")[0] ||
-    `${pubKey.slice(0, 10)}…`;
+  const displayName = formatDisplayName(summary?.profile.name, pubKey, summary?.profile.nip05);
 
   const copyNpub = async () => {
     try {
@@ -114,7 +116,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             )}
           </div>
         </div>
-        {pubKey !== currentUser && (
+        {pubKey !== currentUser ? (
           <button
             type="button"
             className="btn btn-sm rounded-full btn-primary"
@@ -122,7 +124,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           >
             View as
           </button>
-        )}
+        ) : !isDefaultRoot ? (
+          <button
+            type="button"
+            className="btn btn-sm rounded-full btn-outline"
+            onClick={onResetToDefault}
+          >
+            Reset to default
+          </button>
+        ) : null}
       </div>
 
       {summary ? (

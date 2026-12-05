@@ -1,18 +1,33 @@
-import { generateProxyUrl } from "../utils/imgproxy";
+import { DefaultImgProxy, generateProxyUrl } from "../utils/imgproxy";
 
 // Bounded LRU image cache with priority queueing for crisp circular avatars on the
-// graph Canvas2D overlay. Uses imgproxy.iris.to (tiny 96px AVIF thumbnails, ACAO: *)
-// with automatic single fallback to raw URL and negative caching of broken URLs.
+// graph Canvas2D overlay. Strictly routes all external images through imgproxy.iris.to
+// (matching iris-social / iris-kit) with zero fallback to raw third-party origins.
 
 const MAX_CACHED = 160;
 const MAX_CONCURRENT = 5;
 const MAX_FAILED = 512;
 
 function toProxyUrl(rawUrl: string): string {
-  if (rawUrl.startsWith("data:") || rawUrl.startsWith("https://imgproxy.iris.to/")) {
-    return rawUrl;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("data:image/") || lower.startsWith("blob:")) {
+    return trimmed;
   }
-  return generateProxyUrl(rawUrl, { width: 48, height: 48, square: true });
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return "";
+  }
+  if (parsed.origin === DefaultImgProxy.url) {
+    return trimmed;
+  }
+  return generateProxyUrl(trimmed, { width: 48, height: 48, square: true });
 }
 
 export class AvatarCache {
@@ -72,10 +87,16 @@ export class AvatarCache {
   }
 
   private startLoad(rawUrl: string): void {
+    const src = toProxyUrl(rawUrl);
+    if (!src) {
+      this.markFailed(rawUrl);
+      this.pump();
+      return;
+    }
     this.inFlight.add(rawUrl);
     const img = new Image();
     img.decoding = "async";
-    const src = toProxyUrl(rawUrl);
+    img.referrerPolicy = "no-referrer";
 
     img.onload = () => {
       if (this.destroyed) return;

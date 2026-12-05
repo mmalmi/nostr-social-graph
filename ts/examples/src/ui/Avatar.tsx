@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import MinidenticonImg from "./MinidenticonImg";
 import ProxyImg from "./ProxyImg";
 import { Badge } from "./Badge";
+import { formatDisplayName } from "../utils/coolName";
 
 export const Avatar: React.FC<{
   width?: number;
@@ -31,7 +32,7 @@ export const Avatar: React.FC<{
       setFailed(false);
     }, [picture, pubKey]);
 
-    const tooltip = showTooltip ? name || `${pubKey.slice(0, 8)}…` : "";
+    const tooltip = showTooltip ? formatDisplayName(name, pubKey) : "";
 
     return (
       <div

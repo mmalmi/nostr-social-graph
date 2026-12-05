@@ -54,6 +54,10 @@ let posZ = new Float32Array(0);
 let velX = new Float32Array(0);
 let velY = new Float32Array(0);
 let velZ = new Float32Array(0);
+let repX = new Float32Array(0);
+let repY = new Float32Array(0);
+let repZ = new Float32Array(0);
+let tickCount = 0;
 let nodeWeight = new Float32Array(0);
 let nodeDegree = new Uint32Array(0);
 let clusterIds = new Uint16Array(0);
@@ -238,7 +242,7 @@ function computeBarnesHutRepulsion(thetaSq: number, repulsionStrength: number): 
   const span = Math.max(maxX - minX, maxY - minY, is3D ? maxZ - minZ : 0, 10);
   const half = span * 0.52;
 
-  ensureTreePool(Math.max(4096, N * 5));
+  ensureTreePool(Math.min(350_000, Math.max(4096, N * 4)));
   tCount = 0;
   const rootTree = allocTreeNode(cx, cy, cz, half);
   for (let i = 0; i < N; i++) {
@@ -285,9 +289,9 @@ function computeBarnesHutRepulsion(thetaSq: number, repulsionStrength: number): 
       }
     }
 
-    velX[i] += fx * alpha;
-    velY[i] += fy * alpha;
-    if (is3D) velZ[i] += fz * alpha;
+    repX[i] = fx;
+    repY[i] = fy;
+    repZ[i] = is3D ? fz : 0;
   }
 }
 
@@ -390,9 +394,21 @@ function initializeClusterPositions(
 function stepPhysics(): void {
   if (N <= 1) return;
 
-  const theta = N > 5000 ? 1.2 : N > 1500 ? 0.95 : 0.8;
-  const repulsion = N > 5000 ? 210 : N > 1500 ? 270 : 340;
-  computeBarnesHutRepulsion(theta * theta, repulsion);
+  // Adaptive Barnes-Hut accuracy + strided repulsion cache for 15k–100k node graphs
+  const theta =
+    N > 40_000 ? 2.05 : N > 15_000 ? 1.72 : N > 5_000 ? 1.38 : N > 1_500 ? 1.05 : 0.8;
+  const repulsion = N > 40_000 ? 160 : N > 15_000 ? 185 : N > 5_000 ? 210 : N > 1_500 ? 270 : 340;
+  const repStride = N > 40_000 ? 3 : N > 15_000 ? 2 : 1;
+  if (tickCount % repStride === 0) {
+    computeBarnesHutRepulsion(theta * theta, repulsion);
+  }
+  tickCount++;
+
+  for (let i = 0; i < N; i++) {
+    velX[i] += repX[i] * alpha;
+    velY[i] += repY[i] * alpha;
+    if (is3D) velZ[i] += repZ[i] * alpha;
+  }
 
   // Cluster-aware, degree-normalized spring attraction:
   // - Intra-cluster edges pull tightly so communities form crisp constellations
@@ -549,7 +565,8 @@ function stepPhysics(): void {
     posZ[i] = is3D ? z + vz : posZ[i] * 0.82;
   }
 
-  const decay = N > 5000 ? 0.964 : N > 1500 ? 0.974 : 0.980;
+  const decay =
+    N > 40_000 ? 0.935 : N > 15_000 ? 0.950 : N > 5_000 ? 0.964 : N > 1_500 ? 0.974 : 0.980;
   alpha *= decay;
 }
 
@@ -583,7 +600,8 @@ function loop(): void {
 
   const settled = alpha <= 0.006;
   const now = performance.now();
-  if (settled || now - lastEmitMs >= 20) {
+  const emitInterval = N > 30_000 ? 50 : N > 12_000 ? 32 : 20;
+  if (settled || now - lastEmitMs >= emitInterval) {
     lastEmitMs = now;
     emitPositions(settled);
   }
@@ -612,6 +630,10 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       velX = new Float32Array(N);
       velY = new Float32Array(N);
       velZ = new Float32Array(N);
+      repX = new Float32Array(N);
+      repY = new Float32Array(N);
+      repZ = new Float32Array(N);
+      tickCount = 0;
       nodeWeight = new Float32Array(N);
 
       // Run Louvain community detection before seeding layout positions

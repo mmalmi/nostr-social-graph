@@ -3,6 +3,7 @@ import * as nip19 from "nostr-tools/nip19";
 import { SearchIcon } from "./Icons";
 import { Avatar } from "./Avatar";
 import { Badge } from "./Badge";
+import { formatDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { SearchHit } from "../worker/protocol";
 
@@ -184,16 +185,18 @@ function SearchBox({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium truncate">
-                        {highlightMatch(result.name, value)}
+                        {highlightMatch(formatDisplayName(result.name, result.pubKey, result.nip05), value)}
                       </span>
                       <Badge
                         distance={result.distance}
                         followedByFriendsCount={result.followedByFriendsCount}
                       />
                     </div>
-                    <div className="text-xs text-base-content/55 truncate">
-                      {result.nip05 || `${result.pubKey.slice(0, 14)}…`}
-                    </div>
+                    {result.nip05 && (
+                      <div className="text-xs text-base-content/55 truncate">
+                        {result.nip05}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="text-right text-xs text-base-content/55 shrink-0">

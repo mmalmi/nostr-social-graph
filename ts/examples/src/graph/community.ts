@@ -182,46 +182,67 @@ export function detectCommunities(
     curK = nextK;
   }
 
-  // Merge tiny fragment communities into their strongest-coupled major neighbor
-  // so small isolated tails don't add color confetti.
+  // Consolidate smaller communities into their strongest-coupled major community so
+  // large graphs (15k–100k nodes) form up to 10 vivid macro communities instead of
+  // leaving a large uncolored gray tail in the center.
+  const MAX_MACRO_CLUSTERS = 10;
   const rawCounts = new Int32Array(curN);
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
     rawCounts[nodeToCur[i]]++;
   }
   const minMajorSize = Math.max(4, Math.min(14, Math.floor(nodeCount * 0.015)));
+  const majorCandidates: number[] = [];
+  for (let c = 0; c < curN; c++) {
+    if (rawCounts[c] >= minMajorSize) majorCandidates.push(c);
+  }
+  majorCandidates.sort((a, b) => rawCounts[b] - rawCounts[a] || a - b);
+  const isMajor = new Uint8Array(curN);
+  const keepCount = Math.min(MAX_MACRO_CLUSTERS, majorCandidates.length);
+  for (let k = 0; k < keepCount; k++) isMajor[majorCandidates[k]] = 1;
+
   const mergeTarget = new Int32Array(curN);
   for (let c = 0; c < curN; c++) mergeTarget[c] = c;
 
-  // Compute coupling between each tiny community and major communities
-  const tinyCoupling = new Map<number, Map<number, number>>();
-  for (let i = 0; i < nodeCount; i++) {
-    if (i === rootIndex) continue;
-    const ci = nodeToCur[i];
-    if (rawCounts[ci] >= minMajorSize) continue;
-    const s = start[i];
-    const end = start[i + 1];
-    for (let p = s; p < end; p++) {
-      const cj = nodeToCur[nbr[p]];
-      if (cj === ci || rawCounts[cj] < minMajorSize) continue;
-      let m = tinyCoupling.get(ci);
-      if (!m) {
-        m = new Map();
-        tinyCoupling.set(ci, m);
+  // Two passes allow 2-hop minor communities to flow cleanly into their strongest macro cluster.
+  if (keepCount > 0) {
+    for (let pass = 0; pass < 2; pass++) {
+      const coupling = new Map<number, Map<number, number>>();
+      for (let i = 0; i < nodeCount; i++) {
+        if (i === rootIndex) continue;
+        const ci = mergeTarget[nodeToCur[i]];
+        if (isMajor[ci]) continue;
+        const s = start[i];
+        const end = start[i + 1];
+        for (let p = s; p < end; p++) {
+          const cj = mergeTarget[nodeToCur[nbr[p]]];
+          if (cj === ci || !isMajor[cj]) continue;
+          let m = coupling.get(ci);
+          if (!m) {
+            m = new Map();
+            coupling.set(ci, m);
+          }
+          m.set(cj, (m.get(cj) ?? 0) + wArr[p]);
+        }
       }
-      m.set(cj, (m.get(cj) ?? 0) + wArr[p]);
-    }
-  }
-  for (const [tinyC, targets] of tinyCoupling) {
-    let bestC = tinyC;
-    let bestW = 0;
-    for (const [cand, w] of targets) {
-      if (w > bestW || (w === bestW && rawCounts[cand] > rawCounts[bestC])) {
-        bestW = w;
-        bestC = cand;
+      if (coupling.size === 0) break;
+      const updates = new Map<number, number>();
+      for (const [minorC, targets] of coupling) {
+        let bestC = minorC;
+        let bestW = 0;
+        for (const [cand, w] of targets) {
+          if (w > bestW || (w === bestW && rawCounts[cand] > rawCounts[bestC])) {
+            bestW = w;
+            bestC = cand;
+          }
+        }
+        updates.set(minorC, bestC);
+      }
+      for (let c = 0; c < curN; c++) {
+        const mapped = updates.get(mergeTarget[c]);
+        if (mapped !== undefined) mergeTarget[c] = mapped;
       }
     }
-    mergeTarget[tinyC] = bestC;
   }
 
   // Final rank by member count descending

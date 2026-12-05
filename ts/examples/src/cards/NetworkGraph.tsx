@@ -3,7 +3,6 @@ import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
-import { colorForClusterCss } from "../graph/palette";
 import {
   DISTANCE_PALETTE_CSS,
   EDGE_INCOMING_CSS,
@@ -17,14 +16,21 @@ import {
 interface NetworkGraphProps {
   rootPubKey: string;
   selectedPubKey: string;
+  isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
   fillHeight?: boolean;
   onSelectUser: (pubKey: string) => void;
   onViewAsUser: (pubKey: string) => void;
+  onResetToDefault: () => void;
 }
 
-const NODE_LIMIT_OPTIONS = [500, 1000, 3000, 5000, 8000, 15000] as const;
+const NODE_LIMIT_OPTIONS = [1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000] as const;
+
+function defaultNodeLimit(): number {
+  if (typeof window !== "undefined" && window.innerWidth < 768) return 5000;
+  return 25000;
+}
 
 function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -35,11 +41,13 @@ function formatCompact(n: number): string {
 const NetworkGraph: React.FC<NetworkGraphProps> = ({
   rootPubKey,
   selectedPubKey,
+  isDefaultRoot,
   graphVersion,
   ready,
   fillHeight = false,
   onSelectUser,
   onViewAsUser,
+  onResetToDefault,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -53,7 +61,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   const [fullscreen, setFullscreen] = useState(false);
   const [showDistance, setShowDistance] = useState(2);
-  const [nodeLimit, setNodeLimit] = useState<number>(5000);
+  const [nodeLimit, setNodeLimit] = useState<number>(defaultNodeLimit);
   const [direction, setDirection] = useState<GraphDirection>("outbound");
   const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
   const [showAvatars, setShowAvatars] = useState(true);
@@ -78,26 +86,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     extractMs: 0,
   });
 
-  const [hoverInfo, setHoverInfo] = useState<{
-    index: number;
-    x: number;
-    y: number;
-    pubKey: string;
-    name: string;
-    nip05: string;
-    picture?: string;
-    distance: number;
-    clusterId: number;
-    clusterLabel: string;
-    followers: number;
-    following: number;
-    mutuals: number;
-  } | null>(null);
-
   const onSelectRef = useRef(onSelectUser);
-  const onViewAsRef = useRef(onViewAsUser);
   onSelectRef.current = onSelectUser;
-  onViewAsRef.current = onViewAsUser;
 
   // Mount WebGL renderer & layout worker once
   useEffect(() => {
@@ -106,39 +96,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     if (!glCanvas || !labelCanvas) return;
 
     const renderer = new NetworkGraphRenderer(glCanvas, labelCanvas, {
-      onHoverNode: (index, x, y, clusterId, clusterLabel) => {
-        const d = graphDataRef.current;
-        if (index < 0 || !d) {
-          setHoverInfo(null);
-          return;
-        }
-        setHoverInfo({
-          index,
-          x,
-          y,
-          pubKey: d.pubKeys[index],
-          name: d.names[index] || `${d.pubKeys[index].slice(0, 10)}…`,
-          nip05: d.nip05s[index] || "",
-          picture: d.pictures[index],
-          distance: d.distances[index],
-          clusterId,
-          clusterLabel,
-          followers: d.followerCounts[index],
-          following: d.followingCounts[index],
-          mutuals: d.mutualFriendCounts[index],
-        });
-      },
       onClickNode: (index) => {
         const d = graphDataRef.current;
         if (d && d.pubKeys[index]) {
           lastGraphClickPubKeyRef.current = d.pubKeys[index];
           onSelectRef.current(d.pubKeys[index]);
-        }
-      },
-      onDoubleClickNode: (index) => {
-        const d = graphDataRef.current;
-        if (d && d.pubKeys[index]) {
-          onViewAsRef.current(d.pubKeys[index]);
         }
       },
       onSpotlightChange: (summary) => {
@@ -244,7 +206,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     const myRunId = ++runIdRef.current;
     setExtracting(true);
     setSettled(false);
-    setHoverInfo(null);
     setSpotlight(null);
 
     const t0 = performance.now();
@@ -300,6 +261,21 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     };
   }, [ready, rootPubKey, graphVersion, showDistance, nodeLimit, direction]);
 
+  const handleNodeLimitChange = useCallback(
+    (nextLimit: number) => {
+      setNodeLimit(nextLimit);
+      // Automatically expand hop degree when user requests more nodes than current degree holds
+      let availableAtCurrent = 0;
+      for (let d = 0; d <= showDistance && d < meta.userCountByDistance.length; d++) {
+        availableAtCurrent += meta.userCountByDistance[d] ?? 0;
+      }
+      if (nextLimit > availableAtCurrent && showDistance < 3 && (meta.userCountByDistance[3] ?? 0) > 0) {
+        setShowDistance(3);
+      }
+    },
+    [showDistance, meta.userCountByDistance]
+  );
+
   const cycleDirection = useCallback(() => {
     setDirection((prev) =>
       prev === "outbound" ? "mutual" : prev === "mutual" ? "all" : "outbound"
@@ -308,6 +284,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   const directionLabel =
     direction === "outbound" ? "Follows" : direction === "mutual" ? "Mutual" : "All links";
+
+  const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
 
   return (
     <div
@@ -356,7 +334,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           <select
             aria-label="Node render limit"
             value={nodeLimit}
-            onChange={(e) => setNodeLimit(Number(e.target.value))}
+            onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
             className="bg-slate-800 text-slate-200 rounded-md px-2 py-1 border border-slate-700 focus:outline-none focus:border-violet-500"
           >
             {NODE_LIMIT_OPTIONS.map((opt) => (
@@ -396,7 +374,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                 ? "bg-sky-600/25 border-sky-500/50 text-sky-200"
                 : "bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700"
             }`}
-            title="Show round 2D avatars on zoom, hover, and selection"
+            title="Show round 2D avatars on zoom and selection"
           >
             Avatars
           </button>
@@ -475,65 +453,32 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           </div>
         )}
 
-        {/* Calm floating hover tooltip */}
-        {hoverInfo && (
-          <div
-            className="pointer-events-none absolute z-20 max-w-xs rounded-xl bg-slate-950/92 border border-slate-700/90 px-3 py-2 shadow-xl text-xs backdrop-blur-sm"
-            style={{
-              left: Math.min(
-                (containerRef.current?.clientWidth ?? 400) - 240,
-                Math.max(10, hoverInfo.x + 16)
-              ),
-              top: Math.max(10, hoverInfo.y - 14),
-            }}
-          >
-            <div className="flex items-center gap-2">
-              <Avatar
-                width={32}
-                pubKey={hoverInfo.pubKey}
-                name={hoverInfo.name}
-                picture={hoverInfo.picture}
-                showBadge={false}
-                showTooltip={false}
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 font-semibold text-white">
-                  <span className="truncate">{hoverInfo.name}</span>
-                  <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
-                    {hoverInfo.distance === 0 ? "Origin" : `${hoverInfo.distance}°`}
-                  </span>
-                </div>
-                {hoverInfo.nip05 && (
-                  <div className="text-slate-400 truncate text-[11px]">{hoverInfo.nip05}</div>
-                )}
+        {/* Helpful empty-graph recovery when current perspective root has 0 known follows */}
+        {isEmptyGraph && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/75 p-4">
+            <div className="max-w-sm rounded-2xl bg-slate-900/95 border border-slate-700/90 p-5 text-center shadow-2xl flex flex-col items-center gap-3">
+              <div className="text-sm font-semibold text-white">
+                No follows found for this perspective
               </div>
-            </div>
-            {colorMode === "clusters" && hoverInfo.clusterLabel && (
-              <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-slate-300">
-                <span
-                  className="inline-block w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: colorForClusterCss(hoverInfo.clusterId) }}
-                />
-                <span className="truncate">{hoverInfo.clusterLabel}</span>
-              </div>
-            )}
-            <div className="flex items-center gap-3 mt-1.5 text-slate-300">
-              <span>{hoverInfo.followers.toLocaleString()} followers</span>
-              <span>{hoverInfo.following.toLocaleString()} following</span>
-            </div>
-            {hoverInfo.mutuals > 0 && (
-              <div className="text-cyan-300 mt-0.5">
-                Followed by {hoverInfo.mutuals.toLocaleString()} of your follows
-              </div>
-            )}
-            <div className="text-[10px] text-slate-500 mt-1">
-              Click to highlight links · Double-click to view as
+              <p className="text-xs text-slate-400 leading-relaxed">
+                This user follows 0 known accounts in the loaded snapshot. Switch back to the
+                default graph perspective or search for another user above.
+              </p>
+              {!isDefaultRoot && (
+                <button
+                  type="button"
+                  onClick={onResetToDefault}
+                  className="px-4 py-2 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition-colors"
+                >
+                  Reset to default graph
+                </button>
+              )}
             </div>
           </div>
         )}
 
         {/* Click-spotlight directed connection summary pill */}
-        {spotlight && (
+        {spotlight && !isEmptyGraph && (
           <div className="absolute bottom-10 left-3 z-20 flex flex-wrap items-center gap-2.5 rounded-xl bg-slate-950/92 border border-slate-700/90 px-3 py-2 text-xs shadow-xl backdrop-blur-sm max-w-[calc(100%-24px)]">
             <Avatar
               width={26}
@@ -600,7 +545,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           <div className="hidden md:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
             {spotlight
               ? "Click empty space or Esc to clear highlight"
-              : `Drag to ${is3D ? "orbit" : "pan"} · Scroll to zoom into avatars · Click node to highlight`}
+              : `Drag to ${is3D ? "orbit" : "pan"} · Scroll to zoom into avatars · Click node to focus`}
           </div>
         </div>
       </div>
