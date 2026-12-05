@@ -12,6 +12,11 @@ import {
   type GraphColorMode,
   type SpotlightSummary,
 } from "../graph/webglRenderer";
+import type {
+  LiveActivityStats,
+  LiveNostrActivityStream,
+  LiveStreamMode,
+} from "../utils/liveActivityStream";
 
 interface NetworkGraphProps {
   rootPubKey: string;
@@ -54,6 +59,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const labelCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<NetworkGraphRenderer | null>(null);
   const layoutWorkerRef = useRef<Worker | null>(null);
+  const liveStreamRef = useRef<LiveNostrActivityStream | null>(null);
   const graphDataRef = useRef<VisualGraphPayload | null>(null);
   const runIdRef = useRef(0);
   const lastGraphClickPubKeyRef = useRef<string | null>(null);
@@ -66,7 +72,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
   const [showAvatars, setShowAvatars] = useState(true);
   const [is3D, setIs3D] = useState(true);
-  const [showParticles, setShowParticles] = useState(true);
+  const [liveMode, setLiveMode] = useState<LiveStreamMode>("live");
+  const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [paused, setPaused] = useState(false);
   const [settled, setSettled] = useState(false);
   const [extracting, setExtracting] = useState(false);
@@ -133,6 +140,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
     return () => {
       ro.disconnect();
+      liveStreamRef.current?.destroy();
+      liveStreamRef.current = null;
       layoutWorker.postMessage({ type: "stop" });
       layoutWorker.terminate();
       layoutWorkerRef.current = null;
@@ -191,9 +200,59 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     rendererRef.current?.setShowAvatars(showAvatars);
   }, [showAvatars]);
 
+  // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) for live star twinkles & mention comets
   useEffect(() => {
-    rendererRef.current?.setShowParticles(showParticles);
-  }, [showParticles]);
+    if (!ready) return;
+    if (liveMode === "off") {
+      liveStreamRef.current?.setMode("off");
+      rendererRef.current?.clearLiveEffects();
+      setLiveStats(null);
+      return;
+    }
+
+    let cancelled = false;
+    const existing = liveStreamRef.current;
+    if (existing) {
+      if (graphDataRef.current) {
+        existing.setGraphIndex(graphDataRef.current.pubKeys);
+      }
+      existing.setMode(liveMode);
+      return;
+    }
+
+    import("../utils/liveActivityStream")
+      .then(({ LIVE_CATEGORY_RGB, LiveNostrActivityStream }) => {
+        if (cancelled) return;
+        let stream = liveStreamRef.current;
+        if (!stream) {
+          stream = new LiveNostrActivityStream({
+            onTwinkle: (nodeIdx, category, fromP2P) => {
+              rendererRef.current?.triggerTwinkle(
+                nodeIdx,
+                LIVE_CATEGORY_RGB[category],
+                fromP2P ? 1.25 : 1.0
+              );
+            },
+            onMention: (srcIdx, dstIdx, category) => {
+              rendererRef.current?.triggerMention(srcIdx, dstIdx, LIVE_CATEGORY_RGB[category]);
+            },
+            onStats: (stats) => setLiveStats(stats),
+          });
+          liveStreamRef.current = stream;
+        }
+        if (graphDataRef.current) {
+          stream.setGraphIndex(graphDataRef.current.pubKeys);
+        }
+        stream.setMode(liveMode);
+      })
+      .catch((err) => {
+        console.warn("Live Nostr stream unavailable:", err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, liveMode]);
 
   useEffect(() => {
     layoutWorkerRef.current?.postMessage({ type: "setPaused", paused });
@@ -220,7 +279,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (cancelled || myRunId !== runIdRef.current) return;
         const extractMs = +(performance.now() - t0).toFixed(1);
         graphDataRef.current = payload;
+        rendererRef.current?.clearLiveEffects();
         rendererRef.current?.setGraph(payload);
+        liveStreamRef.current?.setGraphIndex(payload.pubKeys);
         setMeta({
           nodeCount: payload.nodeCount,
           edgeCount: payload.edgeCount,
@@ -281,6 +342,25 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       prev === "outbound" ? "mutual" : prev === "mutual" ? "all" : "outbound"
     );
   }, []);
+
+  const cycleLiveMode = useCallback(() => {
+    setLiveMode((prev) =>
+      prev === "live" ? "all" : prev === "all" ? "p2p" : prev === "p2p" ? "off" : "live"
+    );
+  }, []);
+
+  const liveButtonLabel =
+    liveMode === "live"
+      ? "Live"
+      : liveMode === "all"
+        ? "Live: All"
+        : liveMode === "p2p"
+          ? "P2P"
+          : "Live: Off";
+
+  const liveActive = liveMode !== "off";
+  const liveConnected =
+    (liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0;
 
   const directionLabel =
     direction === "outbound" ? "Follows" : direction === "mutual" ? "Mutual" : "All links";
@@ -394,15 +474,28 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowParticles((v) => !v)}
-            className={`px-2 py-1 rounded-md border ${
-              showParticles
-                ? "bg-cyan-600/25 border-cyan-500/50 text-cyan-200"
-                : "bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700"
+            onClick={cycleLiveMode}
+            className={`px-2 py-1 rounded-md border flex items-center gap-1.5 ${
+              liveMode === "p2p"
+                ? "bg-violet-600/25 border-violet-500/55 text-violet-200"
+                : liveActive
+                  ? "bg-cyan-600/25 border-cyan-500/50 text-cyan-200"
+                  : "bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700"
             }`}
-            title="Toggle directional flow particles"
+            title="Live Nostr activity via nostr-pubsub (click to cycle: Live social → All relay events → P2P only → Off). Comets = #p mentions, star twinkles = standalone events. Cyan: notes · Gold: zaps · Rose: reactions · Emerald: reposts."
           >
-            Flow
+            <span
+              className={`inline-block w-1.5 h-1.5 rounded-full ${
+                !liveActive
+                  ? "bg-slate-500"
+                  : liveConnected
+                    ? liveMode === "p2p"
+                      ? "bg-violet-400 animate-pulse"
+                      : "bg-emerald-400 animate-pulse"
+                    : "bg-amber-400 animate-pulse"
+              }`}
+            />
+            <span>{liveButtonLabel}</span>
           </button>
 
           <button
@@ -492,25 +585,31 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               {spotlight.name}
             </span>
             <div className="flex items-center gap-2.5 text-[11px] text-slate-300">
-              <span className="flex items-center gap-1">
-                <span
-                  className="inline-block w-2 h-2 rounded-full"
-                  style={{ backgroundColor: EDGE_MUTUAL_CSS }}
-                />
+              <span
+                className="flex items-center gap-1"
+                title="Two-way mutual follow (solid line with opposing arrowheads)"
+              >
+                <span className="font-bold leading-none" style={{ color: EDGE_MUTUAL_CSS }}>
+                  ↔
+                </span>
                 {spotlight.mutualCount} mutual
               </span>
-              <span className="flex items-center gap-1">
-                <span
-                  className="inline-block w-2 h-2 rounded-full"
-                  style={{ backgroundColor: EDGE_OUTGOING_CSS }}
-                />
+              <span
+                className="flex items-center gap-1"
+                title="One-way outgoing follow (dashed line with arrow out)"
+              >
+                <span className="font-bold leading-none" style={{ color: EDGE_OUTGOING_CSS }}>
+                  →
+                </span>
                 {spotlight.outgoingCount} following
               </span>
-              <span className="flex items-center gap-1">
-                <span
-                  className="inline-block w-2 h-2 rounded-full"
-                  style={{ backgroundColor: EDGE_INCOMING_CSS }}
-                />
+              <span
+                className="flex items-center gap-1"
+                title="One-way incoming follower (dashed line with arrow in)"
+              >
+                <span className="font-bold leading-none" style={{ color: EDGE_INCOMING_CSS }}>
+                  ←
+                </span>
                 {spotlight.incomingCount} followers
               </span>
             </div>
@@ -538,14 +637,19 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         {/* Compact bottom status + hint */}
         <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between gap-2 text-[11px] text-slate-400">
           <div className="bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 truncate">
-            {meta.nodeCount.toLocaleString()} nodes · {meta.edgeCount.toLocaleString()} links
+            {meta.nodeCount.toLocaleString()} nodes · {formatCompact(meta.edgeCount)} links
             {colorMode === "clusters" && clusterCount > 1 ? ` · ${clusterCount} clusters` : ""}
+            {liveActive && liveStats
+              ? `${liveStats.connectedRelays > 0 ? ` · ${liveStats.connectedRelays} relays` : ""}${
+                  liveStats.peerCount > 0 ? ` · ${liveStats.peerCount} P2P` : ""
+                }${liveStats.totalMatched > 0 ? ` · ${liveStats.totalMatched} live` : ""}`
+              : ""}
             {fps > 0 ? ` · ${fps} fps` : ""}
           </div>
-          <div className="hidden md:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
+          <div className="hidden lg:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
             {spotlight
-              ? "Click empty space or Esc to clear · WASD/Arrows to pan"
-              : `Drag to ${is3D ? "orbit" : "pan"} · WASD/Arrows to pan · Scroll to zoom · Click label or node`}
+              ? "Click again to zoom · Esc to clear"
+              : `Drag ${is3D ? "orbit" : "pan"} · WASD pan · Scroll zoom · 2nd click zooms`}
           </div>
         </div>
       </div>

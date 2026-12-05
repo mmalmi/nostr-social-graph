@@ -155,9 +155,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
                 Distance: <b>{summary.distance}</b>
               </div>
             )}
-            {summary.isFollowingRoot && (
-              <div className="badge badge-accent badge-sm py-2.5">Follows you</div>
-            )}
+            {pubKey !== currentUser && summary.isFollowedByRoot && summary.isFollowingRoot ? (
+              <div className="badge badge-success badge-sm py-2.5 gap-1">↔ Mutual follow</div>
+            ) : pubKey !== currentUser && summary.isFollowedByRoot ? (
+              <div className="badge badge-info badge-sm py-2.5 gap-1">→ You follow</div>
+            ) : summary.isFollowingRoot ? (
+              <div className="badge badge-warning badge-sm py-2.5 gap-1">← Follows you</div>
+            ) : null}
             {summary.mutedByCount > 0 && (
               <div className="badge badge-ghost badge-sm py-2.5">
                 Muted by {summary.mutedByCount.toLocaleString()}

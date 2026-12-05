@@ -255,6 +255,102 @@ void main() {
 }
 `;
 
+const TWINKLE_VERT = `
+precision mediump float;
+attribute vec3 aPos;
+attribute vec3 aColor;
+attribute float aAge;
+attribute float aScale;
+
+uniform mat4 uMVP;
+uniform float uPixelRatio;
+
+varying vec3 vColor;
+varying float vAge;
+
+void main() {
+  vec4 clip = uMVP * vec4(aPos, 1.0);
+  gl_Position = clip;
+  float pulse = 0.82 + 0.36 * sin(min(1.0, aAge * 2.2) * 3.14159265);
+  gl_PointSize = clamp(aScale * 54.0 * pulse * uPixelRatio, 36.0 * uPixelRatio, 78.0 * uPixelRatio);
+  vColor = aColor;
+  vAge = aAge;
+}
+`;
+
+const TWINKLE_FRAG = `
+precision mediump float;
+varying vec3 vColor;
+varying float vAge;
+
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(p, p);
+  if (r2 > 1.0) discard;
+  float r = sqrt(r2);
+
+  float env = vAge < 0.12
+    ? (vAge / 0.12)
+    : pow(max(0.0, 1.0 - (vAge - 0.12) / 0.88), 1.6);
+  float shimmer = 0.84 + 0.16 * sin(vAge * 19.0);
+
+  // Blazing pure-white star core
+  float core = exp(-r2 * 20.0) * 1.65;
+  // Crisp 4-point star diffraction spikes + softer diagonal cross
+  float spikeMain = (exp(-abs(p.y) * 17.0) * exp(-abs(p.x) * 2.6)
+                   + exp(-abs(p.x) * 17.0) * exp(-abs(p.y) * 2.6)) * 1.2;
+  vec2 d45 = vec2(p.x + p.y, p.x - p.y) * 0.7071;
+  float spikeDiag = (exp(-abs(d45.y) * 22.0) * exp(-abs(d45.x) * 4.8)
+                   + exp(-abs(d45.x) * 22.0) * exp(-abs(d45.y) * 4.8)) * 0.45;
+  // Expanding ripple shockwave ring (clearly visible even zoomed all the way out)
+  float ringR = 0.12 + vAge * 0.82;
+  float ring = exp(-pow((r - ringR) * 14.0, 2.0)) * (1.0 - vAge) * 0.90;
+
+  float intensity = (core + (spikeMain + spikeDiag) * shimmer + ring) * env;
+  vec3 col = mix(vColor, vec3(1.0, 1.0, 1.0), clamp(core * 0.75 + spikeMain * 0.52, 0.0, 1.0));
+  gl_FragColor = vec4(col, clamp(intensity, 0.0, 1.0));
+}
+`;
+
+const COMET_VERT = `
+precision mediump float;
+attribute vec3 aPos;
+attribute vec3 aColor;
+attribute float aAlpha;
+
+uniform mat4 uMVP;
+uniform float uPixelRatio;
+
+varying vec3 vColor;
+varying float vAlpha;
+
+void main() {
+  gl_Position = uMVP * vec4(aPos, 1.0);
+  gl_PointSize = clamp(28.0 * uPixelRatio, 22.0 * uPixelRatio, 38.0 * uPixelRatio);
+  vColor = aColor;
+  vAlpha = aAlpha;
+}
+`;
+
+const COMET_FRAG = `
+precision mediump float;
+varying vec3 vColor;
+varying float vAlpha;
+
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(p, p);
+  if (r2 > 1.0) discard;
+
+  float core = exp(-r2 * 16.0) * 1.6;
+  float halo = exp(-r2 * 4.2) * 0.95;
+  float glint = (exp(-abs(p.y) * 16.0) * exp(-abs(p.x) * 3.8)
+               + exp(-abs(p.x) * 16.0) * exp(-abs(p.y) * 3.8)) * 0.65;
+  vec3 col = mix(vColor, vec3(1.0, 1.0, 1.0), clamp(core * 0.8 + glint * 0.5, 0.0, 1.0));
+  gl_FragColor = vec4(col, clamp((core + halo + glint) * vAlpha, 0.0, 1.0));
+}
+`;
+
 function compileShader(gl: WebGLRenderingContext, type: number, src: string): WebGLShader {
   const s = gl.createShader(type);
   if (!s) throw new Error("Failed to create shader");
@@ -377,6 +473,9 @@ interface ClusterDisplayInfo {
 }
 
 const MAX_HALO_CLUSTERS = 10;
+const MAX_LIVE_TWINKLES = 200;
+const MAX_LIVE_COMETS = 140;
+const COMET_TAIL_SEGMENTS = 10;
 const QUAD_CORNERS: [number, number][] = [
   [-1, -1],
   [1, -1],
@@ -398,6 +497,8 @@ export class NetworkGraphRenderer {
   private nodeProg: WebGLProgram | null = null;
   private edgeProg: WebGLProgram | null = null;
   private particleProg: WebGLProgram | null = null;
+  private twinkleProg: WebGLProgram | null = null;
+  private cometProg: WebGLProgram | null = null;
 
   // GPU buffers
   private haloCenterBuf: WebGLBuffer | null = null;
@@ -419,6 +520,18 @@ export class NetworkGraphRenderer {
   private partDstBuf: WebGLBuffer | null = null;
   private partPhaseBuf: WebGLBuffer | null = null;
   private partColorBuf: WebGLBuffer | null = null;
+
+  private twinklePosBuf: WebGLBuffer | null = null;
+  private twinkleColorBuf: WebGLBuffer | null = null;
+  private twinkleAgeBuf: WebGLBuffer | null = null;
+  private twinkleScaleBuf: WebGLBuffer | null = null;
+
+  private cometHeadPosBuf: WebGLBuffer | null = null;
+  private cometHeadColorBuf: WebGLBuffer | null = null;
+  private cometHeadAlphaBuf: WebGLBuffer | null = null;
+  private cometTailPosBuf: WebGLBuffer | null = null;
+  private cometTailColorBuf: WebGLBuffer | null = null;
+  private cometTailAlphaBuf: WebGLBuffer | null = null;
 
   // Data
   private data: VisualGraphPayload | null = null;
@@ -454,6 +567,41 @@ export class NetworkGraphRenderer {
   private haloRadii = new Float32Array(MAX_HALO_CLUSTERS * 6);
   private haloColors = new Float32Array(MAX_HALO_CLUSTERS * 6 * 3);
   private haloAlphas = new Float32Array(MAX_HALO_CLUSTERS * 6);
+
+  // Live Nostr star twinkles & mention shooting comets (pre-allocated pools -> zero GC)
+  private activeTwinkles: {
+    nodeIdx: number;
+    startMs: number;
+    durationMs: number;
+    r: number;
+    g: number;
+    b: number;
+    scale: number;
+  }[] = [];
+  private activeComets: {
+    srcIdx: number;
+    dstIdx: number;
+    startMs: number;
+    durationMs: number;
+    r: number;
+    g: number;
+    b: number;
+    bowSign: number;
+  }[] = [];
+  private twinkleCount = 0;
+  private twinklePos = new Float32Array(MAX_LIVE_TWINKLES * 3);
+  private twinkleColors = new Float32Array(MAX_LIVE_TWINKLES * 3);
+  private twinkleAges = new Float32Array(MAX_LIVE_TWINKLES);
+  private twinkleScales = new Float32Array(MAX_LIVE_TWINKLES);
+
+  private cometHeadCount = 0;
+  private cometHeadPos = new Float32Array(MAX_LIVE_COMETS * 3);
+  private cometHeadColors = new Float32Array(MAX_LIVE_COMETS * 3);
+  private cometHeadAlphas = new Float32Array(MAX_LIVE_COMETS);
+  private cometTailVertCount = 0;
+  private cometTailPos = new Float32Array(MAX_LIVE_COMETS * COMET_TAIL_SEGMENTS * 2 * 3);
+  private cometTailColors = new Float32Array(MAX_LIVE_COMETS * COMET_TAIL_SEGMENTS * 2 * 3);
+  private cometTailAlphas = new Float32Array(MAX_LIVE_COMETS * COMET_TAIL_SEGMENTS * 2);
 
   // Projected screen cache for O(N) fast hit-testing, avatar & label placement
   private screenX: Float32Array = new Float32Array(0);
@@ -495,6 +643,7 @@ export class NetworkGraphRenderer {
   private selectedIndex = -1;
   private spotlightIndex = -1;
   private spotlightNeighbors = new Set<number>();
+  private spotlightNeighborDir = new Map<number, 1 | 2 | 3>(); // 1 = mutual, 2 = outgoing, 3 = incoming
   private spotlightEdges: number[] = [];
   private spotlightEdgeDir: Uint8Array = new Uint8Array(0); // 1 = mutual, 2 = outgoing, 3 = incoming
   private drawnLabelBoxes: { x: number; y: number; w: number; h: number; idx: number }[] = [];
@@ -568,6 +717,8 @@ export class NetworkGraphRenderer {
       this.nodeProg = linkProgram(gl, NODE_VERT, NODE_FRAG);
       this.edgeProg = linkProgram(gl, EDGE_VERT, EDGE_FRAG);
       this.particleProg = linkProgram(gl, PARTICLE_VERT, PARTICLE_FRAG);
+      this.twinkleProg = linkProgram(gl, TWINKLE_VERT, TWINKLE_FRAG);
+      this.cometProg = linkProgram(gl, COMET_VERT, COMET_FRAG);
 
       this.haloCenterBuf = gl.createBuffer();
       this.haloCornerBuf = gl.createBuffer();
@@ -588,6 +739,18 @@ export class NetworkGraphRenderer {
       this.partDstBuf = gl.createBuffer();
       this.partPhaseBuf = gl.createBuffer();
       this.partColorBuf = gl.createBuffer();
+
+      this.twinklePosBuf = gl.createBuffer();
+      this.twinkleColorBuf = gl.createBuffer();
+      this.twinkleAgeBuf = gl.createBuffer();
+      this.twinkleScaleBuf = gl.createBuffer();
+
+      this.cometHeadPosBuf = gl.createBuffer();
+      this.cometHeadColorBuf = gl.createBuffer();
+      this.cometHeadAlphaBuf = gl.createBuffer();
+      this.cometTailPosBuf = gl.createBuffer();
+      this.cometTailColorBuf = gl.createBuffer();
+      this.cometTailAlphaBuf = gl.createBuffer();
     } catch (err) {
       console.warn("WebGL unavailable, using Canvas2D fallback:", err);
       this.gl = null;
@@ -653,6 +816,12 @@ export class NetworkGraphRenderer {
     this.hoveredClusterId = -1;
     this.drawnLabelBoxes = [];
     this.drawnClusterBoxes = [];
+    this.activeTwinkles = [];
+    this.activeComets = [];
+    this.twinkleCount = 0;
+    this.cometHeadCount = 0;
+    this.cometTailVertCount = 0;
+    this.spotlightNeighborDir.clear();
     this.selectedIndex = data.focusIndex >= 0 ? data.focusIndex : data.rootIndex;
     // Start un-dimmed so all clusters and avatars shine immediately on load!
     this.spotlightIndex = -1;
@@ -871,6 +1040,208 @@ export class NetworkGraphRenderer {
 
   setShowParticles(show: boolean): void {
     this.showParticles = show;
+  }
+
+  triggerTwinkle(nodeIdx: number, rgb: [number, number, number], scale = 1.0): void {
+    if (!this.data || nodeIdx < 0 || nodeIdx >= this.data.nodeCount) return;
+    const now = performance.now();
+    for (let i = 0; i < this.activeTwinkles.length; i++) {
+      const tw = this.activeTwinkles[i];
+      if (tw.nodeIdx === nodeIdx) {
+        tw.startMs = now;
+        tw.r = rgb[0];
+        tw.g = rgb[1];
+        tw.b = rgb[2];
+        tw.scale = Math.max(tw.scale, scale);
+        return;
+      }
+    }
+    if (this.activeTwinkles.length >= MAX_LIVE_TWINKLES) {
+      this.activeTwinkles.shift();
+    }
+    this.activeTwinkles.push({
+      nodeIdx,
+      startMs: now,
+      durationMs: 2400,
+      r: rgb[0],
+      g: rgb[1],
+      b: rgb[2],
+      scale,
+    });
+  }
+
+  triggerMention(srcIdx: number, dstIdx: number, rgb: [number, number, number]): void {
+    if (
+      !this.data ||
+      srcIdx < 0 ||
+      dstIdx < 0 ||
+      srcIdx >= this.data.nodeCount ||
+      dstIdx >= this.data.nodeCount ||
+      srcIdx === dstIdx
+    ) {
+      return;
+    }
+    const now = performance.now();
+    if (this.activeComets.length >= MAX_LIVE_COMETS) {
+      this.activeComets.shift();
+    }
+    const bowSign = ((srcIdx * 31 + dstIdx * 17) & 1) === 0 ? 1 : -1;
+    this.activeComets.push({
+      srcIdx,
+      dstIdx,
+      startMs: now,
+      durationMs: 2100,
+      r: rgb[0],
+      g: rgb[1],
+      b: rgb[2],
+      bowSign,
+    });
+    this.triggerTwinkle(srcIdx, rgb, 0.85);
+  }
+
+  clearLiveEffects(): void {
+    this.activeTwinkles = [];
+    this.activeComets = [];
+    this.twinkleCount = 0;
+    this.cometHeadCount = 0;
+    this.cometTailVertCount = 0;
+  }
+
+  private updateLiveEffects(nowMs: number): void {
+    if (!this.data || this.positions.length !== this.data.nodeCount * 3) {
+      this.twinkleCount = 0;
+      this.cometHeadCount = 0;
+      this.cometTailVertCount = 0;
+      return;
+    }
+
+    const pos = this.positions;
+
+    let hCount = 0;
+    let tVerts = 0;
+    for (let i = this.activeComets.length - 1; i >= 0; i--) {
+      const c = this.activeComets[i];
+      const rawT = (nowMs - c.startMs) / c.durationMs;
+      if (rawT >= 1.0) {
+        this.triggerTwinkle(c.dstIdx, [c.r, c.g, c.b], 1.15);
+        this.activeComets.splice(i, 1);
+        continue;
+      }
+      if (rawT < 0) continue;
+
+      const u0 = c.srcIdx * 3;
+      const v0 = c.dstIdx * 3;
+      const sx = pos[u0];
+      const sy = pos[u0 + 1];
+      const sz = this.is3D ? pos[u0 + 2] : 0;
+      const ex = pos[v0];
+      const ey = pos[v0 + 1];
+      const ez = this.is3D ? pos[v0 + 2] : 0;
+
+      const dx = ex - sx;
+      const dy = ey - sy;
+      const dz = ez - sz;
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      const bow = Math.min(185, Math.max(28, dist * 0.25)) * c.bowSign;
+
+      let px = -dy / dist;
+      let py = dx / dist;
+      let pz = 0;
+      if (this.is3D) {
+        const horiz = Math.hypot(dx, dz) || 1;
+        px = (-dz / horiz) * 0.45;
+        py = 0.78;
+        pz = (dx / horiz) * 0.45;
+      }
+      const cx = (sx + ex) * 0.5 + px * bow;
+      const cy = (sy + ey) * 0.5 + py * bow;
+      const cz = this.is3D ? (sz + ez) * 0.5 + pz * bow : 0;
+
+      const tHead = 1 - Math.pow(1 - rawT, 1.75);
+      const tTailStart = Math.max(0, tHead - 0.36);
+
+      const evalBezier = (u: number): [number, number, number] => {
+        const inv = 1 - u;
+        return [
+          inv * inv * sx + 2 * inv * u * cx + u * u * ex,
+          inv * inv * sy + 2 * inv * u * cy + u * u * ey,
+          inv * inv * sz + 2 * inv * u * cz + u * u * ez,
+        ];
+      };
+
+      const [hx, hy, hz] = evalBezier(tHead);
+      const headAlpha = rawT < 0.08 ? rawT / 0.08 : rawT > 0.88 ? (1 - rawT) / 0.12 : 1.0;
+
+      this.cometHeadPos[hCount * 3] = hx;
+      this.cometHeadPos[hCount * 3 + 1] = hy;
+      this.cometHeadPos[hCount * 3 + 2] = hz;
+      this.cometHeadColors[hCount * 3] = c.r;
+      this.cometHeadColors[hCount * 3 + 1] = c.g;
+      this.cometHeadColors[hCount * 3 + 2] = c.b;
+      this.cometHeadAlphas[hCount] = headAlpha;
+      hCount++;
+
+      const span = tHead - tTailStart;
+      if (span > 0.005) {
+        let prev = evalBezier(tTailStart);
+        for (let seg = 1; seg <= COMET_TAIL_SEGMENTS; seg++) {
+          const f0 = (seg - 1) / COMET_TAIL_SEGMENTS;
+          const f1 = seg / COMET_TAIL_SEGMENTS;
+          const next = evalBezier(tTailStart + span * f1);
+
+          const a0 = f0 * f0 * 0.92 * headAlpha;
+          const a1 = f1 * f1 * 0.96 * headAlpha;
+          const w0 = f0 * 0.45;
+          const w1 = f1 * 0.65;
+
+          const o0 = tVerts * 3;
+          this.cometTailPos[o0] = prev[0];
+          this.cometTailPos[o0 + 1] = prev[1];
+          this.cometTailPos[o0 + 2] = prev[2];
+          this.cometTailColors[o0] = c.r + (1 - c.r) * w0;
+          this.cometTailColors[o0 + 1] = c.g + (1 - c.g) * w0;
+          this.cometTailColors[o0 + 2] = c.b + (1 - c.b) * w0;
+          this.cometTailAlphas[tVerts] = a0;
+          tVerts++;
+
+          const o1 = tVerts * 3;
+          this.cometTailPos[o1] = next[0];
+          this.cometTailPos[o1 + 1] = next[1];
+          this.cometTailPos[o1 + 2] = next[2];
+          this.cometTailColors[o1] = c.r + (1 - c.r) * w1;
+          this.cometTailColors[o1 + 1] = c.g + (1 - c.g) * w1;
+          this.cometTailColors[o1 + 2] = c.b + (1 - c.b) * w1;
+          this.cometTailAlphas[tVerts] = a1;
+          tVerts++;
+
+          prev = next;
+        }
+      }
+    }
+    this.cometHeadCount = hCount;
+    this.cometTailVertCount = tVerts;
+
+    let twCount = 0;
+    for (let i = this.activeTwinkles.length - 1; i >= 0; i--) {
+      const tw = this.activeTwinkles[i];
+      const age = (nowMs - tw.startMs) / tw.durationMs;
+      if (age >= 1.0) {
+        this.activeTwinkles.splice(i, 1);
+        continue;
+      }
+      if (age < 0) continue;
+      const o = tw.nodeIdx * 3;
+      this.twinklePos[twCount * 3] = pos[o];
+      this.twinklePos[twCount * 3 + 1] = pos[o + 1];
+      this.twinklePos[twCount * 3 + 2] = this.is3D ? pos[o + 2] : 0;
+      this.twinkleColors[twCount * 3] = tw.r;
+      this.twinkleColors[twCount * 3 + 1] = tw.g;
+      this.twinkleColors[twCount * 3 + 2] = tw.b;
+      this.twinkleAges[twCount] = age;
+      this.twinkleScales[twCount] = tw.scale;
+      twCount++;
+    }
+    this.twinkleCount = twCount;
   }
 
   setShowAvatars(show: boolean): void {
@@ -1108,29 +1479,14 @@ export class NetworkGraphRenderer {
         }
       }
     } else {
-      // Ambient mode: calm directional flow across the graph
-      const maxParticles = Math.min(E, 4_500);
-      const step = maxParticles > 0 ? Math.max(1, Math.floor(E / maxParticles)) : 1;
-      const count = E > 0 ? Math.min(maxParticles, Math.ceil(E / step)) : 0;
-
-      this.particleCount = count;
-      this.partSrc = new Float32Array(count * 3);
-      this.partDst = new Float32Array(count * 3);
-      this.partPhase = new Float32Array(count);
-      this.partColors = new Float32Array(count * 3);
-      this.partEdgeIdx = new Int32Array(count);
-      this.partReverse = new Uint8Array(count);
-
-      for (let p = 0; p < count; p++) {
-        const e = Math.min(E - 1, p * step);
-        this.partEdgeIdx[p] = e;
-        this.partReverse[p] = 0;
-        this.partPhase[p] = ((p * 0.6180339887) % 1 + 1) % 1;
-        const o = e * 6;
-        this.partColors[p * 3] = this.baseEdgeColors[o];
-        this.partColors[p * 3 + 1] = this.baseEdgeColors[o + 1];
-        this.partColors[p * 3 + 2] = this.baseEdgeColors[o + 2];
-      }
+      // Ambient mode: keep synthetic background particles off so live Nostr mentions own the stage
+      this.particleCount = 0;
+      this.partSrc = new Float32Array(0);
+      this.partDst = new Float32Array(0);
+      this.partPhase = new Float32Array(0);
+      this.partColors = new Float32Array(0);
+      this.partEdgeIdx = new Int32Array(0);
+      this.partReverse = new Uint8Array(0);
     }
 
     // Populate initial src/dst coordinates immediately
@@ -1198,6 +1554,7 @@ export class NetworkGraphRenderer {
       this.colorMode === "clusters" && this.clusterIds.length === N && this.clusterCount > 1;
 
     this.spotlightNeighbors.clear();
+    this.spotlightNeighborDir.clear();
     this.spotlightEdges = [];
     const dirs: number[] = [];
 
@@ -1211,7 +1568,15 @@ export class NetworkGraphRenderer {
           this.spotlightNeighbors.add(other);
           this.spotlightEdges.push(e);
           const isMutual = (data.edgeFlags[e] & 1) !== 0;
-          dirs.push(isMutual ? 1 : u === active ? 2 : 3);
+          const dir: 1 | 2 | 3 = isMutual ? 1 : u === active ? 2 : 3;
+          dirs.push(dir);
+          // Promote to mutual if both one-way edges happen to exist
+          const prev = this.spotlightNeighborDir.get(other);
+          if (prev === undefined || dir === 1) {
+            this.spotlightNeighborDir.set(other, dir);
+          } else if (prev !== dir) {
+            this.spotlightNeighborDir.set(other, 1);
+          }
         }
       }
     }
@@ -1255,7 +1620,7 @@ export class NetworkGraphRenderer {
         const dir = this.spotlightEdgeDir[k];
         const rgb =
           dir === 1 ? EDGE_MUTUAL_RGB : dir === 2 ? EDGE_OUTGOING_RGB : EDGE_INCOMING_RGB;
-        const a = dir === 1 ? 0.90 : 0.85;
+        const a = dir === 1 ? 0.92 : 0.42;
         const o = e * 6;
         this.edgeColors[o] = rgb[0];
         this.edgeColors[o + 1] = rgb[1];
@@ -1712,6 +2077,109 @@ export class NetworkGraphRenderer {
       gl.disableVertexAttribArray(aSize);
       gl.disableVertexAttribArray(aHi);
     }
+
+    // 4. Draw live Nostr mention curved arc trails + radiant comet heads (additive, zoomed-out visible!)
+    if (this.cometTailVertCount > 0 && this.edgeProg) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.edgeProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.edgeProg, "uMVP"), false, this.mvpMat);
+
+      const aPos = gl.getAttribLocation(this.edgeProg, "aPos");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.cometTailPos.subarray(0, this.cometTailVertCount * 3), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+      const aCol = gl.getAttribLocation(this.edgeProg, "aColor");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailColorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.cometTailColors.subarray(0, this.cometTailVertCount * 3), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aCol);
+      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+
+      const aAlpha = gl.getAttribLocation(this.edgeProg, "aAlpha");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailAlphaBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.cometTailAlphas.subarray(0, this.cometTailVertCount), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aAlpha);
+      gl.vertexAttribPointer(aAlpha, 1, gl.FLOAT, false, 0, 0);
+
+      gl.drawArrays(gl.LINES, 0, this.cometTailVertCount);
+      gl.disableVertexAttribArray(aPos);
+      gl.disableVertexAttribArray(aCol);
+      gl.disableVertexAttribArray(aAlpha);
+    }
+
+    if (this.cometHeadCount > 0 && this.cometProg) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.cometProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.cometProg, "uMVP"), false, this.mvpMat);
+      gl.uniform1f(gl.getUniformLocation(this.cometProg, "uPixelRatio"), this.dpr);
+
+      const aPos = gl.getAttribLocation(this.cometProg, "aPos");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadPos.subarray(0, this.cometHeadCount * 3), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+      const aCol = gl.getAttribLocation(this.cometProg, "aColor");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadColorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadColors.subarray(0, this.cometHeadCount * 3), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aCol);
+      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+
+      const aAlpha = gl.getAttribLocation(this.cometProg, "aAlpha");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadAlphaBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadAlphas.subarray(0, this.cometHeadCount), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aAlpha);
+      gl.vertexAttribPointer(aAlpha, 1, gl.FLOAT, false, 0, 0);
+
+      gl.drawArrays(gl.POINTS, 0, this.cometHeadCount);
+      gl.disableVertexAttribArray(aPos);
+      gl.disableVertexAttribArray(aCol);
+      gl.disableVertexAttribArray(aAlpha);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
+
+    // 5. Draw live twinkling 4-point diamond stars + expanding shockwave rings
+    if (this.twinkleCount > 0 && this.twinkleProg) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.twinkleProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.twinkleProg, "uMVP"), false, this.mvpMat);
+      gl.uniform1f(gl.getUniformLocation(this.twinkleProg, "uPixelRatio"), this.dpr);
+
+      const aPos = gl.getAttribLocation(this.twinkleProg, "aPos");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.twinklePosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.twinklePos.subarray(0, this.twinkleCount * 3), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+      const aCol = gl.getAttribLocation(this.twinkleProg, "aColor");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.twinkleColorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.twinkleColors.subarray(0, this.twinkleCount * 3), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aCol);
+      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+
+      const aAge = gl.getAttribLocation(this.twinkleProg, "aAge");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.twinkleAgeBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.twinkleAges.subarray(0, this.twinkleCount), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aAge);
+      gl.vertexAttribPointer(aAge, 1, gl.FLOAT, false, 0, 0);
+
+      const aScale = gl.getAttribLocation(this.twinkleProg, "aScale");
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.twinkleScaleBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.twinkleScales.subarray(0, this.twinkleCount), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(aScale);
+      gl.vertexAttribPointer(aScale, 1, gl.FLOAT, false, 0, 0);
+
+      gl.drawArrays(gl.POINTS, 0, this.twinkleCount);
+      gl.disableVertexAttribArray(aPos);
+      gl.disableVertexAttribArray(aCol);
+      gl.disableVertexAttribArray(aAge);
+      gl.disableVertexAttribArray(aScale);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
   }
 
   private renderCanvas2DFallback(): void {
@@ -1797,13 +2265,23 @@ export class NetworkGraphRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. Draw crisp directional arrowheads for clicked/spotlighted node's non-mutual links
+    // 1. Draw crisp directional styling for clicked/spotlighted node's links:
+    //    - Mutual (two-way): solid emerald line + opposing arrowheads at BOTH ends (<───>)
+    //    - One-way (following / follower): dashed cyan / amber line + mid chevron + single arrowhead (──▸──▶)
     if (this.spotlightIndex >= 0 && this.spotlightEdges.length > 0) {
       const edges = data.edges;
-      const limit = Math.min(this.spotlightEdges.length, 90);
+      const limit = Math.min(this.spotlightEdges.length, 150);
+      const drawArrowHead = (tipX: number, tipY: number, dirX: number, dirY: number, headLen: number, headW: number) => {
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(tipX - dirX * headLen - dirY * headW, tipY - dirY * headLen + dirX * headW);
+        ctx.lineTo(tipX - dirX * headLen + dirY * headW, tipY - dirY * headLen - dirX * headW);
+        ctx.closePath();
+        ctx.fill();
+      };
+
       for (let k = 0; k < limit; k++) {
         const dir = this.spotlightEdgeDir[k];
-        if (dir === 1) continue; // Mutuals are bidirectional emerald links
         const e = this.spotlightEdges[k];
         const u = edges[e * 2];
         const v = edges[e * 2 + 1];
@@ -1820,22 +2298,55 @@ export class NetworkGraphRenderer {
         if (len < 24) continue;
         const ux = dx / len;
         const uy = dy / len;
-        // Place arrowhead just before target node boundary
-        const targetR = Math.max(this.screenR[v], this.showAvatars && data.pictures[v] ? 9 : 4);
-        const tipX = x2 - ux * (targetR + 4);
-        const tipY = y2 - uy * (targetR + 4);
-        const headLen = 7.5;
-        const headW = 3.6;
+        const srcR = Math.max(this.screenR[u], this.showAvatars && data.pictures[u] ? 9 : 4);
+        const dstR = Math.max(this.screenR[v], this.showAvatars && data.pictures[v] ? 9 : 4);
+        const sx = x1 + ux * (srcR + 4);
+        const sy = y1 + uy * (srcR + 4);
+        const ex = x2 - ux * (dstR + 4);
+        const ey = y2 - uy * (dstR + 4);
+        const segLen = Math.hypot(ex - sx, ey - sy);
+        if (segLen < 12) continue;
 
-        ctx.fillStyle = dir === 2 ? EDGE_OUTGOING_CSS : EDGE_INCOMING_CSS;
-        ctx.globalAlpha = 0.92;
-        ctx.beginPath();
-        ctx.moveTo(tipX, tipY);
-        ctx.lineTo(tipX - ux * headLen - uy * headW, tipY - uy * headLen + ux * headW);
-        ctx.lineTo(tipX - ux * headLen + uy * headW, tipY - uy * headLen - ux * headW);
-        ctx.closePath();
-        ctx.fill();
+        if (dir === 1) {
+          // Two-way mutual: solid bright emerald stroke + opposing arrowheads at BOTH ends
+          ctx.setLineDash([]);
+          ctx.strokeStyle = EDGE_MUTUAL_CSS;
+          ctx.lineWidth = 1.85;
+          ctx.globalAlpha = 0.68;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.fillStyle = EDGE_MUTUAL_CSS;
+          ctx.globalAlpha = 0.96;
+          drawArrowHead(ex, ey, ux, uy, 8.0, 3.8);
+          drawArrowHead(sx, sy, -ux, -uy, 8.0, 3.8);
+        } else {
+          // One-way: crisp dashed stroke + midpoint chevron + single arrowhead into target
+          const oneWayCss = dir === 2 ? EDGE_OUTGOING_CSS : EDGE_INCOMING_CSS;
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = oneWayCss;
+          ctx.lineWidth = 1.3;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = oneWayCss;
+          ctx.globalAlpha = 0.96;
+          drawArrowHead(ex, ey, ux, uy, 8.4, 4.0);
+          if (segLen > 84) {
+            const mx = (sx + ex) * 0.5 + ux * 3;
+            const my = (sy + ey) * 0.5 + uy * 3;
+            ctx.globalAlpha = 0.78;
+            drawArrowHead(mx, my, ux, uy, 6.2, 3.1);
+          }
+        }
       }
+      ctx.setLineDash([]);
       ctx.globalAlpha = 1;
     }
 
@@ -2177,6 +2688,22 @@ export class NetworkGraphRenderer {
 
       const drawnR = avatarDrawnRadius.get(idx) ?? 0;
       const pic = data.pictures[idx];
+      // Show explicit relation badge (↔ mutual, → one-way following, ← one-way follower) on spotlight neighbor pills
+      const rel =
+        this.spotlightIndex >= 0 && idx !== this.spotlightIndex
+          ? this.spotlightNeighborDir.get(idx)
+          : undefined;
+      const relGlyph = rel === 1 ? "↔" : rel === 2 ? "→" : rel === 3 ? "←" : "";
+      const relColor =
+        rel === 1
+          ? EDGE_MUTUAL_CSS
+          : rel === 2
+            ? EDGE_OUTGOING_CSS
+            : rel === 3
+              ? EDGE_INCOMING_CSS
+              : "";
+      const relSpace = relGlyph ? 14 : 0;
+
       // Show a crisp small circular avatar inside the name pill unless a full zoomed-in avatar is already right beside it
       const showMiniAvatar = this.showAvatars && Boolean(pic) && drawnR < 11;
       const miniImg = showMiniAvatar && pic ? this.avatarCache.getOrLoad(pic, priority ? 880 : 220) : null;
@@ -2184,7 +2711,7 @@ export class NetworkGraphRenderer {
       const anchorR = drawnR > 0 ? drawnR : this.screenR[idx];
       const boxH = showMiniAvatar ? 22 : 19;
       const pillRadius = boxH * 0.5;
-      const padLeft = showMiniAvatar ? 23 : 7;
+      const padLeft = (showMiniAvatar ? 23 : 7) + relSpace;
       const padRight = 8;
       const boxW = padLeft + textW + padRight;
       const boxX = sx + anchorR + 5;
@@ -2203,13 +2730,13 @@ export class NetworkGraphRenderer {
       this.drawnLabelBoxes.push({ x: boxX, y: boxY, w: boxW, h: boxH, idx });
 
       const isLabelHovered = idx === this.hoveredIndex;
-      const accentColor = this.nodeColorCss(idx);
+      const accentColor = relColor || this.nodeColorCss(idx);
 
       ctx.fillStyle = isLabelHovered
         ? "rgba(24, 34, 64, 0.96)"
         : priority
           ? "rgba(13, 18, 34, 0.90)"
-          : "rgba(10, 14, 26, 0.76)";
+          : "rgba(10, 14, 26, 0.78)";
       ctx.beginPath();
       ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
       ctx.fill();
@@ -2218,9 +2745,9 @@ export class NetworkGraphRenderer {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 1.4;
         ctx.stroke();
-      } else if (priority) {
+      } else if (priority || relColor) {
         ctx.strokeStyle = accentColor;
-        ctx.lineWidth = 1.1;
+        ctx.lineWidth = rel === 1 ? 1.25 : 1.0;
         ctx.stroke();
       } else {
         ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
@@ -2252,6 +2779,11 @@ export class NetworkGraphRenderer {
           ctx.fill();
           ctx.globalAlpha = 1;
         }
+      }
+
+      if (relGlyph) {
+        ctx.fillStyle = relColor;
+        ctx.fillText(relGlyph, boxX + (showMiniAvatar ? 22 : 7), ly + 0.5);
       }
 
       ctx.fillStyle = isLabelHovered || priority ? "#ffffff" : "rgba(235, 242, 255, 0.92)";
@@ -2368,6 +2900,8 @@ export class NetworkGraphRenderer {
       this.lastFrameTime = now;
 
       const keyMoving = this.stepKeyboardPan(dtSec);
+      this.updateLiveEffects(now);
+      const hasLiveFx = this.twinkleCount > 0 || this.cometHeadCount > 0;
 
       const cameraMoving =
         keyMoving ||
@@ -2381,8 +2915,6 @@ export class NetworkGraphRenderer {
 
       if (cameraMoving || this.gpuBuffersDirty || this.labelsDirty || this.animatingAvatars) {
         this.updateCameraMatrix();
-        // On huge WebGL graphs (N > 15k), project only the overlay subset during active camera
-        // movement so 25k–100k nodes orbit smoothly at 60 FPS; full projection runs lazily on pick.
         if (this.gl && this.data.nodeCount > 15_000) {
           this.projectOverlaySubset();
         } else {
@@ -2397,7 +2929,7 @@ export class NetworkGraphRenderer {
           this.renderOverlay(dtSec);
           this.labelsDirty = false;
         }
-      } else if (this.labelsDirty) {
+      } else if (this.labelsDirty || hasLiveFx) {
         this.renderCanvas2DFallback();
         this.renderOverlay(dtSec);
         this.labelsDirty = false;
@@ -2506,9 +3038,13 @@ export class NetworkGraphRenderer {
         const py = e.clientY - rect.top;
         const labelHit = this.pickLabel(px, py);
         if (labelHit >= 0) {
-          const nextSpotlight = labelHit === this.spotlightIndex ? -1 : labelHit;
-          this.selectedIndex = labelHit;
-          this.setSpotlight(nextSpotlight, nextSpotlight >= 0);
+          // 1st click spotlights directed links without zooming; 2nd click on the focused node zooms in
+          if (labelHit === this.spotlightIndex) {
+            this.focusNode(labelHit);
+          } else {
+            this.selectedIndex = labelHit;
+            this.setSpotlight(labelHit, false);
+          }
           this.callbacks.onClickNode?.(labelHit);
           return;
         }
@@ -2519,10 +3055,12 @@ export class NetworkGraphRenderer {
         }
         const hit = this.pickNode(px, py);
         if (hit >= 0) {
-          // Click toggles directed spotlight highlight and gently focuses the node (never changes root!)
-          const nextSpotlight = hit === this.spotlightIndex ? -1 : hit;
-          this.selectedIndex = hit;
-          this.setSpotlight(nextSpotlight, nextSpotlight >= 0);
+          if (hit === this.spotlightIndex) {
+            this.focusNode(hit);
+          } else {
+            this.selectedIndex = hit;
+            this.setSpotlight(hit, false);
+          }
           this.callbacks.onClickNode?.(hit);
         } else if (this.spotlightIndex !== -1) {
           // Clicking empty background clears the spotlight cleanly
@@ -2658,6 +3196,16 @@ export class NetworkGraphRenderer {
         this.partDstBuf,
         this.partPhaseBuf,
         this.partColorBuf,
+        this.twinklePosBuf,
+        this.twinkleColorBuf,
+        this.twinkleAgeBuf,
+        this.twinkleScaleBuf,
+        this.cometHeadPosBuf,
+        this.cometHeadColorBuf,
+        this.cometHeadAlphaBuf,
+        this.cometTailPosBuf,
+        this.cometTailColorBuf,
+        this.cometTailAlphaBuf,
       ]) {
         if (b) gl.deleteBuffer(b);
       }
@@ -2665,6 +3213,8 @@ export class NetworkGraphRenderer {
       if (this.nodeProg) gl.deleteProgram(this.nodeProg);
       if (this.edgeProg) gl.deleteProgram(this.edgeProg);
       if (this.particleProg) gl.deleteProgram(this.particleProg);
+      if (this.twinkleProg) gl.deleteProgram(this.twinkleProg);
+      if (this.cometProg) gl.deleteProgram(this.cometProg);
     }
   }
 }

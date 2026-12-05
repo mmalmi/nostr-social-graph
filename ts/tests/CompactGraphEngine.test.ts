@@ -7,6 +7,7 @@ import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import { FastProfileStore } from "../examples/src/worker/profileIndex";
 import { detectCommunities } from "../examples/src/graph/community";
 import { coolName, formatDisplayName } from "../examples/src/utils/coolName";
+import { classifyEventCategory, extractEventActors } from "../examples/src/utils/liveActivityStream";
 
 const tsRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
@@ -131,5 +132,28 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(formatDisplayName("", pk, "")).toBe(coolName(pk));
     expect(formatDisplayName("", pk, "alice@iris.to")).toBe("alice");
     expect(formatDisplayName("Bob", pk, "alice@iris.to")).toBe("Bob");
+  });
+
+  it("extracts sender, zapper, and #p mentions accurately for live activity", () => {
+    const a = "a".repeat(64);
+    const b = "b".repeat(64);
+    const c = "c".repeat(64);
+    const lnurl = "9".repeat(64);
+
+    const note = extractEventActors({ kind: 1, pubkey: a, tags: [["p", b], ["p", c], ["p", a]] });
+    expect(note.sender).toBe(a);
+    expect(note.mentions).toEqual([b, c]);
+    expect(classifyEventCategory(1)).toBe("note");
+
+    const zap = extractEventActors({
+      kind: 9735,
+      pubkey: lnurl,
+      tags: [["p", b], ["P", a]],
+    });
+    expect(zap.sender).toBe(a);
+    expect(zap.mentions).toEqual([b]);
+    expect(classifyEventCategory(9735)).toBe("zap");
+    expect(classifyEventCategory(7)).toBe("reaction");
+    expect(classifyEventCategory(6)).toBe("repost");
   });
 });
