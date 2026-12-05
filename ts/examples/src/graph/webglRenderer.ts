@@ -455,6 +455,7 @@ export interface RendererCallbacks {
   ) => void;
   onClickNode?: (index: number) => void;
   onDoubleClickNode?: (index: number) => void;
+  onSelectionChange?: (index: number) => void;
   onSpotlightChange?: (summary: SpotlightSummary | null) => void;
   onClustersChange?: (clusters: ClusterSummary[]) => void;
   onFps?: (fps: number) => void;
@@ -822,12 +823,13 @@ export class NetworkGraphRenderer {
     this.cometHeadCount = 0;
     this.cometTailVertCount = 0;
     this.spotlightNeighborDir.clear();
-    this.selectedIndex = data.focusIndex >= 0 ? data.focusIndex : data.rootIndex;
+    this.selectedIndex = -1;
     // Start un-dimmed so all clusters and avatars shine immediately on load!
     this.spotlightIndex = -1;
     this.spotlightNeighbors.clear();
     this.spotlightEdges = [];
     this.spotlightEdgeDir = new Uint8Array(0);
+    this.callbacks.onSelectionChange?.(-1);
     this.callbacks.onSpotlightChange?.(null);
 
     this.clusterIds = new Uint16Array(N);
@@ -1255,20 +1257,46 @@ export class NetworkGraphRenderer {
     this.labelsDirty = true;
   }
 
-  setSelectedPubKey(pubKey: string, spotlightIfExternal = false): void {
+  setSelectedPubKey(pubKey: string, _spotlightIfExternal = false): void {
     if (!this.data) return;
     const idx = this.data.pubKeys.indexOf(pubKey.toLowerCase());
-    this.selectedIndex = idx;
-    if (spotlightIfExternal && idx >= 0 && idx !== this.data.rootIndex) {
-      this.setSpotlight(idx, true);
+    const nextSel = idx >= 0 && idx !== this.data.rootIndex ? idx : -1;
+    this.selectedIndex = nextSel;
+    if (nextSel >= 0) {
+      this.autoRotate = false;
+    }
+    if (this.spotlightIndex !== -1) {
+      this.setSpotlight(-1, false);
     } else {
       this.rebuildHighlights();
+    }
+    this.callbacks.onSelectionChange?.(this.selectedIndex);
+  }
+
+  clearSelection(): void {
+    const hadSel = this.selectedIndex !== -1;
+    this.selectedIndex = -1;
+    if (this.spotlightIndex !== -1) {
+      this.setSpotlight(-1, false);
+    } else if (hadSel) {
+      this.rebuildHighlights();
+    }
+    if (hadSel) {
+      this.callbacks.onSelectionChange?.(-1);
     }
   }
 
   clearSpotlight(): void {
-    if (this.spotlightIndex === -1) return;
-    this.setSpotlight(-1, false);
+    const hadSel = this.selectedIndex !== -1;
+    this.selectedIndex = -1;
+    if (this.spotlightIndex !== -1) {
+      this.setSpotlight(-1, false);
+    } else if (hadSel) {
+      this.rebuildHighlights();
+    }
+    if (hadSel) {
+      this.callbacks.onSelectionChange?.(-1);
+    }
   }
 
   private setSpotlight(idx: number, focusCamera: boolean): void {
@@ -1587,7 +1615,9 @@ export class NetworkGraphRenderer {
         this.nodeHighlights[i] = 2.0;
       } else if (active >= 0) {
         this.nodeHighlights[i] = this.spotlightNeighbors.has(i) ? 1.0 : -1.0;
-      } else if (i === data.rootIndex || i === this.selectedIndex) {
+      } else if (i === this.selectedIndex) {
+        this.nodeHighlights[i] = 2.0;
+      } else if (i === data.rootIndex) {
         this.nodeHighlights[i] = 1.0;
       } else {
         this.nodeHighlights[i] = 0.0;
@@ -1684,6 +1714,7 @@ export class NetworkGraphRenderer {
       !this.dragging &&
       this.hoveredIndex === -1 &&
       this.hoveredClusterId === -1 &&
+      this.selectedIndex === -1 &&
       this.spotlightIndex === -1
     ) {
       this.yaw += 0.0018;
@@ -2383,7 +2414,8 @@ export class NetworkGraphRenderer {
         if (fade < 0.06) return;
 
         seen.add(idx);
-        const isPriority = idx === this.hoveredIndex || idx === this.spotlightIndex;
+        const isPriority =
+          idx === this.hoveredIndex || idx === this.spotlightIndex || idx === this.selectedIndex;
         const drawR = isPriority
           ? Math.max(13, Math.min(24, rawR * 1.7))
           : Math.max(8.5, Math.min(22, rawR * 1.65));
@@ -2391,12 +2423,14 @@ export class NetworkGraphRenderer {
         candidates.push({ idx, score, radius: drawR, fade, z: sz });
       };
 
-      // Do not pop open hidden avatars merely on star hover; show avatars via zoom & click spotlight
+      // Do not pop open hidden avatars merely on star hover; show avatars via zoom, selection, & spotlight
       if (this.spotlightIndex >= 0) {
         considerNode(this.spotlightIndex, 1.0, 950);
         for (const nb of this.spotlightNeighbors) {
           if (nb !== this.spotlightIndex) considerNode(nb, 0.92, 260);
         }
+      } else if (this.selectedIndex >= 0) {
+        considerNode(this.selectedIndex, 1.0, 920);
       }
       considerNode(data.rootIndex, zoomRatio > 1.2 ? smoothstep(1.2, 1.75, zoomRatio) : 0, 500);
 
@@ -2484,7 +2518,7 @@ export class NetworkGraphRenderer {
         const sy = this.screenY[idx];
         const isHovered = idx === this.hoveredIndex;
         const isSpotlight = idx === this.spotlightIndex;
-        const isActiveUser = idx === this.selectedIndex && idx !== data.rootIndex;
+        const isActiveUser = idx === this.selectedIndex;
         const isRoot = idx === data.rootIndex;
         const isGlowing = isSpotlight || isHovered || isActiveUser || isRoot;
         const dimmed = this.nodeHighlights[idx] < -0.5;
@@ -2555,12 +2589,12 @@ export class NetworkGraphRenderer {
         ctx.beginPath();
         ctx.arc(sx, sy, radius, 0, Math.PI * 2);
         ctx.strokeStyle =
-          isSpotlight || isHovered
+          isSpotlight || isHovered || isActiveUser
             ? "#ffffff"
             : isRoot
               ? DISTANCE_PALETTE_CSS[0]
               : this.nodeColorCss(idx);
-        ctx.lineWidth = isSpotlight ? 2.4 : isHovered ? 2.0 : isRoot ? 2.1 : 1.4;
+        ctx.lineWidth = isSpotlight ? 2.4 : isActiveUser ? 2.2 : isHovered ? 2.0 : isRoot ? 2.1 : 1.4;
         ctx.stroke();
 
         ctx.restore();
@@ -2571,8 +2605,30 @@ export class NetworkGraphRenderer {
     }
     this.animatingAvatars = anyAvatarAnimating;
 
-    // 3. Calm single-node hover ring (no spiderweb flash, no dimming!)
-    if (this.hoveredIndex >= 0 && this.hoveredIndex < N) {
+    // 3. Calm single-node selection & hover rings (no spiderweb flash, no dimming!)
+    if (this.selectedIndex >= 0 && this.selectedIndex < N && this.spotlightIndex === -1) {
+      const si = this.selectedIndex;
+      const sz = this.screenZ[si];
+      if (sz >= -1 && sz <= 1) {
+        const sx = this.screenX[si];
+        const sy = this.screenY[si];
+        const r = Math.max(avatarDrawnRadius.get(si) ?? this.screenR[si], 7);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 7.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+        ctx.lineWidth = 3.0;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (this.hoveredIndex >= 0 && this.hoveredIndex < N && this.hoveredIndex !== this.selectedIndex) {
       const hi = this.hoveredIndex;
       const sz = this.screenZ[hi];
       if (sz >= -1 && sz <= 1) {
@@ -2730,18 +2786,21 @@ export class NetworkGraphRenderer {
       this.drawnLabelBoxes.push({ x: boxX, y: boxY, w: boxW, h: boxH, idx });
 
       const isLabelHovered = idx === this.hoveredIndex;
+      const isSelectedPill = idx === this.selectedIndex && this.spotlightIndex === -1;
       const accentColor = relColor || this.nodeColorCss(idx);
 
       ctx.fillStyle = isLabelHovered
         ? "rgba(24, 34, 64, 0.96)"
-        : priority
-          ? "rgba(13, 18, 34, 0.90)"
-          : "rgba(10, 14, 26, 0.78)";
+        : isSelectedPill
+          ? "rgba(18, 26, 50, 0.95)"
+          : priority
+            ? "rgba(13, 18, 34, 0.90)"
+            : "rgba(10, 14, 26, 0.78)";
       ctx.beginPath();
       ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
       ctx.fill();
 
-      if (isLabelHovered) {
+      if (isLabelHovered || isSelectedPill) {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 1.4;
         ctx.stroke();
@@ -2792,8 +2851,10 @@ export class NetworkGraphRenderer {
 
     if (this.spotlightIndex >= 0) {
       tryDrawLabel(this.spotlightIndex, true);
+    } else if (this.selectedIndex >= 0) {
+      tryDrawLabel(this.selectedIndex, true);
     }
-    if (data.rootIndex !== this.spotlightIndex) {
+    if (data.rootIndex !== this.spotlightIndex && data.rootIndex !== this.selectedIndex) {
       tryDrawLabel(data.rootIndex, true);
     }
 
@@ -3024,6 +3085,28 @@ export class NetworkGraphRenderer {
       }
     };
 
+    const handleNodeClick = (hit: number) => {
+      // Progressive 3-click cadence:
+      // 1st click: calmly select user & load profile (no link explosion, no dimming, no zoom)
+      // 2nd click on same selected node: show directed mutual / one-way connections (still no zoom)
+      // 3rd click on same spotlighted node: smoothly zoom in
+      this.autoRotate = false;
+      if (hit === this.spotlightIndex) {
+        this.focusNode(hit);
+      } else if (hit === this.selectedIndex) {
+        this.setSpotlight(hit, false);
+      } else {
+        this.selectedIndex = hit;
+        if (this.spotlightIndex !== -1) {
+          this.setSpotlight(-1, false);
+        } else {
+          this.rebuildHighlights();
+        }
+        this.callbacks.onSelectionChange?.(hit);
+      }
+      this.callbacks.onClickNode?.(hit);
+    };
+
     const onPointerUp = (e: PointerEvent) => {
       const wasMoved = this.dragMoved;
       this.dragging = false;
@@ -3038,14 +3121,7 @@ export class NetworkGraphRenderer {
         const py = e.clientY - rect.top;
         const labelHit = this.pickLabel(px, py);
         if (labelHit >= 0) {
-          // 1st click spotlights directed links without zooming; 2nd click on the focused node zooms in
-          if (labelHit === this.spotlightIndex) {
-            this.focusNode(labelHit);
-          } else {
-            this.selectedIndex = labelHit;
-            this.setSpotlight(labelHit, false);
-          }
-          this.callbacks.onClickNode?.(labelHit);
+          handleNodeClick(labelHit);
           return;
         }
         const clusterHit = this.pickClusterBadge(px, py);
@@ -3055,37 +3131,11 @@ export class NetworkGraphRenderer {
         }
         const hit = this.pickNode(px, py);
         if (hit >= 0) {
-          if (hit === this.spotlightIndex) {
-            this.focusNode(hit);
-          } else {
-            this.selectedIndex = hit;
-            this.setSpotlight(hit, false);
-          }
-          this.callbacks.onClickNode?.(hit);
-        } else if (this.spotlightIndex !== -1) {
-          // Clicking empty background clears the spotlight cleanly
-          this.setSpotlight(-1, false);
+          handleNodeClick(hit);
+        } else if (this.spotlightIndex !== -1 || this.selectedIndex !== -1) {
+          // Clicking empty background clears spotlight / selection cleanly
+          this.clearSelection();
         }
-      }
-    };
-
-    const onDoubleClick = (e: MouseEvent) => {
-      const rect = el.getBoundingClientRect();
-      const px = e.clientX - rect.left;
-      const py = e.clientY - rect.top;
-      const hit = this.pickLabel(px, py);
-      const target = hit >= 0 ? hit : this.pickNode(px, py);
-      if (target >= 0) {
-        // Zoom closer & spotlight without hijacking the perspective root
-        this.selectedIndex = target;
-        this.setSpotlight(target, false);
-        this.goalTargetX = this.positions[target * 3];
-        this.goalTargetY = this.positions[target * 3 + 1];
-        this.goalTargetZ = this.is3D ? this.positions[target * 3 + 2] : 0;
-        this.goalDistance = Math.max(85, Math.min(this.distance * 0.6, 150));
-        this.animatingCamera = true;
-        this.autoRotate = false;
-        this.callbacks.onClickNode?.(target);
       }
     };
 
@@ -3148,7 +3198,6 @@ export class NetworkGraphRenderer {
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("pointermove", onPointerMove);
     el.addEventListener("pointerup", onPointerUp);
-    el.addEventListener("dblclick", onDoubleClick);
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("contextmenu", onContextMenu);
     el.addEventListener("pointerleave", onPointerLeave);
@@ -3160,7 +3209,6 @@ export class NetworkGraphRenderer {
       el.removeEventListener("pointerdown", onPointerDown);
       el.removeEventListener("pointermove", onPointerMove);
       el.removeEventListener("pointerup", onPointerUp);
-      el.removeEventListener("dblclick", onDoubleClick);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("contextmenu", onContextMenu);
       el.removeEventListener("pointerleave", onPointerLeave);

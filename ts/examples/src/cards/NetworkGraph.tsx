@@ -78,6 +78,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [settled, setSettled] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [fps, setFps] = useState(0);
+  const [hasSelection, setHasSelection] = useState(false);
   const [spotlight, setSpotlight] = useState<SpotlightSummary | null>(null);
   const [clusterCount, setClusterCount] = useState(0);
 
@@ -109,6 +110,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           lastGraphClickPubKeyRef.current = d.pubKeys[index];
           onSelectRef.current(d.pubKeys[index]);
         }
+      },
+      onSelectionChange: (index) => {
+        setHasSelection(index >= 0);
       },
       onSpotlightChange: (summary) => {
         setSpotlight(summary);
@@ -157,6 +161,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       if (e.key !== "Escape") return;
       if (spotlight) {
         rendererRef.current?.clearSpotlight();
+      } else if (hasSelection) {
+        rendererRef.current?.clearSelection();
       } else if (fullscreen) {
         setFullscreen(false);
       }
@@ -166,7 +172,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       cancelAnimationFrame(id);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen, spotlight]);
+  }, [fullscreen, spotlight, hasSelection]);
 
   // Sync external active-user selection (clicks on Explore / ProfileCard / SearchBox) into graph
   useEffect(() => {
@@ -265,6 +271,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     const myRunId = ++runIdRef.current;
     setExtracting(true);
     setSettled(false);
+    setHasSelection(false);
     setSpotlight(null);
 
     const t0 = performance.now();
@@ -649,7 +656,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           <div className="hidden lg:block bg-slate-950/75 px-2.5 py-1 rounded-full border border-slate-800/80 shrink-0">
             {spotlight
               ? "Click again to zoom · Esc to clear"
-              : `Drag ${is3D ? "orbit" : "pan"} · WASD pan · Scroll zoom · 2nd click zooms`}
+              : hasSelection
+                ? "Click again for links · Esc to clear"
+                : "Click select · 2nd links · 3rd zoom · WASD pan"}
           </div>
         </div>
       </div>

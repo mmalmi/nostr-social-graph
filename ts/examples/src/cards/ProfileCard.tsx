@@ -37,6 +37,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     }
   }, [pubKey]);
 
+  const shortNpub = useMemo(() => {
+    if (npub.length <= 17) return npub;
+    return `${npub.slice(0, 10)}…${npub.slice(-6)}`;
+  }, [npub]);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [pubKey]);
+
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -197,14 +206,38 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </a>
       </div>
 
-      <div className="flex items-center gap-2 text-xs text-base-content/60">
-        <code className="break-all select-all flex-1">{npub}</code>
+      <div className="flex items-center">
         <button
           type="button"
           onClick={copyNpub}
-          className="btn btn-ghost btn-xs shrink-0"
+          title={`Copy ${npub}`}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-base-200/80 hover:bg-base-300/80 text-xs font-mono text-base-content/75 transition-colors cursor-pointer"
         >
-          {copied ? "Copied" : "Copy"}
+          <span>{copied ? "Copied" : shortNpub}</span>
+          {copied ? (
+            <svg
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="w-3.5 h-3.5 text-success shrink-0"
+              aria-hidden="true"
+            >
+              <path
+                fillRule="evenodd"
+                d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
+                clipRule="evenodd"
+              />
+            </svg>
+          ) : (
+            <svg
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="w-3.5 h-3.5 opacity-65 shrink-0"
+              aria-hidden="true"
+            >
+              <path d="M7 3.5A1.5 1.5 0 018.5 2h6A1.5 1.5 0 0116 3.5v8a1.5 1.5 0 01-1.5 1.5h-6A1.5 1.5 0 017 11.5v-8z" />
+              <path d="M4.5 6A1.5 1.5 0 003 7.5v8A1.5 1.5 0 004.5 17h6a1.5 1.5 0 001.5-1.5V14h-1.5v1.5h-6v-8H6V6H4.5z" />
+            </svg>
+          )}
         </button>
       </div>
 
