@@ -190,23 +190,27 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       )}
 
-      <div className="flex flex-row flex-wrap gap-3 text-sm text-base-content/75">
-        <span>View on:</span>
-        <a href={`https://iris.to/${npub}`} className="link link-hover text-primary" target="_blank" rel="noopener noreferrer">
-          Iris
+      <div className="flex flex-wrap items-center gap-2">
+        <a
+          href={`https://social.iris.to/${npub}`}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/10 hover:bg-primary/20 text-xs font-medium text-primary transition-colors"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span>Open on Iris</span>
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            className="w-3.5 h-3.5 shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              fillRule="evenodd"
+              d="M5.22 14.78a.75.75 0 001.06 0l7.22-7.22v5.69a.75.75 0 001.5 0v-7.5a.75.75 0 00-.75-.75h-7.5a.75.75 0 000 1.5h5.69l-7.22 7.22a.75.75 0 000 1.06z"
+              clipRule="evenodd"
+            />
+          </svg>
         </a>
-        <a href={`https://primal.net/p/${npub}`} className="link link-hover text-primary" target="_blank" rel="noopener noreferrer">
-          Primal
-        </a>
-        <a href={`https://coracle.social/people/${npub}`} className="link link-hover text-primary" target="_blank" rel="noopener noreferrer">
-          Coracle
-        </a>
-        <a href={`https://snort.social/${npub}`} className="link link-hover text-primary" target="_blank" rel="noopener noreferrer">
-          Snort
-        </a>
-      </div>
-
-      <div className="flex items-center">
         <button
           type="button"
           onClick={copyNpub}
