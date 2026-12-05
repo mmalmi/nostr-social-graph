@@ -135,8 +135,13 @@ const Main = () => {
         <div className="flex items-center justify-between lg:justify-start gap-3 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-              <Link to="/" className="hover:opacity-85">
-                Nostr Social Graph
+              <Link to="/" className="inline-flex items-center gap-2.5 hover:opacity-85">
+                <img
+                  src={`${import.meta.env.BASE_URL}favicon.svg`}
+                  alt=""
+                  className="w-7 h-7 sm:w-8 sm:h-8 shrink-0"
+                />
+                <span>Nostr Social Graph</span>
               </Link>
             </h1>
             {status.ready ? (
