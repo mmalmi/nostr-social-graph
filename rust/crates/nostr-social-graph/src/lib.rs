@@ -24,6 +24,8 @@ pub use revision::*;
 mod rating;
 pub use rating::*;
 
+pub mod ranking;
+
 mod storage;
 use storage::{
     CompactRevision, DistanceMap, EdgeSet, NodeKey, NodeKeyRef, UniqueIds, accepts_compact_revision,

@@ -75,6 +75,66 @@ IDs and their completeness flags survive import. Restore existing local graphs
 using the application's normal importer. Use a public projection for discovery.
 Account authorization and private message policies need verified evidence.
 
+## Optional personalized PageRank
+
+```rust
+use nostr_social_graph::ranking::{
+    create_ranking_snapshot, calculate_page_rank, PageRankOptions, RankingLimits,
+};
+
+let snapshot = create_ranking_snapshot(&graph, RankingLimits::default())?;
+let ranks = calculate_page_rank(&snapshot, PageRankOptions::default())?;
+if ranks.stats.converged {
+    println!("{}", ranks.get("publisher-key"));
+}
+```
+
+The Rust PageRank implementation follows the TypeScript `ranking` module's
+semantics and defaults. Influence is divided across each author's followed
+profiles. Walks restart at the selected root with probability `1 - damping`
+(default damping: 0.5); dangling influence also returns to the root. Root mutes
+remove a profile and its outgoing influence. Another author's mute overrides
+that author's follow. Self-links and unreachable components add no influence.
+Unknown or excluded keys return zero without modifying the graph.
+
+Scoring is explicit and read-only: ingestion and distance lookups never trigger
+it. Cache a snapshot/result by root and application graph revision. Snapshots
+own their data, so subsequent graph edits do not change an existing score.
+Partial graph coverage produces partial scores; scores are recommendations,
+not identities, audit approvals, or substitutes for application visibility rules.
+This Rust module implements PageRank; TypeScript's experimental GrapeRank is
+not included.
+
+Preparation rejects graphs exceeding 250,000 reachable nodes or 2,000,000
+inspected follow/mute edges by default, rather than silently truncating them.
+Calculation defaults to 64 iterations, 64 million node/edge visits, and an L1
+convergence tolerance of `1e-8`. Check `stats.converged` before treating a bounded
+result as converged. Preparation is O(V + E); calculation is O(iterations ×
+(V + E)). Numeric data uses compact 32-bit adjacency arrays and two score
+buffers, with no allocations inside the iteration loop and no added dependency.
+
+For repeated calculations, `PageRankWorkspace::default().calculate(&snapshot,
+options)` reuses its two buffers. Keep the workspace in a local variable; its
+result borrows the buffers until dropped. It retains no graph references or
+background tasks. `stats.working_array_bytes` counts active numeric buffer
+payload, excluding keys, hash tables, and spare capacity;
+`workspace.buffer_capacity_bytes()` reports retained score-buffer capacity.
+Dropping the workspace releases it.
+
+Reproduce the single-threaded benchmark with Rust 1.99.0:
+
+```sh
+cargo +1.99.0 run --locked --release -p nostr-social-graph --example benchmark_pagerank
+# Or supply an existing binary graph and its root:
+cargo +1.99.0 run --locked --release -p nostr-social-graph --example benchmark_pagerank -- SNAPSHOT ROOT
+```
+
+The benchmark checks scores against a direct Rust port of the TypeScript loop,
+then alternates 15 paired measurements after warm-up. It reports preparation
+time separately from scoring, including fresh and reused score buffers. Use a
+quiet machine and release builds when comparing results. The Rust tests also
+check an independent dense reference and live TypeScript parity fixtures.
+
 ## Server upgrades
 
 The server stores its graph in `DATA_DIR/socialGraph.hashtree`. Configure

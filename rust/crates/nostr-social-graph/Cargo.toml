@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage = "https://github.com/mmalmi/nostr-social-graph"
 readme = "../../README.md"
-exclude = ["tests/repository_interop.rs"]
+exclude = ["tests/repository_interop.rs", "tests/ranking_interop.rs"]
 
 [features]
 public-snapshot = ["dep:async-trait", "dep:futures-util", "dep:hashtree-core", "dep:nostr", "dep:reqwest", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite"]
