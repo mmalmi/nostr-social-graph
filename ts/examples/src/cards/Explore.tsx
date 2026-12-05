@@ -52,13 +52,13 @@ const Explore: React.FC<ExploreProps> = ({
       }
     >
       <div className="flex flex-row justify-between items-center gap-2">
-        <span className="uppercase text-xs text-base-content/55 font-bold tracking-wider">
-          Your graph by follow distance
+        <span className="uppercase text-[11px] text-slate-400 font-semibold tracking-wider">
+          Graph by follow distance
         </span>
         {buckets.length > 0 && (
           <button
             type="button"
-            className="btn btn-ghost btn-xs rounded-full"
+            className="px-2.5 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-xs font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
             onClick={() => void loadBuckets(true)}
           >
             Shuffle
@@ -113,7 +113,7 @@ const Explore: React.FC<ExploreProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-row gap-2 items-center flex-wrap justify-end">
+              <div className="flex flex-row gap-1.5 items-center flex-wrap justify-end">
                 {b.samples.map((user) => {
                   const isActive =
                     selectedPubKey !== undefined &&
@@ -122,12 +122,12 @@ const Explore: React.FC<ExploreProps> = ({
                     <Link
                       key={user.pubKey}
                       className={`cursor-pointer rounded-full transition-transform hover:scale-105 ${
-                        isActive ? "ring-2 ring-primary ring-offset-2 ring-offset-base-100" : ""
+                        isActive ? "ring-2 ring-violet-400 ring-offset-1 ring-offset-[#0d1220]" : ""
                       }`}
                       to={`/${nip19.npubEncode(user.pubKey)}`}
                     >
                       <Avatar
-                        width={38}
+                        width={embedded ? 32 : 38}
                         pubKey={user.pubKey}
                         name={user.name}
                         picture={user.picture}
@@ -138,7 +138,7 @@ const Explore: React.FC<ExploreProps> = ({
                   );
                 })}
                 {b.distance > 0 && b.count > b.samples.length && (
-                  <span className="text-xs font-medium text-base-content/50 pl-0.5">
+                  <span className="text-[11px] font-medium text-slate-400 pl-0.5 tabular-nums">
                     +{(b.count - b.samples.length).toLocaleString()}
                   </span>
                 )}

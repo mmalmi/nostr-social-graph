@@ -34,7 +34,7 @@ function decodeRouteUser(param?: string): string | null {
   return null;
 }
 
-type PanelMode = "none" | "profile" | "menu";
+type PanelMode = "none" | "profile" | "menu" | "root";
 type MenuTab = "explore" | "data";
 
 const Main = () => {
@@ -58,9 +58,15 @@ const Main = () => {
   );
 
   const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
-  const [menuTab, setMenuTab] = useState<MenuTab>("explore");
+  const [rootCardOpen, setRootCardOpen] = useState(false);
+  const [liveCardExpanded, setLiveCardExpanded] = useState(true);
+  const [menuTab, setMenuTab] = useState<MenuTab>("data");
   const [sheetExpanded, setSheetExpanded] = useState(false);
-  const sheetDragStartYRef = useRef<number | null>(null);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetDragging, setSheetDragging] = useState(false);
+  const sheetRef = useRef<HTMLElement | null>(null);
+  const sheetBodyRef = useRef<HTMLDivElement | null>(null);
+  const suppressHandleClickRef = useRef(false);
 
   // Open profile overlay automatically whenever a user route is selected; close if route cleared to /
   useEffect(() => {
@@ -198,35 +204,185 @@ const Main = () => {
   }, []);
 
   const handleRootAvatarClick = useCallback(() => {
-    const rootNpub = nip19.npubEncode(normalizedViewAs);
-    if (panelMode === "profile" && selectedUser === normalizedViewAs) {
-      closePanel();
+    if (window.innerWidth >= 768) {
+      setRootCardOpen((v) => !v);
     } else {
-      navigate(`/${rootNpub}`);
-      setPanelMode("profile");
-      setSheetExpanded(false);
+      setPanelMode((prev) => {
+        if (prev === "root") return "none";
+        setSheetExpanded(false);
+        return "root";
+      });
     }
-  }, [normalizedViewAs, panelMode, selectedUser, closePanel, navigate]);
-
-  const handleSheetTouchStart = useCallback((e: React.TouchEvent) => {
-    sheetDragStartYRef.current = e.touches[0]?.clientY ?? null;
   }, []);
 
-  const handleSheetTouchEnd = useCallback(
-    (e: React.TouchEvent) => {
-      const startY = sheetDragStartYRef.current;
-      sheetDragStartYRef.current = null;
-      if (startY === null) return;
-      const endY = e.changedTouches[0]?.clientY ?? startY;
-      const deltaY = endY - startY;
-      if (deltaY > 40) {
-        if (sheetExpanded) setSheetExpanded(false);
-        else closePanel();
-      } else if (deltaY < -36) {
+  const finishSheetDrag = useCallback(
+    (dy: number, dtMs: number) => {
+      const velocity = dy / Math.max(16, dtMs);
+      setSheetDragging(false);
+      setSheetDragY(0);
+      if (dy > 64 || (dy > 24 && velocity > 0.35)) {
+        if (sheetExpanded && dy < 200 && velocity < 1.1) {
+          setSheetExpanded(false);
+        } else {
+          closePanel();
+        }
+      } else if (dy < -42 || (dy < -18 && velocity < -0.35)) {
         setSheetExpanded(true);
       }
     },
     [sheetExpanded, closePanel]
+  );
+
+  // Mobile bottom-sheet touch drag (from grab handle OR anywhere on card when scrolled to top)
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el || panelMode === "none") return;
+
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let lastY = 0;
+    let fromHandle = false;
+    let atTop = true;
+    let lock: "none" | "sheet" | "scroll" | "horizontal" = "none";
+
+    const isMobileViewport = () => window.innerWidth < 768;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (!isMobileViewport() || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const target = e.target as HTMLElement | null;
+      fromHandle = Boolean(target?.closest("[data-sheet-handle]"));
+      // Don't hijack drags started inside horizontal avatar strips unless on handle
+      if (!fromHandle && target?.closest(".overflow-x-auto")) {
+        lock = "horizontal";
+        return;
+      }
+      startX = t.clientX;
+      startY = t.clientY;
+      lastY = t.clientY;
+      startTime = Date.now();
+      atTop = (sheetBodyRef.current?.scrollTop ?? 0) <= 1;
+      lock = "none";
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!isMobileViewport() || e.touches.length !== 1) return;
+      if (lock === "scroll" || lock === "horizontal") return;
+      const t = e.touches[0];
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      lastY = t.clientY;
+
+      if (lock === "none") {
+        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          lock = "horizontal";
+          return;
+        }
+        if (fromHandle && Math.abs(dy) > 5) {
+          lock = "sheet";
+          setSheetDragging(true);
+        } else if (atTop && dy > 8 && Math.abs(dy) > Math.abs(dx)) {
+          lock = "sheet";
+          setSheetDragging(true);
+        } else if (!sheetExpanded && dy < -10 && Math.abs(dy) > Math.abs(dx)) {
+          const body = sheetBodyRef.current;
+          const canScrollDown = body ? body.scrollHeight > body.clientHeight + 2 : false;
+          if (!canScrollDown) {
+            lock = "sheet";
+            setSheetDragging(true);
+          } else {
+            lock = "scroll";
+            return;
+          }
+        } else if (Math.abs(dy) > 8) {
+          lock = "scroll";
+          return;
+        } else {
+          return;
+        }
+      }
+
+      if (lock === "sheet") {
+        e.preventDefault();
+        suppressHandleClickRef.current = true;
+        const offset = dy >= 0 ? dy : sheetExpanded ? dy * 0.15 : Math.max(-90, dy * 0.45);
+        setSheetDragY(offset);
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (lock === "sheet") {
+        const dy = lastY - startY;
+        const dt = Date.now() - startTime;
+        finishSheetDrag(dy, dt);
+        setTimeout(() => {
+          suppressHandleClickRef.current = false;
+        }, 120);
+      }
+      lock = "none";
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [panelMode, sheetExpanded, finishSheetDrag]);
+
+  // Also support mouse/pen pointer drag on mobile-width viewports (grab handle or non-interactive sheet header)
+  const handleSheetPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === "touch" || e.button !== 0 || window.innerWidth >= 768) return;
+      const target = e.target as HTMLElement | null;
+      const fromHandle = Boolean(target?.closest("[data-sheet-handle]"));
+      if (!fromHandle && target?.closest("button, a, input, select, .overflow-x-auto")) return;
+      const atTop = (sheetBodyRef.current?.scrollTop ?? 0) <= 1;
+      if (!fromHandle && !atTop) return;
+
+      const startY = e.clientY;
+      const startTime = Date.now();
+      let dragging = false;
+      let lastY = startY;
+
+      const onMove = (ev: PointerEvent) => {
+        const dy = ev.clientY - startY;
+        lastY = ev.clientY;
+        if (!dragging) {
+          if (fromHandle ? Math.abs(dy) > 5 : dy > 6) {
+            dragging = true;
+            suppressHandleClickRef.current = true;
+            setSheetDragging(true);
+          } else {
+            return;
+          }
+        }
+        const offset = dy >= 0 ? dy : sheetExpanded ? dy * 0.15 : Math.max(-90, dy * 0.45);
+        setSheetDragY(offset);
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (dragging) {
+          finishSheetDrag(lastY - startY, Date.now() - startTime);
+          setTimeout(() => {
+            suppressHandleClickRef.current = false;
+          }, 120);
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [sheetExpanded, finishSheetDrag]
   );
 
   const rootResolvedName = resolveDisplayName(
@@ -253,9 +409,14 @@ const Main = () => {
       <button
         type="button"
         onClick={handleRootAvatarClick}
-        className="pointer-events-auto flex items-center gap-2 h-11 md:h-12 rounded-full bg-[#0e1322]/74 border border-slate-600/55 shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-3 hover:bg-slate-800/75 hover:border-slate-500/70 transition-colors cursor-pointer"
-        title={`Current perspective root: ${rootResolvedName.text}`}
-        aria-label={`Current perspective root: ${rootResolvedName.text}`}
+        aria-expanded={rootCardOpen || panelMode === "root"}
+        className={`pointer-events-auto flex items-center gap-2 h-11 md:h-12 rounded-full border shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer ${
+          rootCardOpen || panelMode === "root"
+            ? "bg-violet-500/24 border-violet-400/60"
+            : "bg-[#0e1322]/74 border-slate-600/55 hover:bg-slate-800/75 hover:border-slate-500/70"
+        }`}
+        title={`Viewing as ${rootResolvedName.text} — click to toggle follow distance list`}
+        aria-label={`Viewing as ${rootResolvedName.text}`}
       >
         <Avatar
           width={32}
@@ -269,12 +430,26 @@ const Main = () => {
         <span
           className={`hidden md:inline text-xs max-w-[120px] truncate ${
             rootResolvedName.isPlaceholder
-              ? "italic font-normal text-slate-400"
+              ? "italic font-normal text-slate-300"
               : "font-medium text-slate-100"
           }`}
         >
           {rootResolvedName.text}
         </span>
+        <svg
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className={`hidden md:block w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+            rootCardOpen ? "rotate-180" : ""
+          }`}
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+            clipRule="evenodd"
+          />
+        </svg>
       </button>
       {!isDefaultRoot && (
         <button
@@ -286,6 +461,82 @@ const Main = () => {
           Reset
         </button>
       )}
+    </>
+  );
+
+  const renderViewingAsCardContent = (onCloseCard: () => void) => (
+    <>
+      <div
+        data-sheet-handle="true"
+        className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80"
+      >
+        <button
+          type="button"
+          onClick={() => onSelect(normalizedViewAs)}
+          className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+          title="Open profile details"
+        >
+          <Avatar
+            width={34}
+            pubKey={normalizedViewAs}
+            name={rootResolvedName.text}
+            picture={rootProfile?.profile.picture}
+            distance={0}
+            showBadge={true}
+            showTooltip={false}
+          />
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-violet-300/90 leading-none mb-0.5">
+              Viewing as
+            </div>
+            <div
+              className={`text-sm truncate group-hover:underline ${
+                rootResolvedName.isPlaceholder
+                  ? "italic font-normal text-slate-400"
+                  : "font-semibold text-slate-100"
+              }`}
+            >
+              {rootResolvedName.text}
+            </div>
+          </div>
+        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isDefaultRoot && (
+            <button
+              type="button"
+              onClick={resetToDefault}
+              className="px-2.5 py-1 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/55 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onCloseCard}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+            aria-label="Close viewing-as card"
+            title="Close"
+          >
+            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+              <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div
+        ref={panelMode === "root" ? sheetBodyRef : undefined}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4"
+      >
+        <Explore
+          pubKey={normalizedViewAs}
+          selectedPubKey={selectedUser ?? undefined}
+          isDefaultRoot={isDefaultRoot}
+          graphVersion={status.version}
+          ready={status.ready}
+          embedded={true}
+          onResetToDefault={resetToDefault}
+        />
+      </div>
     </>
   );
 
@@ -305,7 +556,7 @@ const Main = () => {
           isDefaultRoot={isDefaultRoot}
           graphVersion={status.version}
           ready={status.ready}
-          leftPanelOpen={panelMode !== "none"}
+          leftPanelOpen={panelMode === "profile" || panelMode === "menu"}
           mobileSheetState={mobileSheetState}
           headerLeft={headerLeft}
           headerRight={headerRight}
@@ -313,23 +564,45 @@ const Main = () => {
           onViewAsUser={handleViewAs}
           onResetToDefault={resetToDefault}
           onClickBackground={closePanel}
+          onLiveCardExpandedChange={setLiveCardExpanded}
         />
       </Suspense>
 
-      {/* Google-Maps floating left card (desktop) / Iris-Maps bottom sheet (mobile) */}
+      {/* Google-Maps floating left card (desktop) / Iris-Maps draggable bottom sheet (mobile) */}
       {panelMode !== "none" && (
         <aside
-          aria-label={panelMode === "profile" ? "Profile details" : "Explore and dataset menu"}
-          className={`fixed z-30 flex flex-col bg-[#0d1220]/84 border-slate-600/55 backdrop-blur-2xl overflow-hidden transition-[max-height] duration-200 inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
+          ref={sheetRef}
+          onPointerDown={handleSheetPointerDown}
+          aria-label={
+            panelMode === "profile"
+              ? "Profile details"
+              : panelMode === "root"
+                ? "Viewing as follow distances"
+                : "Explore and dataset menu"
+          }
+          style={sheetDragY !== 0 ? { transform: `translateY(${Math.round(sheetDragY)}px)` } : undefined}
+          className={`fixed z-30 flex flex-col bg-[#0d1220]/84 border-slate-600/55 backdrop-blur-2xl overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
+            sheetDragging
+              ? "transition-none select-none"
+              : "transition-[transform,max-height] duration-200 ease-out"
+          } ${
             sheetExpanded ? "max-h-[82dvh]" : "max-h-[44dvh]"
-          } md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.75rem] md:w-[320px] xl:w-[348px] md:max-h-[calc(100dvh-6rem)] md:rounded-2xl md:border md:shadow-2xl md:pb-0`}
+          } ${
+            panelMode === "root"
+              ? "md:hidden"
+              : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.75rem] md:w-[320px] xl:w-[348px] ${
+                  liveCardExpanded ? "md:max-h-[calc(100dvh-15.25rem)]" : "md:max-h-[calc(100dvh-9.5rem)]"
+                } md:rounded-2xl md:border md:shadow-2xl md:pb-0 md:!transform-none`
+          }`}
         >
-          {/* Mobile bottom-sheet grab handle (tap or swipe up/down) */}
+          {/* Mobile bottom-sheet grab handle (tap or drag up/down) */}
           <div
-            className="md:hidden shrink-0 pt-2.5 pb-1.5 flex items-center justify-center cursor-pointer touch-none"
-            onClick={() => setSheetExpanded((v) => !v)}
-            onTouchStart={handleSheetTouchStart}
-            onTouchEnd={handleSheetTouchEnd}
+            data-sheet-handle="true"
+            className="md:hidden shrink-0 pt-3 pb-2 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none"
+            onClick={() => {
+              if (suppressHandleClickRef.current) return;
+              setSheetExpanded((v) => !v);
+            }}
             role="button"
             tabIndex={0}
             aria-label={sheetExpanded ? "Collapse sheet" : "Expand sheet"}
@@ -340,11 +613,11 @@ const Main = () => {
               }
             }}
           >
-            <span className="w-10 h-1 rounded-full bg-slate-500/70" />
+            <span className="w-11 h-1.5 rounded-full bg-slate-400/65" />
           </div>
 
           {panelMode === "profile" ? (
-            <div className="flex-1 min-h-0 overflow-y-auto">
+            <div ref={sheetBodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
               <ProfileCard
                 pubKey={activeProfilePubKey}
                 currentUser={normalizedViewAs}
@@ -357,10 +630,15 @@ const Main = () => {
                 onResetToDefault={resetToDefault}
               />
             </div>
+          ) : panelMode === "root" ? (
+            renderViewingAsCardContent(closePanel)
           ) : (
             <>
               {/* Menu overlay header with Explore / Data & Stats tabs */}
-              <div className="shrink-0 flex items-center justify-between gap-2 px-4 pt-2 md:pt-3.5 pb-2.5 border-b border-slate-800/80">
+              <div
+                data-sheet-handle="true"
+                className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80"
+              >
                 <div className="flex items-center gap-1 p-0.5 rounded-full bg-slate-900/65 border border-slate-700/60 backdrop-blur-md">
                   <button
                     type="button"
@@ -401,7 +679,7 @@ const Main = () => {
                 </button>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+              <div ref={sheetBodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-4">
                 {menuTab === "explore" ? (
                   <Explore
                     pubKey={normalizedViewAs}
@@ -452,6 +730,16 @@ const Main = () => {
               </div>
             </>
           )}
+        </aside>
+      )}
+
+      {/* Desktop expandable "Viewing as" card (persists on right while browsing users in left ProfileCard!) */}
+      {rootCardOpen && (
+        <aside
+          aria-label="Viewing as follow distances"
+          className="hidden md:flex fixed z-30 right-4 top-[4.75rem] w-[332px] max-h-[calc(100dvh-16rem)] flex-col rounded-2xl bg-[#0d1220]/84 border border-slate-600/55 shadow-2xl backdrop-blur-2xl overflow-hidden"
+        >
+          {renderViewingAsCardContent(() => setRootCardOpen(false))}
         </aside>
       )}
     </div>

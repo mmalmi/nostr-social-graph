@@ -179,6 +179,7 @@ interface NetworkGraphProps {
   onViewAsUser: (pubKey: string) => void;
   onResetToDefault: () => void;
   onClickBackground?: () => void;
+  onLiveCardExpandedChange?: (expanded: boolean) => void;
 }
 
 const NODE_LIMIT_OPTIONS = [1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000] as const;
@@ -213,6 +214,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   onViewAsUser,
   onResetToDefault,
   onClickBackground,
+  onLiveCardExpandedChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -233,6 +235,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [showAvatars, setShowAvatars] = useState(true);
   const [is3D, setIs3D] = useState(false);
   const [liveMode, setLiveMode] = useState<LiveStreamMode>("live");
+  const [liveFeedOpen, setLiveFeedOpen] = useState(true);
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
   const liveFeedSeqRef = useRef(0);
@@ -663,6 +666,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const liveActive = liveMode !== "off";
   const liveConnected =
     (liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0;
+  const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
+  const liveCardExpanded = liveActive && liveFeedOpen && !spotlight && !isEmptyGraph;
+
+  useEffect(() => {
+    onLiveCardExpandedChange?.(liveCardExpanded);
+  }, [liveCardExpanded, onLiveCardExpandedChange]);
 
   const handleSelectWhisperUser = useCallback(
     (pubKey: string, nodeIdx: number) => {
@@ -697,8 +706,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const directionLabel =
     direction === "outbound" ? "Follows" : direction === "mutual" ? "Mutual" : "All links";
 
-  const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
-  const desktopLeftShift = leftPanelOpen ? "md:left-[348px] xl:left-[376px]" : "md:left-4";
   const hideOnMobileSheet = mobileSheetState !== "closed" ? "hidden md:flex" : "flex";
 
   const controlChips = (
@@ -750,32 +757,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         }
       >
         {colorMode === "clusters" ? "Clusters" : "Distance"}
-      </button>
-
-      <button
-        type="button"
-        onClick={cycleLiveMode}
-        className={`${CHIP_BASE} ${
-          liveMode === "p2p"
-            ? "bg-violet-500/24 border-violet-400/55 text-violet-100 hover:bg-violet-500/34"
-            : liveActive
-              ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-100 hover:bg-cyan-500/30"
-              : CHIP_INACTIVE
-        }`}
-        title="Live Nostr activity via nostr-pubsub (click to cycle: Live → All → P2P → Off)"
-      >
-        <span
-          className={`inline-block w-1.5 h-1.5 rounded-full ${
-            !liveActive
-              ? "bg-slate-500"
-              : liveConnected
-                ? liveMode === "p2p"
-                  ? "bg-violet-400 animate-pulse"
-                  : "bg-emerald-400 animate-pulse"
-                : "bg-amber-400 animate-pulse"
-          }`}
-        />
-        <span>{liveButtonLabel}</span>
       </button>
 
       <button
@@ -898,88 +879,183 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       )}
 
-      {/* Compact clickable live activity whisper (pinned while hovered; left-aligned; shifts cleanly around overlay panel) */}
-      {liveActive && !spotlight && !isEmptyGraph && liveFeed.length > 0 && (
+      {/* Collapsible bottom-left Live activity card (aligned to left border; heading toggles open/closed) */}
+      {!spotlight && !isEmptyGraph && (
         <div
           onMouseEnter={handleWhisperMouseEnter}
           onMouseLeave={handleWhisperMouseLeave}
-          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 ${desktopLeftShift} z-20 flex-col items-start text-left gap-1 max-w-[calc(100%-5rem)] md:max-w-[min(460px,calc(100%-440px))] transition-[left] duration-200`}
+          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 md:left-4 z-20 flex-col items-start text-left ${
+            liveActive && liveFeedOpen
+              ? "w-[calc(100vw-5.25rem)] md:w-[320px] xl:w-[348px]"
+              : "w-auto"
+          }`}
         >
-          {liveFeed.map((item, idx) => {
-            const rowOpacity = idx === 0 ? "opacity-95" : idx === 1 ? "opacity-82" : "opacity-65";
-            return (
-              <div
-                key={item.id}
-                className={`inline-flex items-center justify-start text-left gap-1.5 rounded-full bg-[#0c1120]/76 border border-slate-600/55 px-2.5 py-0.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xl transition-opacity max-w-full hover:opacity-100 hover:border-slate-500/80 ${rowOpacity}`}
-                title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
+          <div
+            className={`w-full overflow-hidden border shadow-xl backdrop-blur-xl transition-colors ${
+              liveActive && liveFeedOpen
+                ? "rounded-2xl bg-[#0c1120]/76 border-slate-600/55"
+                : liveMode === "p2p"
+                  ? "rounded-full bg-violet-500/22 border-violet-400/50"
+                  : liveActive
+                    ? "rounded-full bg-cyan-500/18 border-cyan-400/45"
+                    : "rounded-full bg-[#0e1322]/70 border-slate-600/50"
+            }`}
+          >
+            {/* Card heading / collapse toggle */}
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!liveActive) {
+                    setLiveMode("live");
+                    setLiveFeedOpen(true);
+                  } else {
+                    setLiveFeedOpen((v) => !v);
+                  }
+                }}
+                className="flex items-center gap-1.5 min-w-0 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
+                aria-expanded={liveActive && liveFeedOpen}
+                title={
+                  !liveActive
+                    ? "Turn on live Nostr activity"
+                    : liveFeedOpen
+                      ? "Collapse live activity"
+                      : "Expand live activity"
+                }
               >
-                <WhisperEventIcon category={item.category} preview={item.preview} />
+                <span
+                  className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                    !liveActive
+                      ? "bg-slate-500"
+                      : liveConnected
+                        ? liveMode === "p2p"
+                          ? "bg-violet-400 animate-pulse"
+                          : "bg-emerald-400 animate-pulse"
+                        : "bg-amber-400 animate-pulse"
+                  }`}
+                />
+                <span className="truncate">{liveButtonLabel}</span>
+                {liveActive && (
+                  <svg
+                    viewBox="0 0 20 20"
+                    fill="currentColor"
+                    className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+                      liveFeedOpen ? "rotate-0" : "rotate-180"
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <path
+                      fillRule="evenodd"
+                      d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                )}
+              </button>
+
+              {liveActive && liveFeedOpen && (
                 <button
                   type="button"
-                  onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
-                  className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                  onClick={cycleLiveMode}
+                  className="px-2 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-[10.5px] font-medium text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+                  title="Cycle stream source: Live social → All relay events → P2P only → Off"
                 >
-                  <Avatar
-                    width={15}
-                    pubKey={item.srcPubKey}
-                    name={item.srcName}
-                    picture={item.srcPicture ?? undefined}
-                    showBadge={false}
-                    showTooltip={false}
-                  />
-                  <span
-                    className={`truncate max-w-[96px] text-left ${
-                      item.srcIsPlaceholder
-                        ? "italic font-normal text-slate-400"
-                        : "font-medium text-slate-100"
-                    }`}
-                  >
-                    {item.srcName}
-                  </span>
+                  {liveMode === "live"
+                    ? "Social"
+                    : liveMode === "all"
+                      ? "All"
+                      : "P2P"}
                 </button>
-                {item.dstPubKey && item.dstName && item.dstIdx !== undefined && (
-                  <>
-                    <span className="text-slate-500 shrink-0">→</span>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
-                      className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
-                    >
-                      <Avatar
-                        width={15}
-                        pubKey={item.dstPubKey}
-                        name={item.dstName}
-                        picture={item.dstPicture ?? undefined}
-                        showBadge={false}
-                        showTooltip={false}
-                      />
-                      <span
-                        className={`truncate max-w-[96px] text-left ${
-                          item.dstIsPlaceholder
-                            ? "italic font-normal text-slate-400"
-                            : "font-medium text-slate-100"
-                        }`}
+              )}
+            </div>
+
+            {/* Collapsible live event preview list */}
+            {liveActive && liveFeedOpen && (
+              <div className="border-t border-slate-700/50 px-2 py-1 flex flex-col items-stretch text-left gap-0.5">
+                {liveFeed.length === 0 ? (
+                  <div className="px-1 py-1 text-[11px] text-slate-400">
+                    {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
+                  </div>
+                ) : (
+                  liveFeed.map((item, idx) => {
+                    const rowOpacity = idx === 0 ? "opacity-100" : idx === 1 ? "opacity-88" : "opacity-72";
+                    return (
+                      <div
+                        key={item.id}
+                        className={`flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
+                        title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
                       >
-                        {item.dstName}
-                      </span>
-                    </button>
-                  </>
-                )}
-                {item.preview?.text && (
-                  <span className="truncate min-w-0 max-w-[165px] text-left text-[10.5px] text-slate-400 pl-0.5">
-                    {item.preview.text}
-                  </span>
+                        <WhisperEventIcon category={item.category} preview={item.preview} />
+                        <button
+                          type="button"
+                          onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
+                          className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Avatar
+                            width={15}
+                            pubKey={item.srcPubKey}
+                            name={item.srcName}
+                            picture={item.srcPicture ?? undefined}
+                            showBadge={false}
+                            showTooltip={false}
+                          />
+                          <span
+                            className={`truncate max-w-[92px] text-left ${
+                              item.srcIsPlaceholder
+                                ? "italic font-normal text-slate-400"
+                                : "font-medium text-slate-100"
+                            }`}
+                          >
+                            {item.srcName}
+                          </span>
+                        </button>
+                        {item.dstPubKey && item.dstName && item.dstIdx !== undefined && (
+                          <>
+                            <span className="text-slate-500 shrink-0">→</span>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
+                              className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                            >
+                              <Avatar
+                                width={15}
+                                pubKey={item.dstPubKey}
+                                name={item.dstName}
+                                picture={item.dstPicture ?? undefined}
+                                showBadge={false}
+                                showTooltip={false}
+                              />
+                              <span
+                                className={`truncate max-w-[92px] text-left ${
+                                  item.dstIsPlaceholder
+                                    ? "italic font-normal text-slate-400"
+                                    : "font-medium text-slate-100"
+                                }`}
+                              >
+                                {item.dstName}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                        {item.preview?.text && (
+                          <span className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 pl-0.5">
+                            {item.preview.text}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            );
-          })}
+            )}
+          </div>
         </div>
       )}
 
       {/* Click-spotlight directed connection summary pill */}
       {spotlight && !isEmptyGraph && (
         <div
-          className={`${hideOnMobileSheet} absolute bottom-11 left-3 ${desktopLeftShift} z-20 flex-wrap items-center gap-2.5 rounded-2xl bg-[#0d1220]/92 border border-slate-700/85 px-3 py-2 text-xs shadow-2xl backdrop-blur-xl max-w-[calc(100%-5rem)] transition-[left] duration-200`}
+          className={`${hideOnMobileSheet} absolute bottom-11 left-3 md:left-4 z-20 flex-wrap items-center gap-2.5 rounded-2xl bg-[#0d1220]/84 border border-slate-600/60 px-3 py-2 text-xs shadow-2xl backdrop-blur-xl max-w-[calc(100%-5rem)]`}
         >
           <Avatar
             width={26}
@@ -1117,7 +1193,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
       {/* Compact bottom status + keyboard hint */}
       <div
-        className={`${hideOnMobileSheet} pointer-events-none absolute bottom-2.5 left-3 ${desktopLeftShift} right-3 md:right-4 z-10 items-center justify-between gap-2 text-[11px] text-slate-400 transition-[left] duration-200`}
+        className={`${hideOnMobileSheet} pointer-events-none absolute bottom-2.5 left-3 md:left-4 right-3 md:right-4 z-10 items-center justify-between gap-2 text-[11px] text-slate-400`}
       >
         <div className="bg-[#0c1120]/80 px-2.5 py-1 rounded-full border border-slate-800/80 backdrop-blur-sm truncate">
           {meta.nodeCount.toLocaleString()} stars · {formatCompact(meta.edgeCount)} links

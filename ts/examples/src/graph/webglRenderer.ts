@@ -4079,6 +4079,7 @@ export class NetworkGraphRenderer {
         this.lastPointerY = remaining.y;
         return;
       }
+      const wasDragging = this.dragging;
       const wasMoved = this.dragMoved;
       const pressedHit = this.downHitIndex;
       this.dragging = false;
@@ -4088,6 +4089,7 @@ export class NetworkGraphRenderer {
       } catch {
         // ignore
       }
+      if (!wasDragging) return;
       if (!wasMoved) {
         const rect = el.getBoundingClientRect();
         const px = e.clientX - rect.left;
