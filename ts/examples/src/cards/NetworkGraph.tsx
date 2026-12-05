@@ -3,6 +3,7 @@ import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
+import { formatDisplayName } from "../utils/coolName";
 import {
   DISTANCE_PALETTE_CSS,
   EDGE_INCOMING_CSS,
@@ -14,9 +15,38 @@ import {
 } from "../graph/webglRenderer";
 import type {
   LiveActivityStats,
+  LiveEventCategory,
   LiveNostrActivityStream,
   LiveStreamMode,
 } from "../utils/liveActivityStream";
+
+interface LiveWhisperItem {
+  id: number;
+  ts: number;
+  category: LiveEventCategory;
+  srcIdx: number;
+  srcPubKey: string;
+  srcName: string;
+  srcPicture: string | null;
+  dstIdx?: number;
+  dstPubKey?: string;
+  dstName?: string;
+  dstPicture?: string | null;
+}
+
+const LIVE_CATEGORY_META: Record<
+  LiveEventCategory,
+  { glyph: string; color: string; title: string }
+> = {
+  note: { glyph: "", color: "#4df0ff", title: "Note" },
+  zap: { glyph: "⚡", color: "#ffde3d", title: "Zap" },
+  reaction: { glyph: "♥", color: "#ff70a3", title: "Reaction" },
+  repost: { glyph: "↗", color: "#38f2a6", title: "Repost" },
+  other: { glyph: "", color: "#c7adff", title: "Event" },
+};
+
+const LIVE_WHISPER_TTL_MS = 9_000;
+const LIVE_WHISPER_MAX = 3;
 
 interface NetworkGraphProps {
   rootPubKey: string;
@@ -74,6 +104,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [is3D, setIs3D] = useState(true);
   const [liveMode, setLiveMode] = useState<LiveStreamMode>("live");
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
+  const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
+  const liveFeedSeqRef = useRef(0);
   const [paused, setPaused] = useState(false);
   const [settled, setSettled] = useState(false);
   const [extracting, setExtracting] = useState(false);
@@ -206,6 +238,19 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     rendererRef.current?.setShowAvatars(showAvatars);
   }, [showAvatars]);
 
+  // Auto-expire old live whisper items so the corner stays completely empty when quiet
+  useEffect(() => {
+    if (liveFeed.length === 0) return;
+    const timer = setInterval(() => {
+      const cutoff = Date.now() - LIVE_WHISPER_TTL_MS;
+      setLiveFeed((prev) => {
+        const next = prev.filter((item) => item.ts > cutoff);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 1200);
+    return () => clearInterval(timer);
+  }, [liveFeed.length]);
+
   // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) for live star twinkles & mention comets
   useEffect(() => {
     if (!ready) return;
@@ -213,6 +258,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       liveStreamRef.current?.setMode("off");
       rendererRef.current?.clearLiveEffects();
       setLiveStats(null);
+      setLiveFeed([]);
       return;
     }
 
@@ -226,6 +272,50 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       return;
     }
 
+    const pushWhisper = (
+      srcIdx: number,
+      category: LiveEventCategory,
+      dstIdx?: number
+    ) => {
+      const d = graphDataRef.current;
+      if (!d || !d.pubKeys[srcIdx]) return;
+      const srcPubKey = d.pubKeys[srcIdx];
+      const srcName = formatDisplayName(d.names[srcIdx], srcPubKey, d.nip05s[srcIdx]);
+      const srcPicture = d.pictures[srcIdx] ?? null;
+      const hasDst = dstIdx !== undefined && Boolean(d.pubKeys[dstIdx]);
+      const dstPubKey = hasDst ? d.pubKeys[dstIdx!] : undefined;
+      const dstName = hasDst
+        ? formatDisplayName(d.names[dstIdx!], dstPubKey!, d.nip05s[dstIdx!])
+        : undefined;
+      const dstPicture = hasDst ? (d.pictures[dstIdx!] ?? null) : undefined;
+      const now = Date.now();
+      const id = ++liveFeedSeqRef.current;
+
+      setLiveFeed((prev) => {
+        const filtered = prev.filter(
+          (item) =>
+            now - item.ts < LIVE_WHISPER_TTL_MS &&
+            !(item.srcPubKey === srcPubKey && item.dstPubKey === dstPubKey && item.category === category)
+        );
+        return [
+          {
+            id,
+            ts: now,
+            category,
+            srcIdx,
+            srcPubKey,
+            srcName,
+            srcPicture,
+            dstIdx: hasDst ? dstIdx : undefined,
+            dstPubKey,
+            dstName,
+            dstPicture,
+          },
+          ...filtered,
+        ].slice(0, LIVE_WHISPER_MAX);
+      });
+    };
+
     import("../utils/liveActivityStream")
       .then(({ LIVE_CATEGORY_RGB, LiveNostrActivityStream }) => {
         if (cancelled) return;
@@ -233,14 +323,24 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (!stream) {
           stream = new LiveNostrActivityStream({
             onTwinkle: (nodeIdx, category, fromP2P) => {
+              const meta = LIVE_CATEGORY_META[category];
               rendererRef.current?.triggerTwinkle(
                 nodeIdx,
                 LIVE_CATEGORY_RGB[category],
-                fromP2P ? 1.25 : 1.0
+                fromP2P ? 1.25 : 1.0,
+                meta.glyph
               );
+              pushWhisper(nodeIdx, category);
             },
             onMention: (srcIdx, dstIdx, category) => {
-              rendererRef.current?.triggerMention(srcIdx, dstIdx, LIVE_CATEGORY_RGB[category]);
+              const meta = LIVE_CATEGORY_META[category];
+              rendererRef.current?.triggerMention(
+                srcIdx,
+                dstIdx,
+                LIVE_CATEGORY_RGB[category],
+                meta.glyph
+              );
+              pushWhisper(srcIdx, category, dstIdx);
             },
             onStats: (stats) => setLiveStats(stats),
           });
@@ -289,6 +389,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         rendererRef.current?.clearLiveEffects();
         rendererRef.current?.setGraph(payload);
         liveStreamRef.current?.setGraphIndex(payload.pubKeys);
+        setLiveFeed([]);
         setMeta({
           nodeCount: payload.nodeCount,
           edgeCount: payload.edgeCount,
@@ -368,6 +469,16 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const liveActive = liveMode !== "off";
   const liveConnected =
     (liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0;
+
+  const handleSelectWhisperUser = useCallback(
+    (pubKey: string, nodeIdx: number) => {
+      lastGraphClickPubKeyRef.current = pubKey;
+      rendererRef.current?.setSelectedPubKey(pubKey);
+      rendererRef.current?.triggerTwinkle(nodeIdx, [0.95, 0.98, 1.0], 1.0);
+      onSelectRef.current(pubKey);
+    },
+    []
+  );
 
   const directionLabel =
     direction === "outbound" ? "Follows" : direction === "mutual" ? "Mutual" : "All links";
@@ -574,6 +685,65 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Compact clickable live activity whisper (auto-hides when spotlight connections pill is open) */}
+        {liveActive && !spotlight && !isEmptyGraph && liveFeed.length > 0 && (
+          <div className="pointer-events-none absolute bottom-10 left-3 z-20 flex flex-col items-start gap-1 max-w-[calc(100%-24px)]">
+            {liveFeed.map((item, idx) => {
+              const cat = LIVE_CATEGORY_META[item.category];
+              const rowOpacity = idx === 0 ? "opacity-95" : idx === 1 ? "opacity-80" : "opacity-60";
+              return (
+                <div
+                  key={item.id}
+                  className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-slate-950/78 border border-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 shadow-sm backdrop-blur-sm transition-opacity max-w-full ${rowOpacity}`}
+                >
+                  <span
+                    className="shrink-0 leading-none font-semibold"
+                    style={{ color: cat.color }}
+                    title={cat.title}
+                  >
+                    {cat.glyph || "•"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
+                    className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Avatar
+                      width={16}
+                      pubKey={item.srcPubKey}
+                      name={item.srcName}
+                      picture={item.srcPicture ?? undefined}
+                      showBadge={false}
+                      showTooltip={false}
+                    />
+                    <span className="truncate max-w-[115px] font-medium">{item.srcName}</span>
+                  </button>
+                  {item.dstPubKey && item.dstName && item.dstIdx !== undefined && (
+                    <>
+                      <span className="text-slate-500 shrink-0">→</span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
+                        className="inline-flex items-center gap-1 min-w-0 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Avatar
+                          width={16}
+                          pubKey={item.dstPubKey}
+                          name={item.dstName}
+                          picture={item.dstPicture ?? undefined}
+                          showBadge={false}
+                          showTooltip={false}
+                        />
+                        <span className="truncate max-w-[115px] font-medium">{item.dstName}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 

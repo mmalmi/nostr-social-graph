@@ -578,6 +578,8 @@ export class NetworkGraphRenderer {
     g: number;
     b: number;
     scale: number;
+    glyph: string;
+    isMention: boolean;
   }[] = [];
   private activeComets: {
     srcIdx: number;
@@ -588,7 +590,9 @@ export class NetworkGraphRenderer {
     g: number;
     b: number;
     bowSign: number;
+    glyph: string;
   }[] = [];
+  private hadLiveFx = false;
   private twinkleCount = 0;
   private twinklePos = new Float32Array(MAX_LIVE_TWINKLES * 3);
   private twinkleColors = new Float32Array(MAX_LIVE_TWINKLES * 3);
@@ -1044,7 +1048,13 @@ export class NetworkGraphRenderer {
     this.showParticles = show;
   }
 
-  triggerTwinkle(nodeIdx: number, rgb: [number, number, number], scale = 1.0): void {
+  triggerTwinkle(
+    nodeIdx: number,
+    rgb: [number, number, number],
+    scale = 1.0,
+    glyph = "",
+    isMention = false
+  ): void {
     if (!this.data || nodeIdx < 0 || nodeIdx >= this.data.nodeCount) return;
     const now = performance.now();
     for (let i = 0; i < this.activeTwinkles.length; i++) {
@@ -1055,6 +1065,8 @@ export class NetworkGraphRenderer {
         tw.g = rgb[1];
         tw.b = rgb[2];
         tw.scale = Math.max(tw.scale, scale);
+        tw.glyph = glyph || tw.glyph;
+        tw.isMention = tw.isMention || isMention;
         return;
       }
     }
@@ -1064,15 +1076,22 @@ export class NetworkGraphRenderer {
     this.activeTwinkles.push({
       nodeIdx,
       startMs: now,
-      durationMs: 2400,
+      durationMs: 2600,
       r: rgb[0],
       g: rgb[1],
       b: rgb[2],
       scale,
+      glyph,
+      isMention,
     });
   }
 
-  triggerMention(srcIdx: number, dstIdx: number, rgb: [number, number, number]): void {
+  triggerMention(
+    srcIdx: number,
+    dstIdx: number,
+    rgb: [number, number, number],
+    glyph = ""
+  ): void {
     if (
       !this.data ||
       srcIdx < 0 ||
@@ -1097,8 +1116,9 @@ export class NetworkGraphRenderer {
       g: rgb[1],
       b: rgb[2],
       bowSign,
+      glyph,
     });
-    this.triggerTwinkle(srcIdx, rgb, 0.85);
+    this.triggerTwinkle(srcIdx, rgb, 0.9, glyph, true);
   }
 
   clearLiveEffects(): void {
@@ -1107,6 +1127,7 @@ export class NetworkGraphRenderer {
     this.twinkleCount = 0;
     this.cometHeadCount = 0;
     this.cometTailVertCount = 0;
+    this.labelsDirty = true;
   }
 
   private updateLiveEffects(nowMs: number): void {
@@ -1125,7 +1146,7 @@ export class NetworkGraphRenderer {
       const c = this.activeComets[i];
       const rawT = (nowMs - c.startMs) / c.durationMs;
       if (rawT >= 1.0) {
-        this.triggerTwinkle(c.dstIdx, [c.r, c.g, c.b], 1.15);
+        this.triggerTwinkle(c.dstIdx, [c.r, c.g, c.b], 1.15, c.glyph, true);
         this.activeComets.splice(i, 1);
         continue;
       }
@@ -1798,11 +1819,19 @@ export class NetworkGraphRenderer {
 
     this.projectSingleNode(this.data.rootIndex, hw, hh, pointScale3D, scale2D);
     if (this.hoveredIndex >= 0) this.projectSingleNode(this.hoveredIndex, hw, hh, pointScale3D, scale2D);
+    if (this.selectedIndex >= 0) this.projectSingleNode(this.selectedIndex, hw, hh, pointScale3D, scale2D);
     if (this.spotlightIndex >= 0) {
       this.projectSingleNode(this.spotlightIndex, hw, hh, pointScale3D, scale2D);
       for (const nb of this.spotlightNeighbors) {
         this.projectSingleNode(nb, hw, hh, pointScale3D, scale2D);
       }
+    }
+    for (let i = 0; i < this.activeTwinkles.length; i++) {
+      this.projectSingleNode(this.activeTwinkles[i].nodeIdx, hw, hh, pointScale3D, scale2D);
+    }
+    for (let i = 0; i < this.activeComets.length; i++) {
+      this.projectSingleNode(this.activeComets[i].srcIdx, hw, hh, pointScale3D, scale2D);
+      this.projectSingleNode(this.activeComets[i].dstIdx, hw, hh, pointScale3D, scale2D);
     }
     for (let i = 0; i < this.topLabelIndices.length; i++) {
       this.projectSingleNode(this.topLabelIndices[i], hw, hh, pointScale3D, scale2D);
@@ -2281,7 +2310,7 @@ export class NetworkGraphRenderer {
     ctx.restore();
   }
 
-  private renderOverlay(dtSec = 0.016): void {
+  private renderOverlay(dtSec = 0.016, nowMs = performance.now()): void {
     const ctx = this.ctx2d;
     if (this.gl) {
       ctx.clearRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
@@ -2292,6 +2321,45 @@ export class NetworkGraphRenderer {
     const N = data.nodeCount;
     const lerpK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 14);
     let anyAvatarAnimating = false;
+
+    // Collect currently active live twinkle & mention actors for smooth blooming avatars + fading pills
+    interface LiveActorVisual {
+      idx: number;
+      alpha: number;
+      css: string;
+      glyph: string;
+      isMention: boolean;
+      startMs: number;
+    }
+    const liveActors = new Map<number, LiveActorVisual>();
+    if (this.spotlightIndex === -1 && this.activeTwinkles.length > 0) {
+      for (let i = 0; i < this.activeTwinkles.length; i++) {
+        const tw = this.activeTwinkles[i];
+        const age = (nowMs - tw.startMs) / tw.durationMs;
+        if (age < 0 || age >= 1) continue;
+        // Fast fade-in (0..0.12), hold bright (0.12..0.68), smooth fade-out (0.68..1.0)
+        const env =
+          age < 0.12
+            ? age / 0.12
+            : age > 0.68
+              ? Math.max(0, (1 - age) / 0.32)
+              : 1.0;
+        const alpha = env * env * (3 - 2 * env);
+        if (alpha < 0.03) continue;
+        const css = `rgb(${Math.round(tw.r * 255)}, ${Math.round(tw.g * 255)}, ${Math.round(tw.b * 255)})`;
+        const existing = liveActors.get(tw.nodeIdx);
+        if (!existing || tw.startMs > existing.startMs) {
+          liveActors.set(tw.nodeIdx, {
+            idx: tw.nodeIdx,
+            alpha,
+            css,
+            glyph: tw.glyph,
+            isMention: tw.isMention,
+            startMs: tw.startMs,
+          });
+        }
+      }
+    }
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
@@ -2423,14 +2491,23 @@ export class NetworkGraphRenderer {
         candidates.push({ idx, score, radius: drawR, fade, z: sz });
       };
 
-      // Do not pop open hidden avatars merely on star hover; show avatars via zoom, selection, & spotlight
+      // Do not pop open hidden avatars merely on star hover; show avatars via zoom, selection, spotlight, & live twinkles
       if (this.spotlightIndex >= 0) {
         considerNode(this.spotlightIndex, 1.0, 950);
         for (const nb of this.spotlightNeighbors) {
           if (nb !== this.spotlightIndex) considerNode(nb, 0.92, 260);
         }
-      } else if (this.selectedIndex >= 0) {
-        considerNode(this.selectedIndex, 1.0, 920);
+      } else {
+        if (this.selectedIndex >= 0) {
+          considerNode(this.selectedIndex, 1.0, 920);
+        }
+        if (liveActors.size > 0) {
+          const sortedLive = Array.from(liveActors.values()).sort((a, b) => b.startMs - a.startMs);
+          for (let i = 0; i < sortedLive.length && i < 16; i++) {
+            const la = sortedLive[i];
+            considerNode(la.idx, la.alpha * 0.96, (la.isMention ? 460 : 340) - i * 4);
+          }
+        }
       }
       considerNode(data.rootIndex, zoomRatio > 1.2 ? smoothstep(1.2, 1.75, zoomRatio) : 0, 500);
 
@@ -2585,16 +2662,29 @@ export class NetworkGraphRenderer {
         ctx.drawImage(img, sx - radius, sy - radius, radius * 2, radius * 2);
         ctx.restore();
 
-        // Subtle cluster/distance colored ring preserving cluster identity
+        // Subtle cluster/distance colored ring preserving cluster identity (or event-colored ring for blooming live avatars)
+        const liveVis = liveActors.get(idx);
         ctx.beginPath();
         ctx.arc(sx, sy, radius, 0, Math.PI * 2);
         ctx.strokeStyle =
           isSpotlight || isHovered || isActiveUser
             ? "#ffffff"
-            : isRoot
-              ? DISTANCE_PALETTE_CSS[0]
-              : this.nodeColorCss(idx);
-        ctx.lineWidth = isSpotlight ? 2.4 : isActiveUser ? 2.2 : isHovered ? 2.0 : isRoot ? 2.1 : 1.4;
+            : liveVis
+              ? liveVis.css
+              : isRoot
+                ? DISTANCE_PALETTE_CSS[0]
+                : this.nodeColorCss(idx);
+        ctx.lineWidth = isSpotlight
+          ? 2.4
+          : isActiveUser
+            ? 2.2
+            : liveVis
+              ? 2.0
+              : isHovered
+                ? 2.0
+                : isRoot
+                  ? 2.1
+                  : 1.4;
         ctx.stroke();
 
         ctx.restore();
@@ -2673,7 +2763,7 @@ export class NetworkGraphRenderer {
         if (screenClusterR > this.width * 0.44) continue;
         if (sx < 40 || sx > this.width - 40 || sy < 24 || sy > this.height - 44) continue;
 
-        const title = `${info.label} · ${info.size}`;
+        const title = info.label;
         let tw = this.labelWidthCache.get(`c:${title}`);
         if (tw === undefined) {
           tw = ctx.measureText(title).width;
@@ -2683,7 +2773,7 @@ export class NetworkGraphRenderer {
 
         const boxW = tw + 20;
         const boxH = 20;
-        const boxX = sx - boxW * 0.5;
+        const boxX = Math.max(10, Math.min(this.width - boxW - 10, sx - boxW * 0.5));
         const boxY = Math.max(14, sy - Math.min(screenClusterR * 0.52, 68) - boxH * 0.5);
 
         let overlaps = false;
@@ -2725,13 +2815,19 @@ export class NetworkGraphRenderer {
     ctx.font = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     ctx.textBaseline = "middle";
 
-    const tryDrawLabel = (idx: number, priority: boolean) => {
-      if (idx < 0 || idx >= N) return;
+    const drawnLabelIndices = new Set<number>();
+
+    const tryDrawLabel = (
+      idx: number,
+      priority: boolean,
+      liveOverlay?: { alpha: number; css: string; glyph: string }
+    ): boolean => {
+      if (idx < 0 || idx >= N || drawnLabelIndices.has(idx)) return false;
       const sz = this.screenZ[idx];
-      if (sz < -1 || sz > 1) return;
+      if (sz < -1 || sz > 1) return false;
       const sx = this.screenX[idx];
       const sy = this.screenY[idx];
-      if (sx < 16 || sx > this.width - 16 || sy < 16 || sy > this.height - 16) return;
+      if (sx < 16 || sx > this.width - 16 || sy < 16 || sy > this.height - 16) return false;
 
       const rawLabel = formatDisplayName(data.names[idx], data.pubKeys[idx], data.nip05s[idx]);
       const label = truncateCodePoints(rawLabel, 22);
@@ -2749,7 +2845,7 @@ export class NetworkGraphRenderer {
         this.spotlightIndex >= 0 && idx !== this.spotlightIndex
           ? this.spotlightNeighborDir.get(idx)
           : undefined;
-      const relGlyph = rel === 1 ? "↔" : rel === 2 ? "→" : rel === 3 ? "←" : "";
+      const relGlyph = rel === 1 ? "↔" : rel === 2 ? "→" : rel === 3 ? "←" : liveOverlay?.glyph || "";
       const relColor =
         rel === 1
           ? EDGE_MUTUAL_CSS
@@ -2757,11 +2853,11 @@ export class NetworkGraphRenderer {
             ? EDGE_OUTGOING_CSS
             : rel === 3
               ? EDGE_INCOMING_CSS
-              : "";
+              : liveOverlay?.css || "";
       const relSpace = relGlyph ? 14 : 0;
 
-      // Show a crisp small circular avatar inside the name pill unless a full zoomed-in avatar is already right beside it
-      const showMiniAvatar = this.showAvatars && Boolean(pic) && drawnR < 11;
+      // Show a crisp small circular avatar inside the name pill unless a full zoomed-in/blooming avatar is already right beside it
+      const showMiniAvatar = this.showAvatars && Boolean(pic) && drawnR < 10;
       const miniImg = showMiniAvatar && pic ? this.avatarCache.getOrLoad(pic, priority ? 880 : 220) : null;
 
       const anchorR = drawnR > 0 ? drawnR : this.screenR[idx];
@@ -2778,16 +2874,22 @@ export class NetworkGraphRenderer {
         for (let i = 0; i < placed.length; i++) {
           const [px, py, pw, ph] = placed[i];
           if (boxX < px + pw + 4 && boxX + boxW + 4 > px && boxY < py + ph + 3 && boxY + boxH + 3 > py) {
-            return;
+            return false;
           }
         }
       }
       placed.push([boxX, boxY, boxW, boxH]);
+      drawnLabelIndices.add(idx);
       this.drawnLabelBoxes.push({ x: boxX, y: boxY, w: boxW, h: boxH, idx });
 
       const isLabelHovered = idx === this.hoveredIndex;
       const isSelectedPill = idx === this.selectedIndex && this.spotlightIndex === -1;
       const accentColor = relColor || this.nodeColorCss(idx);
+
+      ctx.save();
+      if (liveOverlay && !isLabelHovered) {
+        ctx.globalAlpha = Math.max(0.08, liveOverlay.alpha * 0.94);
+      }
 
       ctx.fillStyle = isLabelHovered
         ? "rgba(24, 34, 64, 0.96)"
@@ -2795,7 +2897,9 @@ export class NetworkGraphRenderer {
           ? "rgba(18, 26, 50, 0.95)"
           : priority
             ? "rgba(13, 18, 34, 0.90)"
-            : "rgba(10, 14, 26, 0.78)";
+            : liveOverlay
+              ? "rgba(10, 15, 29, 0.86)"
+              : "rgba(10, 14, 26, 0.78)";
       ctx.beginPath();
       ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
       ctx.fill();
@@ -2806,7 +2910,7 @@ export class NetworkGraphRenderer {
         ctx.stroke();
       } else if (priority || relColor) {
         ctx.strokeStyle = accentColor;
-        ctx.lineWidth = rel === 1 ? 1.25 : 1.0;
+        ctx.lineWidth = rel === 1 ? 1.25 : 1.05;
         ctx.stroke();
       } else {
         ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
@@ -2832,11 +2936,11 @@ export class NetworkGraphRenderer {
           ctx.stroke();
         } else {
           ctx.fillStyle = accentColor;
-          ctx.globalAlpha = 0.75;
+          ctx.globalAlpha = (liveOverlay ? liveOverlay.alpha : 1) * 0.75;
           ctx.beginPath();
           ctx.arc(avX, avY, 4.5, 0, Math.PI * 2);
           ctx.fill();
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = liveOverlay && !isLabelHovered ? Math.max(0.08, liveOverlay.alpha * 0.94) : 1;
         }
       }
 
@@ -2847,6 +2951,8 @@ export class NetworkGraphRenderer {
 
       ctx.fillStyle = isLabelHovered || priority ? "#ffffff" : "rgba(235, 242, 255, 0.92)";
       ctx.fillText(label, boxX + padLeft, ly + 0.5);
+      ctx.restore();
+      return true;
     };
 
     if (this.spotlightIndex >= 0) {
@@ -2873,6 +2979,21 @@ export class NetworkGraphRenderer {
         const idx = this.topLabelIndices[i];
         if (idx === data.rootIndex) continue;
         tryDrawLabel(idx, false);
+      }
+      // Show up to 3 brief, collision-free clickable pills for active live twinkle/mention actors
+      if (liveActors.size > 0) {
+        const maxLivePills = this.width < 640 ? 2 : 3;
+        const liveRanked = Array.from(liveActors.values()).sort((a, b) => {
+          if (a.isMention !== b.isMention) return a.isMention ? -1 : 1;
+          return b.startMs - a.startMs;
+        });
+        let drawnLive = 0;
+        for (let i = 0; i < liveRanked.length && drawnLive < maxLivePills; i++) {
+          const la = liveRanked[i];
+          if (tryDrawLabel(la.idx, false, { alpha: la.alpha, css: la.css, glyph: la.glyph })) {
+            drawnLive++;
+          }
+        }
       }
     }
 
@@ -2972,9 +3093,17 @@ export class NetworkGraphRenderer {
           this.autoRotate &&
           this.hoveredIndex === -1 &&
           this.hoveredClusterId === -1 &&
+          this.selectedIndex === -1 &&
           this.spotlightIndex === -1);
 
-      if (cameraMoving || this.gpuBuffersDirty || this.labelsDirty || this.animatingAvatars) {
+      if (
+        cameraMoving ||
+        this.gpuBuffersDirty ||
+        this.labelsDirty ||
+        this.animatingAvatars ||
+        hasLiveFx ||
+        this.hadLiveFx
+      ) {
         this.updateCameraMatrix();
         if (this.gl && this.data.nodeCount > 15_000) {
           this.projectOverlaySubset();
@@ -2987,14 +3116,15 @@ export class NetworkGraphRenderer {
       if (this.gl) {
         this.renderWebGL((now - this.startTime) * 0.001);
         if (this.labelsDirty) {
-          this.renderOverlay(dtSec);
+          this.renderOverlay(dtSec, now);
           this.labelsDirty = false;
         }
-      } else if (this.labelsDirty || hasLiveFx) {
+      } else if (this.labelsDirty || hasLiveFx || this.hadLiveFx) {
         this.renderCanvas2DFallback();
-        this.renderOverlay(dtSec);
+        this.renderOverlay(dtSec, now);
         this.labelsDirty = false;
       }
+      this.hadLiveFx = hasLiveFx;
 
       this.fpsFrames++;
       if (now - this.fpsLastCheck >= 600) {
