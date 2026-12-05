@@ -12,6 +12,7 @@ import {
 } from "../examples/src/graph/palette";
 import {
   extractEventPreview,
+  isEventRelevantToGraph,
   parseBolt11Sats,
 } from "../examples/src/utils/liveActivityStream";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
@@ -203,5 +204,66 @@ describe("CompactSocialGraph sorted relation pagination", () => {
       g.strOf(id)
     );
     expect(rootFollows).toEqual([d1Popular, d1Small]);
+  });
+});
+
+describe("isEventRelevantToGraph pre-verification filter", () => {
+  const inGraphA = "a".repeat(64);
+  const inGraphB = "b".repeat(64);
+  const stranger = "c".repeat(64);
+  const lnurlServer = "d".repeat(64);
+  const index = new Map<string, number>([
+    [inGraphA, 0],
+    [inGraphB, 1],
+  ]);
+
+  it("rejects all events when graph index is empty", () => {
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: inGraphA, tags: [] }, new Map())
+    ).toBe(false);
+  });
+
+  it("accepts in-graph authors and #p mentions, rejects unrelated events and stranger kind 0", () => {
+    expect(isEventRelevantToGraph({ kind: 1, pubkey: inGraphA, tags: [] }, index)).toBe(true);
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: stranger, tags: [["p", inGraphB]] }, index)
+    ).toBe(true);
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: stranger, tags: [["p", lnurlServer]] }, index)
+    ).toBe(false);
+    // Kind 0 profile updates only apply to the author, not #p tags.
+    expect(
+      isEventRelevantToGraph({ kind: 0, pubkey: stranger, tags: [["p", inGraphA]] }, index)
+    ).toBe(false);
+    expect(isEventRelevantToGraph({ kind: 0, pubkey: inGraphA, tags: [] }, index)).toBe(true);
+  });
+
+  it("checks NIP-57 zapper P tag and description pubkey for kind 9735 receipts", () => {
+    expect(
+      isEventRelevantToGraph(
+        { kind: 9735, pubkey: lnurlServer, tags: [["P", inGraphA]] },
+        index
+      )
+    ).toBe(true);
+    expect(
+      isEventRelevantToGraph(
+        {
+          kind: 9735,
+          pubkey: lnurlServer,
+          tags: [["description", JSON.stringify({ pubkey: inGraphB })]],
+        },
+        index
+      )
+    ).toBe(true);
+    expect(
+      isEventRelevantToGraph(
+        {
+          kind: 9735,
+          pubkey: lnurlServer,
+          tags: [["description", JSON.stringify({ pubkey: stranger })]],
+        },
+        index
+      )
+    ).toBe(false);
   });
 });

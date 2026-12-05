@@ -9,7 +9,7 @@ import {
   type RuntimeSource,
   type RuntimeSubscription,
 } from "nostr-pubsub";
-import { verifyEvent as verifyNostrEventFast, warmupVerifier } from "nostr-pubsub/verify";
+import { warmupVerifier } from "nostr-pubsub/verify";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { ProfileEntry } from "../worker/protocol";
 
@@ -364,6 +364,66 @@ export function extractEventActors(ev: Pick<NostrEvent, "kind" | "pubkey" | "tag
   return { sender, mentions };
 }
 
+/**
+ * Zero-allocation pre-verification relevance check for `NostrRuntimeOptions.beforeVerify`.
+ * Rejects out-of-graph events before event cloning, hashing, or Schnorr signature verification.
+ */
+export function isEventRelevantToGraph(
+  ev: Pick<NostrEvent, "kind" | "pubkey" | "tags">,
+  pubKeyToIndex: ReadonlyMap<string, number>
+): boolean {
+  if (pubKeyToIndex.size === 0) return false;
+  const rawPubkey = typeof ev.pubkey === "string" ? ev.pubkey : "";
+  if (rawPubkey.length === 64) {
+    const pk = pubKeyToIndex.has(rawPubkey) ? rawPubkey : rawPubkey.toLowerCase();
+    if (ev.kind !== 9735 && pubKeyToIndex.has(pk)) return true;
+  }
+  // Kind 0 profile metadata only updates the author's own profile in the graph.
+  if (ev.kind === 0) return false;
+
+  const tags = Array.isArray(ev.tags) ? ev.tags : null;
+  if (!tags) return false;
+
+  let sawZapSender = false;
+  let zapDescription: string | undefined;
+  for (let i = 0; i < tags.length; i++) {
+    const t = tags[i];
+    if (!Array.isArray(t) || t.length < 2 || typeof t[1] !== "string") continue;
+    const tagName = t[0];
+    if (tagName === "p" && t[1].length === 64) {
+      if (pubKeyToIndex.has(t[1]) || pubKeyToIndex.has(t[1].toLowerCase())) return true;
+    } else if (ev.kind === 9735) {
+      if (!sawZapSender && tagName === "P" && t[1].length === 64 && HEX_64.test(t[1])) {
+        sawZapSender = true;
+        if (pubKeyToIndex.has(t[1]) || pubKeyToIndex.has(t[1].toLowerCase())) return true;
+      } else if (zapDescription === undefined && tagName === "description" && t[1].length < 16_000) {
+        zapDescription = t[1];
+      }
+    }
+  }
+
+  if (ev.kind === 9735 && !sawZapSender) {
+    if (zapDescription !== undefined) {
+      try {
+        const parsed = JSON.parse(zapDescription) as { pubkey?: unknown };
+        if (typeof parsed.pubkey === "string" && parsed.pubkey.length === 64 && HEX_64.test(parsed.pubkey)) {
+          if (pubKeyToIndex.has(parsed.pubkey) || pubKeyToIndex.has(parsed.pubkey.toLowerCase())) {
+            return true;
+          }
+          return false;
+        }
+      } catch {
+        // ignore malformed zap description
+      }
+    }
+    if (rawPubkey.length === 64) {
+      return pubKeyToIndex.has(rawPubkey) || pubKeyToIndex.has(rawPubkey.toLowerCase());
+    }
+  }
+
+  return false;
+}
+
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -441,25 +501,12 @@ export class LiveNostrActivityStream {
     const useRelays = this.mode === "live" || this.mode === "all";
     const relays = useRelays ? [...LIVE_NOSTR_RELAYS] : [];
 
-    // Graph-aware verifier: reject irrelevant out-of-graph events in O(1) before crypto,
-    // and cryptographically verify every event that will actually render on the galaxy.
+    // Graph-aware pre-verification filter: reject out-of-graph events in O(1) before
+    // event cloning, hashing, or Schnorr verification; accepted events still undergo full
+    // freestanding WASM signature verification in NostrRuntime.
     const runtime = new NostrRuntime({
       relays,
-      verifyEvent: (ev) => {
-        if (this.pubKeyToIndex.size === 0) return false;
-        const { sender, mentions } = extractEventActors(ev);
-        let relevant = Boolean(sender && this.pubKeyToIndex.has(sender));
-        if (!relevant) {
-          for (let i = 0; i < mentions.length; i++) {
-            if (this.pubKeyToIndex.has(mentions[i])) {
-              relevant = true;
-              break;
-            }
-          }
-        }
-        if (!relevant) return false;
-        return verifyNostrEventFast(ev);
-      },
+      beforeVerify: (ev) => isEventRelevantToGraph(ev, this.pubKeyToIndex),
       maxSeenEventsPerSubscription: MAX_SEEN_IDS,
       onError: () => {
         // Non-fatal relay disconnects are expected on public Nostr relays
