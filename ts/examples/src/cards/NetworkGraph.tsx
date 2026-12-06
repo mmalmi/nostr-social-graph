@@ -4,6 +4,12 @@ import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
+import {
+  GLASS_PILL_BASE,
+  GLASS_PILL_IDLE,
+  GlassCheckboxChip,
+  GlassSelect,
+} from "../ui/GlassControls";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { requestMissingProfiles } from "../utils/liveNostr";
@@ -202,12 +208,16 @@ function formatCompact(n: number): string {
   return String(n);
 }
 
-const CHIP_BASE =
-  "shrink-0 whitespace-nowrap h-9 md:h-11 px-3.5 rounded-full text-xs font-medium border shadow-xl backdrop-blur-xl transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5";
-const CHIP_INACTIVE =
-  "bg-[#0e1322]/74 border-slate-600/55 text-slate-200 hover:bg-slate-800/75 hover:border-slate-500/70 hover:text-white";
-const CHIP_SELECT =
-  "appearance-none shrink-0 h-9 md:h-11 pl-3.5 pr-7 rounded-full text-xs font-medium bg-[#0e1322]/74 border border-slate-600/55 text-slate-200 hover:bg-slate-800/75 hover:border-slate-500/70 shadow-xl backdrop-blur-xl focus:outline-none focus:border-violet-400/70 transition-colors cursor-pointer";
+const DIRECTION_OPTIONS: readonly { value: GraphDirection; label: string }[] = [
+  { value: "outbound", label: "Follows" },
+  { value: "mutual", label: "Mutual" },
+  { value: "all", label: "All links" },
+];
+
+const COLOR_MODE_OPTIONS: readonly { value: GraphColorMode; label: string }[] = [
+  { value: "clusters", label: "Clusters" },
+  { value: "distance", label: "Distance" },
+];
 
 const NetworkGraph: React.FC<NetworkGraphProps> = ({
   rootPubKey,
@@ -677,12 +687,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     setNodeLimit(nextLimit);
   }, []);
 
-  const cycleDirection = useCallback(() => {
-    setDirection((prev) =>
-      prev === "outbound" ? "mutual" : prev === "mutual" ? "all" : "outbound"
-    );
-  }, []);
-
   const liveActive = liveFeedOpen;
   const liveConnected =
     liveActive && ((liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0);
@@ -715,9 +719,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     whisperHoveredRef.current = false;
   }, []);
 
-  const directionLabel =
-    direction === "outbound" ? "Follows" : direction === "mutual" ? "Mutual" : "All links";
-
   const hideOnMobileSheet = mobileSheetState !== "closed" ? "hidden md:flex" : "flex";
 
   const availableDegrees = (() => {
@@ -733,127 +734,89 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     ? showDistance
     : availableDegrees[availableDegrees.length - 1];
 
+  const degreeOptions = availableDegrees.map((d) => ({
+    value: d,
+    label: `${d}°`,
+    meta: meta.userCountByDistance[d] ? formatCompact(meta.userCountByDistance[d]) : undefined,
+  }));
+
+  const nodeLimitOptions = NODE_LIMIT_OPTIONS.map((opt) => ({
+    value: opt,
+    label: formatCompact(opt),
+  }));
+
   const controlChips = (
     <>
-      <div className="relative inline-flex items-center shrink-0">
-        <select
-          aria-label="Follow distance limit"
-          value={effectiveDegree}
-          onChange={(e) => setShowDistance(Number(e.target.value))}
-          className={CHIP_SELECT}
-          title="Maximum follow distance from current root"
-        >
-          {availableDegrees.map((d) => (
-            <option key={d} value={d} className="bg-slate-900 text-slate-100">
-              {d}°
-            </option>
-          ))}
-        </select>
-        <svg
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          className="pointer-events-none absolute right-2.5 w-3.5 h-3.5 text-slate-400"
-          aria-hidden="true"
-        >
-          <path
-            fillRule="evenodd"
-            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-            clipRule="evenodd"
-          />
-        </svg>
-      </div>
+      <GlassSelect
+        ariaLabel="Follow distance limit"
+        title="Maximum follow distance from current root"
+        value={effectiveDegree}
+        options={degreeOptions}
+        onChange={setShowDistance}
+        minMenuWidth={128}
+      />
 
-      <div className="relative inline-flex items-center shrink-0">
-        <select
-          aria-label="Node render limit"
-          value={nodeLimit}
-          onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
-          className={CHIP_SELECT}
-          title="Maximum visible stars"
-        >
-          {NODE_LIMIT_OPTIONS.map((opt) => (
-            <option key={opt} value={opt} className="bg-slate-900 text-slate-100">
-              {formatCompact(opt)}
-            </option>
-          ))}
-        </select>
-        <svg
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          className="pointer-events-none absolute right-2.5 w-3.5 h-3.5 text-slate-400"
-          aria-hidden="true"
-        >
-          <path
-            fillRule="evenodd"
-            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-            clipRule="evenodd"
-          />
-        </svg>
-      </div>
+      <GlassSelect
+        ariaLabel="Node render limit"
+        title="Maximum visible stars"
+        value={nodeLimit}
+        options={nodeLimitOptions}
+        onChange={handleNodeLimitChange}
+        minMenuWidth={108}
+      />
 
-      <button
-        type="button"
-        onClick={() => setColorMode((m) => (m === "clusters" ? "distance" : "clusters"))}
-        className={`${CHIP_BASE} ${
-          colorMode === "clusters"
-            ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-100 hover:bg-emerald-500/30"
-            : "bg-sky-500/20 border-sky-400/50 text-sky-100 hover:bg-sky-500/30"
-        }`}
-        title={
-          colorMode === "clusters"
-            ? "Colored by community cluster (brightness = follow distance). Click for pure follow-distance colors."
-            : "Colored by follow distance from root. Click for community clusters."
-        }
-      >
-        {colorMode === "clusters" ? "Clusters" : "Distance"}
-      </button>
+      <GlassSelect
+        ariaLabel="Link filter"
+        title="Visible follow link type"
+        value={direction}
+        options={DIRECTION_OPTIONS}
+        onChange={setDirection}
+        minMenuWidth={124}
+      />
 
-      <button
-        type="button"
-        onClick={() => setIs3D((v) => !v)}
-        className={`${CHIP_BASE} ${
-          is3D
-            ? "bg-violet-500/26 border-violet-400/55 text-violet-100 hover:bg-violet-500/36"
-            : CHIP_INACTIVE
-        }`}
+      <GlassSelect
+        ariaLabel="Color mode"
+        title="Node coloring mode"
+        value={colorMode}
+        options={COLOR_MODE_OPTIONS}
+        onChange={setColorMode}
+        minMenuWidth={124}
+      />
+
+      <GlassCheckboxChip
+        label="3D"
+        checked={is3D}
+        onToggle={() => setIs3D((v) => !v)}
         title={
           is3D
             ? "Switch to 2D map view (pan & zoom to cursor)"
             : "Switch to 3D free-fly view (scroll to fly, drag to look, WASD/QE)"
         }
-      >
-        {is3D ? "3D" : "2D"}
-      </button>
+      />
 
-      <button
-        type="button"
-        onClick={cycleDirection}
-        className={`${CHIP_BASE} ${CHIP_INACTIVE}`}
-        title="Cycle edge filter: Follows / Mutual / All links"
-      >
-        {directionLabel}
-      </button>
-
-      <button
-        type="button"
-        onClick={() => setShowAvatars((v) => !v)}
-        className={`${CHIP_BASE} ${
-          showAvatars
-            ? "bg-sky-500/18 border-sky-400/45 text-sky-100 hover:bg-sky-500/28"
-            : CHIP_INACTIVE
-        }`}
+      <GlassCheckboxChip
+        label="Avatars"
+        checked={showAvatars}
+        onToggle={() => setShowAvatars((v) => !v)}
         title="Cross-fade stars into round avatars when zooming in"
-      >
-        Avatars
-      </button>
+      />
 
       <button
         type="button"
         onClick={() => setPaused((v) => !v)}
-        className={`${CHIP_BASE} ${CHIP_INACTIVE}`}
+        className={`${GLASS_PILL_BASE} ${GLASS_PILL_IDLE}`}
         title={paused ? "Resume force layout" : "Pause force layout"}
       >
-        {paused ? "Play" : settled ? "Settled" : "Pause"}
+        {paused ? (
+          <svg viewBox="0 0 16 16" fill="currentColor" className="w-3 h-3 shrink-0" aria-hidden="true">
+            <path d="M3 3.732a1.5 1.5 0 0 1 2.305-1.265l6.706 4.267a1.5 1.5 0 0 1 0 2.531l-6.706 4.268A1.5 1.5 0 0 1 3 12.267V3.732Z" />
+          </svg>
+        ) : !settled ? (
+          <svg viewBox="0 0 16 16" fill="currentColor" className="w-3 h-3 shrink-0" aria-hidden="true">
+            <path d="M4.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5v-11a.5.5 0 0 0-.5-.5h-2ZM9.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5v-11a.5.5 0 0 0-.5-.5h-2Z" />
+          </svg>
+        ) : null}
+        <span>{paused ? "Play" : settled ? "Settled" : "Pause"}</span>
       </button>
     </>
   );
