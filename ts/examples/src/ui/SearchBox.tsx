@@ -242,11 +242,6 @@ function SearchBox({
                         followedByFriendsCount={result.followedByFriendsCount}
                       />
                     </div>
-                    {result.nip05 && (
-                      <div className="text-xs text-slate-400 truncate">
-                        {result.nip05}
-                      </div>
-                    )}
                   </div>
                 </div>
                 <div className="text-right text-[11px] text-slate-400 shrink-0">

@@ -229,9 +229,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
                 lookupIfMissing={displaySummary !== null}
               />
             </div>
-            <div className="text-xs text-slate-400 truncate min-h-[16px]">
-              {displaySummary?.profile.nip05 || ""}
-            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
