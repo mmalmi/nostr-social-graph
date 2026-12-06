@@ -288,11 +288,14 @@ test.describe("examples web app E2E", () => {
     await expect(page.locator("ul li").first()).toBeVisible({ timeout: 5_000 });
     await searchInput.press("Escape");
 
-    // SignInModal opens cleanly
+    // SignInModal opens cleanly and prompt links switch modes like the buttons below
     await page.click('[data-testid="topbar-sign-in"]');
-    await expect(page.locator('[role="dialog"][aria-modal="true"] h2')).toHaveText(
-      "Join the party"
-    );
+    const signInDialog = page.locator('[role="dialog"][aria-modal="true"]');
+    await expect(signInDialog.locator("h2")).toHaveText("Join the party");
+    await signInDialog.getByRole("button", { name: "Already have a profile?" }).click();
+    await expect(signInDialog.locator("h2")).toHaveText("Sign in");
+    await signInDialog.getByRole("button", { name: "Don't have a profile?" }).click();
+    await expect(signInDialog.locator("h2")).toHaveText("Join the party");
     await page.keyboard.press("Escape");
 
     // Side menu & all 5 subpages

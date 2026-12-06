@@ -454,7 +454,13 @@
           {/if}
 
           <div class="mt-1 w-full flex flex-col items-center gap-2.5 border-t border-slate-800/90 pt-4">
-            <span class="text-xs text-slate-400">Don't have a profile?</span>
+            <button
+              type="button"
+              onclick={() => switchMode("create-profile")}
+              class="text-xs text-slate-400 hover:text-slate-200 hover:underline transition-colors cursor-pointer"
+            >
+              Don't have a profile?
+            </button>
             <button
               type="button"
               data-testid="open-create-profile"
@@ -513,7 +519,13 @@
             </button>
           </form>
           <div class="mt-1 w-full flex flex-col items-center gap-2.5 border-t border-slate-800/90 pt-4">
-            <span class="text-xs text-slate-400">Already have a profile?</span>
+            <button
+              type="button"
+              onclick={() => switchMode("sign-in")}
+              class="text-xs text-slate-400 hover:text-slate-200 hover:underline transition-colors cursor-pointer"
+            >
+              Already have a profile?
+            </button>
             <button
               type="button"
               data-testid="open-sign-in"
