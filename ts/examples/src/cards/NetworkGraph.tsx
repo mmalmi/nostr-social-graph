@@ -12,6 +12,7 @@ import {
 } from "../ui/GlassControls";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
+import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
 import { requestMissingProfiles } from "../utils/liveNostr";
 import {
   EDGE_INCOMING_CSS,
@@ -352,8 +353,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
     const ro = new ResizeObserver(() => renderer.resize());
     if (containerRef.current) ro.observe(containerRef.current);
+    const unsubExternalHover = subscribeHoveredGraphUser((pubKey) => {
+      renderer.setExternalHoverPubKey(pubKey);
+    });
 
     return () => {
+      unsubExternalHover();
       ro.disconnect();
       liveStreamRef.current?.destroy();
       liveStreamRef.current = null;

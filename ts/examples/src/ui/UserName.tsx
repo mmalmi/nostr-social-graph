@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { useLiveProfile } from "../hooks/useLiveProfile";
+import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 
 export interface UserNameProps {
   pubKey: string;
@@ -10,6 +11,7 @@ export interface UserNameProps {
   placeholderClassName?: string;
   showTitle?: boolean;
   lookupIfMissing?: boolean;
+  highlightInGraph?: boolean;
   renderText?: (text: string, isPlaceholder: boolean) => React.ReactNode;
 }
 
@@ -27,6 +29,7 @@ export const UserName: React.FC<UserNameProps> = React.memo(
     placeholderClassName = "italic font-normal text-slate-400",
     showTitle = false,
     lookupIfMissing = true,
+    highlightInGraph = true,
     renderText,
   }) => {
     const { resolved } = useLiveProfile(pubKey, { name, nip05 }, lookupIfMissing);
@@ -37,8 +40,18 @@ export const UserName: React.FC<UserNameProps> = React.memo(
         : resolved.text
       : undefined;
 
+    useEffect(() => {
+      if (!highlightInGraph) return;
+      return () => clearHoveredGraphUser(pubKey);
+    }, [pubKey, highlightInGraph]);
+
     return (
-      <span className={`${className} ${toneClass}`.trim()} title={title}>
+      <span
+        className={`${className} ${toneClass}`.trim()}
+        title={title}
+        onMouseEnter={highlightInGraph ? () => setHoveredGraphUser(pubKey) : undefined}
+        onMouseLeave={highlightInGraph ? () => clearHoveredGraphUser(pubKey) : undefined}
+      >
         {renderText ? renderText(resolved.text, resolved.isPlaceholder) : resolved.text}
       </span>
     );

@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import MinidenticonImg from "./MinidenticonImg";
 import ProxyImg from "./ProxyImg";
 import { Badge } from "./Badge";
 import { useLiveProfile } from "../hooks/useLiveProfile";
+import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 
 const loadedImgUrls = new Set<string>();
 const MAX_LOADED_IMG_CACHE = 2000;
@@ -26,6 +27,7 @@ export const Avatar: React.FC<{
   showBadge?: boolean;
   showTooltip?: boolean;
   lookupIfMissing?: boolean;
+  highlightInGraph?: boolean;
 }> = React.memo(
   ({
     width = 44,
@@ -38,6 +40,7 @@ export const Avatar: React.FC<{
     showBadge = true,
     showTooltip = true,
     lookupIfMissing = true,
+    highlightInGraph = true,
   }) => {
     const { picture: effectivePicture, resolved } = useLiveProfile(
       pubKey,
@@ -55,10 +58,17 @@ export const Avatar: React.FC<{
     const isFailed = Boolean(effectivePicture) && failedSrc === effectivePicture;
     const tooltip = showTooltip ? resolved.text : "";
 
+    useEffect(() => {
+      if (!highlightInGraph) return;
+      return () => clearHoveredGraphUser(pubKey);
+    }, [pubKey, highlightInGraph]);
+
     return (
       <div
         className="aspect-square rounded-full bg-base-200 flex items-center justify-center select-none relative shrink-0"
         style={{ width, height: width }}
+        onMouseEnter={highlightInGraph ? () => setHoveredGraphUser(pubKey) : undefined}
+        onMouseLeave={highlightInGraph ? () => clearHoveredGraphUser(pubKey) : undefined}
       >
         {showBadge && distance !== undefined && distance <= 2 && (
           <Badge

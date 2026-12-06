@@ -13,6 +13,7 @@ import { graphClient } from "../worker/graphClient";
 import type { GraphStatusSnapshot, TopProfileItem, TopProfileRanking } from "../worker/protocol";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
+import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 
 interface SettingsPanelProps {
   auth: AuthSnapshot;
@@ -437,6 +438,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     <Link
                       key={entry.pubKey}
                       to={`/${nip19.npubEncode(entry.pubKey)}`}
+                      onMouseEnter={() => setHoveredGraphUser(entry.pubKey)}
+                      onMouseLeave={() => clearHoveredGraphUser(entry.pubKey)}
                       className="flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 hover:bg-slate-800/70 transition-colors"
                     >
                       <span className="flex items-center gap-2 min-w-0">

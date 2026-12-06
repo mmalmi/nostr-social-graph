@@ -15,6 +15,12 @@ import {
 } from "../examples/src/utils/settings";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import { planIncrementalGraphPatch } from "../examples/src/graph/webglRenderer";
+import {
+  clearHoveredGraphUser,
+  getHoveredGraphUser,
+  setHoveredGraphUser,
+  subscribeHoveredGraphUser,
+} from "../examples/src/utils/hoverHighlight";
 
 const pk = (n: number) => n.toString(16).padStart(64, "0");
 
@@ -291,5 +297,26 @@ describe("planIncrementalGraphPatch", () => {
     // Different root falls back cleanly to full fresh layout
     const diffRoot = { ...nextData, pubKeys: [pk(99), pk(2), pk(3), pk(5)] };
     expect(planIncrementalGraphPatch(prevData, prevPositions, prevClusters, 3, diffRoot, false)).toBeNull();
+  });
+});
+
+describe("hoverHighlight channel", () => {
+  it("notifies subscribers and prevents stale mouseleave from clearing a newer hover", () => {
+    const events: Array<string | null> = [];
+    const unsub = subscribeHoveredGraphUser((v) => events.push(v));
+    try {
+      setHoveredGraphUser(pk(10).toUpperCase());
+      expect(getHoveredGraphUser()).toBe(pk(10));
+      setHoveredGraphUser(pk(11));
+      // Stale mouseleave from pk(10) must NOT wipe active hover pk(11)
+      clearHoveredGraphUser(pk(10));
+      expect(getHoveredGraphUser()).toBe(pk(11));
+      clearHoveredGraphUser(pk(11));
+      expect(getHoveredGraphUser()).toBeNull();
+      expect(events).toEqual([pk(10), pk(11), null]);
+    } finally {
+      unsub();
+      clearHoveredGraphUser();
+    }
   });
 });

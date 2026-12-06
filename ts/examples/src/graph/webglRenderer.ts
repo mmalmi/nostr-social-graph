@@ -1042,6 +1042,8 @@ export class NetworkGraphRenderer {
   // Interaction: calm hover (no label/edge popups) + clickable visible labels/clusters + click-to-focus spotlight
   private hoveredIndex = -1;
   private hoveredLabelIndex = -1;
+  private externalHoverIndex = -1;
+  private externalHoverPubKey: string | null = null;
   private pinnedLabelMeta: {
     idx: number;
     side: 0 | 1 | 2 | 3;
@@ -1290,6 +1292,9 @@ export class NetworkGraphRenderer {
     for (let i = 0; i < N; i++) {
       this.pubKeyToIndex.set(data.pubKeys[i].toLowerCase(), i);
     }
+    this.externalHoverIndex = this.externalHoverPubKey
+      ? (this.pubKeyToIndex.get(this.externalHoverPubKey) ?? -1)
+      : -1;
 
     this.screenX = new Float32Array(N);
     this.screenY = new Float32Array(N);
@@ -1520,6 +1525,9 @@ export class NetworkGraphRenderer {
     // Remap selection, spotlight, and hover without losing user context
     this.selectedIndex = prevSelectedPk ? (this.pubKeyToIndex.get(prevSelectedPk) ?? -1) : -1;
     this.hoveredIndex = prevHoveredPk ? (this.pubKeyToIndex.get(prevHoveredPk) ?? -1) : -1;
+    this.externalHoverIndex = this.externalHoverPubKey
+      ? (this.pubKeyToIndex.get(this.externalHoverPubKey) ?? -1)
+      : -1;
     this.hoveredLabelIndex = -1;
     this.pinnedLabelMeta = null;
 
@@ -2241,6 +2249,17 @@ export class NetworkGraphRenderer {
     this.labelsDirty = true;
   }
 
+  setExternalHoverPubKey(pubKey: string | null): void {
+    const norm = pubKey ? pubKey.trim().toLowerCase() : null;
+    this.externalHoverPubKey = norm;
+    const nextIdx = norm && this.data ? (this.pubKeyToIndex.get(norm) ?? -1) : -1;
+    if (nextIdx === this.externalHoverIndex) return;
+    this.externalHoverIndex = nextIdx;
+    this.rebuildHighlights();
+    this.gpuBuffersDirty = true;
+    this.labelsDirty = true;
+  }
+
   setSelectedPubKey(pubKey: string, _spotlightIfExternal = false): void {
     if (!this.data) return;
     const idx = this.data.pubKeys.indexOf(pubKey.toLowerCase());
@@ -2690,7 +2709,9 @@ export class NetworkGraphRenderer {
     this.spotlightEdgeDir = Uint8Array.from(dirs);
 
     for (let i = 0; i < N; i++) {
-      if (i === active) {
+      if (i === this.externalHoverIndex) {
+        this.nodeHighlights[i] = 2.0;
+      } else if (i === active) {
         this.nodeHighlights[i] = 2.0;
       } else if (active >= 0) {
         this.nodeHighlights[i] = this.spotlightNeighbors.has(i) ? 1.0 : -1.0;
@@ -2900,6 +2921,9 @@ export class NetworkGraphRenderer {
 
     this.projectSingleNode(this.data.rootIndex, hw, hh, nodeScale);
     if (this.hoveredIndex >= 0) this.projectSingleNode(this.hoveredIndex, hw, hh, nodeScale);
+    if (this.externalHoverIndex >= 0) {
+      this.projectSingleNode(this.externalHoverIndex, hw, hh, nodeScale);
+    }
     if (this.hoveredLabelIndex >= 0 && this.hoveredLabelIndex !== this.hoveredIndex) {
       this.projectSingleNode(this.hoveredLabelIndex, hw, hh, nodeScale);
     }
@@ -3622,6 +3646,7 @@ export class NetworkGraphRenderer {
         const isPriority =
           idx === this.hoveredIndex ||
           idx === this.hoveredLabelIndex ||
+          idx === this.externalHoverIndex ||
           idx === this.spotlightIndex ||
           idx === this.selectedIndex;
         const isLiveBloom = liveActors.has(idx);
@@ -3634,7 +3659,10 @@ export class NetworkGraphRenderer {
         candidates.push({ idx, score, radius: drawR, fade, z: sz });
       };
 
-      // Do not pop open hidden avatars merely on star hover; show avatars via zoom, selection, spotlight, & live twinkles
+      // Do not pop open hidden avatars merely on star hover; show avatars via zoom, selection, spotlight, live twinkles, or external UI hover
+      if (this.externalHoverIndex >= 0) {
+        considerNode(this.externalHoverIndex, 1.0, 990);
+      }
       if (this.spotlightIndex >= 0) {
         considerNode(this.spotlightIndex, 1.0, 950);
         for (const nb of this.spotlightNeighbors) {
@@ -3890,6 +3918,28 @@ export class NetworkGraphRenderer {
       }
     }
 
+    if (this.externalHoverIndex >= 0 && this.externalHoverIndex < N) {
+      const ei = this.externalHoverIndex;
+      const sz = this.screenZ[ei];
+      if (sz >= -1 && sz <= 1) {
+        const sx = this.screenX[ei];
+        const sy = this.screenY[ei];
+        const r = Math.max(avatarDrawnRadius.get(ei) ?? this.screenR[ei], 7);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 7.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(167, 139, 250, 0.55)";
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.96)";
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     this.drawnLabelBoxes.length = 0;
 
     if (!this.showLabels) {
@@ -4042,7 +4092,10 @@ export class NetworkGraphRenderer {
 
       const paintLabel = () => {
         this.drawnLabelBoxes.push(boxEntry);
-        const isLabelHovered = idx === this.hoveredIndex || idx === this.hoveredLabelIndex;
+        const isLabelHovered =
+          idx === this.hoveredIndex ||
+          idx === this.hoveredLabelIndex ||
+          idx === this.externalHoverIndex;
         const isSelectedPill = idx === this.selectedIndex && this.spotlightIndex === -1;
         const accentColor = relColor || this.nodeColorCss(idx);
 
@@ -4162,6 +4215,9 @@ export class NetworkGraphRenderer {
       );
     }
 
+    if (this.externalHoverIndex >= 0) {
+      tryDrawLabel(this.externalHoverIndex, true);
+    }
     if (this.spotlightIndex >= 0) {
       tryDrawLabel(this.spotlightIndex, true);
     } else if (this.selectedIndex >= 0) {

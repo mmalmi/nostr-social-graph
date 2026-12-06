@@ -4,6 +4,7 @@ import { SearchIcon } from "./Icons";
 import { Avatar } from "./Avatar";
 import { Badge } from "./Badge";
 import { UserName } from "./UserName";
+import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 import { graphClient } from "../worker/graphClient";
 import type { SearchHit } from "../worker/protocol";
 
@@ -209,7 +210,12 @@ function SearchBox({
               className={`cursor-pointer rounded-xl transition-colors ${
                 index === activeResult ? "bg-slate-800/95" : "hover:bg-slate-800/65"
               }`}
-              onClick={() => handleSelect(result.pubKey)}
+              onMouseEnter={() => setHoveredGraphUser(result.pubKey)}
+              onMouseLeave={() => clearHoveredGraphUser(result.pubKey)}
+              onClick={() => {
+                clearHoveredGraphUser(result.pubKey);
+                handleSelect(result.pubKey);
+              }}
             >
               <div className="flex flex-row items-center justify-between gap-3 py-2 px-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
