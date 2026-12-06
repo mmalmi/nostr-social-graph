@@ -130,8 +130,9 @@ const Main = () => {
   const [rootCardOpen, setRootCardOpen] = useState(false);
   const [liveCardExpanded, setLiveCardExpanded] = useState<boolean>(
     () =>
-      appSettings.liveFeedOpen ??
-      (typeof window === "undefined" || window.innerWidth >= 768)
+      typeof window !== "undefined" && window.innerWidth < 768
+        ? false
+        : (appSettings.liveFeedOpen ?? true)
   );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);

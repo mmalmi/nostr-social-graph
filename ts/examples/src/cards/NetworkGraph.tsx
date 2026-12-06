@@ -7,7 +7,6 @@ import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { CustomEmoji } from "../ui/CustomEmoji";
 import { GlassCheckboxChip, GlassSelect } from "../ui/GlassControls";
-import { TouchFlightControls } from "../ui/TouchFlightControls";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
@@ -300,34 +299,24 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const showClusterLabels = settings.showClusterLabels;
   const is3D = settings.graphIs3D;
   const liveEnabled = settings.liveEnabled;
-  const liveFeedOpen =
-    settings.liveFeedOpen ?? (typeof window === "undefined" || window.innerWidth >= 768);
-  const [touchInputDetected, setTouchInputDetected] = useState(false);
-  const [coarseOrNarrowViewport, setCoarseOrNarrowViewport] = useState(() => {
-    if (typeof window === "undefined") return false;
-    const coarse =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(pointer: coarse), (hover: none)").matches;
-    return coarse || window.innerWidth < 768;
-  });
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 768
+  );
+  // On mobile viewports, always start the Live widget minimized even if expanded on desktop before.
+  const [mobileLiveOpen, setMobileLiveOpen] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mql =
-      typeof window.matchMedia === "function"
-        ? window.matchMedia("(pointer: coarse), (hover: none)")
-        : null;
-    const update = () => {
-      setCoarseOrNarrowViewport(Boolean(mql?.matches) || window.innerWidth < 768);
+    const onResize = () => {
+      const mobile = window.innerWidth < 768;
+      setIsMobileViewport((prev) => {
+        if (mobile && !prev) setMobileLiveOpen(false);
+        return mobile;
+      });
     };
-    update();
-    window.addEventListener("resize", update);
-    mql?.addEventListener?.("change", update);
-    return () => {
-      window.removeEventListener("resize", update);
-      mql?.removeEventListener?.("change", update);
-    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
-  const showTouch3DNav = is3D && (coarseOrNarrowViewport || touchInputDetected);
+  const liveFeedOpen = isMobileViewport ? mobileLiveOpen : (settings.liveFeedOpen ?? true);
   const setShowDistance = useCallback(
     (next: number) => settingsStore.update({ graphMaxDistance: next }),
     []
@@ -357,15 +346,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     settingsStore.update({ liveEnabled: next });
   }, []);
   const toggleLiveFeedOpen = useCallback(() => {
-    const cur =
-      settingsStore.getState().liveFeedOpen ??
-      (typeof window === "undefined" || window.innerWidth >= 768);
+    if (isMobileViewport) {
+      setMobileLiveOpen((prev) => {
+        if (!prev) liveOpenedAtRef.current = Date.now();
+        return !prev;
+      });
+      return;
+    }
+    const cur = settingsStore.getState().liveFeedOpen ?? true;
     if (!cur) liveOpenedAtRef.current = Date.now();
     settingsStore.update({ liveFeedOpen: !cur });
-  }, []);
-  const handleTouchFlightMove = useCallback((forward: number, right: number, up: number) => {
-    rendererRef.current?.setVirtualMoveInput(forward, right, up);
-  }, []);
+  }, [isMobileViewport]);
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
   const [livePinned, setLivePinned] = useState(true);
@@ -1222,7 +1213,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         title={
           is3D
             ? "Switch to 2D map view (pan & zoom to cursor)"
-            : "Switch to 3D free-fly view (scroll to fly, drag to look, WASD/QE)"
+            : "Switch to 3D orbit view (drag rotate, pinch/scroll zoom, 2-finger/right-drag pan)"
         }
       />
 
@@ -1236,14 +1227,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   );
 
   return (
-    <div
-      onPointerDownCapture={(e) => {
-        if (e.pointerType === "touch" && !touchInputDetected) {
-          setTouchInputDetected(true);
-        }
-      }}
-      className="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none"
-    >
+    <div className="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none">
       {/* Full-viewport interactive WebGL + Canvas2D overlay */}
       <div ref={containerRef} className="absolute inset-0">
         <canvas ref={glCanvasRef} className="absolute inset-0 block w-full h-full" />
@@ -1719,24 +1703,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       )}
 
-      {/* Touchscreen / Mobile 3D Virtual Flight Stick + Altitude Controls */}
-      {showTouch3DNav && !isEmptyGraph && mobileSheetState !== "expanded" && (
-        <TouchFlightControls
-          onMoveInput={handleTouchFlightMove}
-          className={`absolute left-3 md:left-4 z-20 transition-[bottom] duration-200 ${
-            mobileSheetState === "compact"
-              ? "bottom-[calc(44dvh+0.75rem)] md:bottom-[5.25rem]"
-              : liveCardExpanded
-                ? liveComposerUser && onPostLiveNote
-                  ? "bottom-[15.75rem]"
-                  : "bottom-[13.25rem]"
-                : !spotlight
-                  ? "bottom-[5.25rem]"
-                  : "bottom-11"
-          }`}
-        />
-      )}
-
       {/* Floating Maps-style Bottom-Right Zoom & Fit Controls */}
       <div
         className={`absolute right-3 md:right-4 z-20 flex-col items-center gap-2 transition-[bottom] duration-200 ${
@@ -1814,7 +1780,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             : hasSelection
               ? "Click again for links · Esc to clear"
               : is3D
-                ? "Scroll fly · Drag look · WASD/QE fly · Shift boost"
+                ? "Drag rotate · Scroll zoom · Shift/right-drag pan"
                 : "Click select · 2nd links · 3rd zoom · WASD pan"}
         </div>
       </div>

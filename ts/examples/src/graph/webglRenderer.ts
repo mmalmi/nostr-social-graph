@@ -81,53 +81,58 @@ export interface CameraBasis3D {
 }
 
 /**
- * Pure 3D two-finger touch gesture step: combines pinch-to-fly along the midpoint ray
- * with simultaneous cockpit lateral/vertical strafing, clamped inside `max3DRadius`.
+ * Pure 3D orbit two-finger pinch-zoom + pan (and scroll-to-cursor zoom) step:
+ * scales orbit `distance`, pins the world point on the target plane under `(ndcX, ndcY)`,
+ * and pans `(targetX, targetY, targetZ)` 1:1 with `(dx, dy)` on the camera plane.
  */
-export function compute3DPinchStrafeStep(params: {
-  camX: number;
-  camY: number;
-  camZ: number;
+export function compute3DOrbitPinchPanStep(params: {
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  distance: number;
   basis: CameraBasis3D;
   factor: number;
   dx: number;
   dy: number;
   ndcX: number;
   ndcY: number;
-  aspect: number;
+  width: number;
+  height: number;
   max3DRadius: number;
-}): { camX: number; camY: number; camZ: number } {
-  const { basis, factor, dx, dy, ndcX, ndcY, aspect, max3DRadius } = params;
-  const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = basis;
+}): { targetX: number; targetY: number; targetZ: number; distance: number } {
+  const { basis, factor, dx, dy, ndcX, ndcY, width, height, max3DRadius } = params;
+  const { rx, ry, rz, ux, uy, uz } = basis;
+  const safeH = Math.max(1, height);
+  const aspect = Math.max(1, width) / safeH;
   const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
 
-  let rayX = fx + rx * (ndcX * tanHalfFov * aspect) + ux * (ndcY * tanHalfFov);
-  let rayY = fy + ry * (ndcX * tanHalfFov * aspect) + uy * (ndcY * tanHalfFov);
-  let rayZ = fz + rz * (ndcX * tanHalfFov * aspect) + uz * (ndcY * tanHalfFov);
-  const rLen = Math.hypot(rayX, rayY, rayZ) || 1;
-  rayX /= rLen;
-  rayY /= rLen;
-  rayZ /= rLen;
+  const oldHalfH = params.distance * tanHalfFov;
+  const oldHalfW = oldHalfH * aspect;
+  const distance = Math.max(25, Math.min(max3DRadius, params.distance * factor));
+  const newHalfH = distance * tanHalfFov;
+  const newHalfW = newHalfH * aspect;
 
-  const refDist = Math.max(
-    130,
-    Math.min(max3DRadius * 0.75, Math.hypot(params.camX, params.camY, params.camZ))
-  );
-  const pinchStep = (1 - factor) * refDist * 0.95;
-  const strafeScale = refDist * 0.0016;
+  // Keep the point on the target plane under the pinch midpoint / cursor pinned during zoom
+  const zoomShiftR = ndcX * (oldHalfW - newHalfW);
+  const zoomShiftU = ndcY * (oldHalfH - newHalfH);
+  // 1:1 screen-plane pan for two-finger drag (or right-drag)
+  const unitsPerPx = (2 * newHalfH) / safeH;
+  const panR = -dx * unitsPerPx;
+  const panU = dy * unitsPerPx;
 
-  let camX = params.camX + rayX * pinchStep + (-rx * dx + ux * dy) * strafeScale;
-  let camY = params.camY + rayY * pinchStep + (-ry * dx + uy * dy) * strafeScale;
-  let camZ = params.camZ + rayZ * pinchStep + (-rz * dx + uz * dy) * strafeScale;
+  let targetX = params.targetX + rx * (zoomShiftR + panR) + ux * (zoomShiftU + panU);
+  let targetY = params.targetY + ry * (zoomShiftR + panR) + uy * (zoomShiftU + panU);
+  let targetZ = params.targetZ + rz * (zoomShiftR + panR) + uz * (zoomShiftU + panU);
 
-  const r = Math.hypot(camX, camY, camZ);
-  if (r > max3DRadius && r > 0) {
-    const clamp = max3DRadius / r;
-    camX *= clamp;
-    camY *= clamp;
-    camZ *= clamp;
+  const maxTargetR = max3DRadius * 0.85;
+  const tr = Math.hypot(targetX, targetY, targetZ);
+  if (tr > maxTargetR && tr > 0) {
+    const clamp = maxTargetR / tr;
+    targetX *= clamp;
+    targetY *= clamp;
+    targetZ *= clamp;
   }
-  return { camX, camY, camZ };
+  return { targetX, targetY, targetZ, distance };
 }
 
 /**
@@ -1103,7 +1108,7 @@ export class NetworkGraphRenderer {
   private fullProjectionDirty = true;
   private lastHoverPickMs = 0;
 
-  // Visual modes & camera state (2D ortho map by default; 3D free-fly spaceship camera)
+  // Visual modes & camera state (2D ortho map by default; 3D orbit camera)
   private is3D = false;
   private colorMode: GraphColorMode = "clusters";
   private showParticles = true;
@@ -1126,9 +1131,6 @@ export class NetworkGraphRenderer {
   private goalTargetY = 0;
   private goalTargetZ = 0;
   private goalDistance = 440;
-  private goalCamX = 0;
-  private goalCamY = 0;
-  private goalCamZ = 440;
   private goalYaw = 0;
   private goalPitch = 0;
   private animatingCamera = false;
@@ -1209,9 +1211,6 @@ export class NetworkGraphRenderer {
   private animatingAvatars = false;
   private lastFrameTime = performance.now();
   private keysDown = new Set<string>();
-  private virtualMoveForward = 0;
-  private virtualMoveRight = 0;
-  private virtualMoveUp = 0;
   private panVelX = 0;
   private panVelY = 0;
   private panVelZ = 0;
@@ -1522,9 +1521,6 @@ export class NetworkGraphRenderer {
     this.camX = 0;
     this.camY = 0;
     this.camZ = this.defaultDistance * 1.04;
-    this.goalCamX = this.camX;
-    this.goalCamY = this.camY;
-    this.goalCamZ = this.camZ;
     this.autoRotate = false;
 
     this.rebuildPaletteColors();
@@ -2034,6 +2030,13 @@ export class NetworkGraphRenderer {
     this.labelsDirty = true;
   }
 
+  private syncOrbitCamPosition(): void {
+    const { fx, fy, fz } = this.getCameraBasis();
+    this.camX = this.targetX - fx * this.distance;
+    this.camY = this.targetY - fy * this.distance;
+    this.camZ = this.targetZ - fz * this.distance;
+  }
+
   setMode(is3D: boolean): void {
     if (this.is3D === is3D) return;
     this.is3D = is3D;
@@ -2042,50 +2045,32 @@ export class NetworkGraphRenderer {
     this.panVelX = 0;
     this.panVelY = 0;
     this.panVelZ = 0;
+    const { max2DDistance, max3DRadius } = this.getCameraBounds();
     if (!is3D) {
-      this.virtualMoveForward = 0;
-      this.virtualMoveRight = 0;
-      this.virtualMoveUp = 0;
       this.voidArrowAlpha = 0;
       this.voidArrowHasAngle = false;
       this.voidArrowAnimating = false;
       this.voidArrowHovered = false;
       this.voidArrowPos = null;
-    }
-    if (is3D) {
-      // Seamlessly enter 3D free-fly right in front of the current 2D viewport
-      this.yaw = 0;
-      this.pitch = 0;
-      this.camX = this.targetX;
-      this.camY = this.targetY;
-      this.camZ = Math.max(90, this.distance * 1.04);
-      this.goalCamX = this.camX;
-      this.goalCamY = this.camY;
-      this.goalCamZ = this.camZ;
-      this.goalYaw = 0;
-      this.goalPitch = 0;
-    } else {
-      // Return cleanly to 2D ortho map centered near what the 3D cockpit was looking at
-      const { max2DDistance } = this.getCameraBounds();
-      const { fx, fy, fz } = this.getCameraBasis();
-      const tPlane = Math.abs(fz) > 0.15 ? -this.camZ / fz : 0;
-      if (tPlane > 20 && tPlane < max2DDistance) {
-        this.targetX = this.camX + fx * tPlane;
-        this.targetY = this.camY + fy * tPlane;
-        this.distance = Math.max(40, Math.min(max2DDistance, tPlane));
-      } else {
-        this.targetX = this.camX;
-        this.targetY = this.camY;
-        this.distance = Math.max(
-          80,
-          Math.min(max2DDistance, Math.hypot(this.camX, this.camY, this.camZ) || this.defaultDistance)
-        );
-      }
       this.targetZ = 0;
+      this.distance = Math.max(25, Math.min(max2DDistance, this.distance));
       this.goalTargetX = this.targetX;
       this.goalTargetY = this.targetY;
       this.goalTargetZ = 0;
       this.goalDistance = this.distance;
+    } else {
+      // Seamlessly enter 3D orbit centered on the current 2D viewport
+      this.yaw = 0;
+      this.pitch = 0;
+      this.targetZ = this.graphCenterZ;
+      this.distance = Math.max(40, Math.min(max3DRadius, this.distance * 1.04));
+      this.goalTargetX = this.targetX;
+      this.goalTargetY = this.targetY;
+      this.goalTargetZ = this.targetZ;
+      this.goalDistance = this.distance;
+      this.goalYaw = 0;
+      this.goalPitch = 0;
+      this.syncOrbitCamPosition();
     }
     this.rebuildHaloGeometry();
     this.labelsDirty = true;
@@ -2120,46 +2105,24 @@ export class NetworkGraphRenderer {
   }
 
   private flyToTarget(tx: number, ty: number, tz: number, standoff: number): void {
-    let dx = this.camX - tx;
-    let dy = this.camY - ty;
-    let dz = this.camZ - tz;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1e-3) {
-      dx = 0;
-      dy = 0;
-      dz = 1;
-    } else {
-      dx /= len;
-      dy /= len;
-      dz /= len;
-    }
-    this.goalCamX = tx + dx * standoff;
-    this.goalCamY = ty + dy * standoff;
-    this.goalCamZ = tz + dz * standoff;
-    // Aim cockpit directly at (tx, ty, tz)
-    const fx = -dx;
-    const fy = -dy;
-    const fz = -dz;
-    this.goalPitch = Math.max(-1.42, Math.min(1.42, Math.asin(Math.max(-1, Math.min(1, -fy)))));
-    this.goalYaw = Math.atan2(-fx, -fz);
+    this.goalTargetX = tx;
+    this.goalTargetY = ty;
+    this.goalTargetZ = tz;
+    this.goalDistance = Math.max(40, standoff);
+    this.goalYaw = this.yaw;
+    this.goalPitch = this.pitch;
     this.animatingCamera = true;
     this.autoRotate = false;
   }
 
   private turnTowardPoint(tx: number, ty: number, tz: number): void {
-    const dx = tx - this.camX;
-    const dy = ty - this.camY;
-    const dz = tz - this.camZ;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1e-3) return;
-    const fx = dx / len;
-    const fy = dy / len;
-    const fz = dz / len;
-    this.goalCamX = this.camX;
-    this.goalCamY = this.camY;
-    this.goalCamZ = this.camZ;
-    this.goalPitch = Math.max(-1.42, Math.min(1.42, Math.asin(Math.max(-1, Math.min(1, -fy)))));
-    this.goalYaw = Math.atan2(-fx, -fz);
+    const { overviewDistance } = this.getCameraBounds();
+    this.goalTargetX = tx;
+    this.goalTargetY = ty;
+    this.goalTargetZ = tz;
+    this.goalDistance = Math.min(this.distance, overviewDistance);
+    this.goalYaw = this.yaw;
+    this.goalPitch = this.pitch;
     this.animatingCamera = true;
     this.autoRotate = false;
   }
@@ -2566,89 +2529,29 @@ export class NetworkGraphRenderer {
     this.goalTargetY = this.graphCenterY;
     this.goalTargetZ = this.is3D ? this.graphCenterZ : 0;
     this.goalDistance = overviewDistance;
-    this.goalCamX = this.graphCenterX;
-    this.goalCamY = this.graphCenterY;
-    this.goalCamZ = this.graphCenterZ + overviewDistance * 1.04;
     this.goalYaw = 0;
     this.goalPitch = 0;
     this.animatingCamera = true;
   }
 
-  /**
-   * Set continuous analog virtual flight / pan input (each axis clamped to [-1, 1]).
-   * Used by mobile/touchscreen 3D flight controls so users can fly smoothly without arrow keys.
-   */
-  setVirtualMoveInput(forward: number, right: number, up: number): void {
-    this.virtualMoveForward = Math.max(-1, Math.min(1, Number.isFinite(forward) ? forward : 0));
-    this.virtualMoveRight = Math.max(-1, Math.min(1, Number.isFinite(right) ? right : 0));
-    this.virtualMoveUp = Math.max(-1, Math.min(1, Number.isFinite(up) ? up : 0));
-    if (
-      this.virtualMoveForward !== 0 ||
-      this.virtualMoveRight !== 0 ||
-      this.virtualMoveUp !== 0
-    ) {
-      this.autoRotate = false;
-      this.animatingCamera = false;
-    }
-  }
-
   zoomBy(factor: number, smooth = true): void {
     this.autoRotate = false;
     const { max2DDistance, max3DRadius } = this.getCameraBounds();
-    if (this.is3D) {
-      const refCap = max3DRadius * 0.75;
-      if (!smooth) {
-        this.animatingCamera = false;
-        const { fx, fy, fz } = this.getCameraBasis();
-        const refDist = Math.max(120, Math.min(refCap, Math.hypot(this.camX, this.camY, this.camZ)));
-        const step = (1 - factor) * refDist * 0.9;
-        this.camX += fx * step;
-        this.camY += fy * step;
-        this.camZ += fz * step;
-        const r = Math.hypot(this.camX, this.camY, this.camZ);
-        if (r > max3DRadius) {
-          const clamp = max3DRadius / r;
-          this.camX *= clamp;
-          this.camY *= clamp;
-          this.camZ *= clamp;
-        }
-      } else {
-        if (!this.animatingCamera) {
-          this.goalCamX = this.camX;
-          this.goalCamY = this.camY;
-          this.goalCamZ = this.camZ;
-          this.goalYaw = this.yaw;
-          this.goalPitch = this.pitch;
-        }
-        const { fx, fy, fz } = this.getCameraBasis();
-        const refDist = Math.max(
-          120,
-          Math.min(refCap, Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ))
-        );
-        const step = (1 - factor) * refDist * 0.9;
-        this.goalCamX += fx * step;
-        this.goalCamY += fy * step;
-        this.goalCamZ += fz * step;
-        const r = Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ);
-        if (r > max3DRadius) {
-          const clamp = max3DRadius / r;
-          this.goalCamX *= clamp;
-          this.goalCamY *= clamp;
-          this.goalCamZ *= clamp;
-        }
-        this.animatingCamera = true;
-      }
-    } else if (!smooth) {
+    const maxDist = this.is3D ? max3DRadius : max2DDistance;
+    if (!smooth) {
       this.animatingCamera = false;
-      this.distance = Math.max(25, Math.min(max2DDistance, this.distance * factor));
+      this.distance = Math.max(25, Math.min(maxDist, this.distance * factor));
+      if (this.is3D) this.syncOrbitCamPosition();
     } else {
       if (!this.animatingCamera) {
         this.goalTargetX = this.targetX;
         this.goalTargetY = this.targetY;
         this.goalTargetZ = this.targetZ;
         this.goalDistance = this.distance;
+        this.goalYaw = this.yaw;
+        this.goalPitch = this.pitch;
       }
-      this.goalDistance = Math.max(25, Math.min(max2DDistance, this.goalDistance * factor));
+      this.goalDistance = Math.max(25, Math.min(maxDist, this.goalDistance * factor));
       this.animatingCamera = true;
     }
     this.labelsDirty = true;
@@ -2940,10 +2843,11 @@ export class NetworkGraphRenderer {
   private updateCameraMatrix(dtSec = 0.016): void {
     if (this.animatingCamera) {
       const k = 1 - Math.exp(-Math.min(dtSec, 0.08) * 10.5);
+      this.targetX += (this.goalTargetX - this.targetX) * k;
+      this.targetY += (this.goalTargetY - this.targetY) * k;
+      this.targetZ += (this.goalTargetZ - this.targetZ) * k;
+      this.distance += (this.goalDistance - this.distance) * k;
       if (this.is3D) {
-        this.camX += (this.goalCamX - this.camX) * k;
-        this.camY += (this.goalCamY - this.camY) * k;
-        this.camZ += (this.goalCamZ - this.camZ) * k;
         const yawDiff = Math.atan2(
           Math.sin(this.goalYaw - this.yaw),
           Math.cos(this.goalYaw - this.yaw)
@@ -2951,35 +2855,30 @@ export class NetworkGraphRenderer {
         this.yaw += yawDiff * k;
         this.pitch += (this.goalPitch - this.pitch) * k;
         if (
-          Math.abs(this.goalCamX - this.camX) < 0.25 &&
-          Math.abs(this.goalCamY - this.camY) < 0.25 &&
-          Math.abs(this.goalCamZ - this.camZ) < 0.25 &&
+          Math.abs(this.goalTargetX - this.targetX) < 0.25 &&
+          Math.abs(this.goalTargetY - this.targetY) < 0.25 &&
+          Math.abs(this.goalTargetZ - this.targetZ) < 0.25 &&
+          Math.abs(this.goalDistance - this.distance) < 0.5 &&
           Math.abs(yawDiff) < 0.002 &&
           Math.abs(this.goalPitch - this.pitch) < 0.002
         ) {
           this.animatingCamera = false;
         }
-      } else {
-        this.targetX += (this.goalTargetX - this.targetX) * k;
-        this.targetY += (this.goalTargetY - this.targetY) * k;
-        this.targetZ += (this.goalTargetZ - this.targetZ) * k;
-        this.distance += (this.goalDistance - this.distance) * k;
-        if (
-          Math.abs(this.goalTargetX - this.targetX) < 0.2 &&
-          Math.abs(this.goalTargetY - this.targetY) < 0.2 &&
-          Math.abs(this.goalTargetZ - this.targetZ) < 0.2 &&
-          Math.abs(this.goalDistance - this.distance) < 0.5
-        ) {
-          this.animatingCamera = false;
-        }
+      } else if (
+        Math.abs(this.goalTargetX - this.targetX) < 0.2 &&
+        Math.abs(this.goalTargetY - this.targetY) < 0.2 &&
+        Math.abs(this.goalTargetZ - this.targetZ) < 0.2 &&
+        Math.abs(this.goalDistance - this.distance) < 0.5
+      ) {
+        this.animatingCamera = false;
       }
     }
 
     const aspect = this.width / Math.max(1, this.height);
     const { perspectiveFar, orthoHalfDepth } = this.getCameraBounds();
     if (this.is3D) {
-      const camDist = Math.hypot(this.camX, this.camY, this.camZ);
-      const near = Math.max(2, camDist * 0.0004);
+      this.syncOrbitCamPosition();
+      const near = Math.max(2, this.distance * 0.002);
       mat4Perspective(this.projMat, Math.PI / 3.4, aspect, near, perspectiveFar);
       const { fx, fy, fz } = this.getCameraBasis();
       mat4LookAt(
@@ -4586,24 +4485,18 @@ export class NetworkGraphRenderer {
   }
 
   private stepKeyboardPan(dtSec: number): boolean {
-    let moveRight = this.virtualMoveRight;
-    let moveForwardOrUp = this.virtualMoveForward;
-    let moveVert3D = this.virtualMoveUp;
+    let moveRight = 0;
+    let moveUp = 0;
     let zoomDir = 0;
 
     if (this.keysDown.has("a") || this.keysDown.has("arrowleft")) moveRight -= 1;
     if (this.keysDown.has("d") || this.keysDown.has("arrowright")) moveRight += 1;
-    if (this.keysDown.has("w") || this.keysDown.has("arrowup")) moveForwardOrUp += 1;
-    if (this.keysDown.has("s") || this.keysDown.has("arrowdown")) moveForwardOrUp -= 1;
-    if (this.keysDown.has("e")) moveVert3D += 1;
-    if (this.keysDown.has("q")) moveVert3D -= 1;
-    if (this.keysDown.has("=") || this.keysDown.has("+")) zoomDir -= 1;
-    if (this.keysDown.has("-") || this.keysDown.has("_")) zoomDir += 1;
+    if (this.keysDown.has("w") || this.keysDown.has("arrowup")) moveUp += 1;
+    if (this.keysDown.has("s") || this.keysDown.has("arrowdown")) moveUp -= 1;
+    if (this.keysDown.has("=") || this.keysDown.has("+") || this.keysDown.has("e")) zoomDir -= 1;
+    if (this.keysDown.has("-") || this.keysDown.has("_") || this.keysDown.has("q")) zoomDir += 1;
 
-    const hasInput =
-      Math.abs(moveRight) > 0.001 ||
-      Math.abs(moveForwardOrUp) > 0.001 ||
-      (this.is3D && Math.abs(moveVert3D) > 0.001);
+    const hasInput = moveRight !== 0 || moveUp !== 0;
     if (hasInput || zoomDir !== 0) {
       this.autoRotate = false;
       this.animatingCamera = false;
@@ -4616,58 +4509,56 @@ export class NetworkGraphRenderer {
 
     const { max2DDistance, max3DRadius } = this.getCameraBounds();
     if (this.is3D) {
-      // Free-fly spaceship controls: W/S or touch stick fly forward/back, A/D strafe, Q/E vertical
-      let fwd = moveForwardOrUp - zoomDir;
-      let str = moveRight;
-      let up = moveVert3D;
-      const len = Math.hypot(fwd, str, up);
-      if (len > 0.001) {
-        if (len > 1) {
-          fwd /= len;
-          str /= len;
-          up /= len;
-        }
-        const flySpeed =
-          Math.max(
-            190,
-            Math.min(max3DRadius * 0.65, Math.hypot(this.camX, this.camY, this.camZ) * 0.72)
-          ) * boost;
-        const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
-        goalVx = (fx * fwd + rx * str + ux * up) * flySpeed;
-        goalVy = (fy * fwd + ry * str + uy * up) * flySpeed;
-        goalVz = (fz * fwd + rz * str + uz * up) * flySpeed;
+      // 3D orbit keyboard controls: WASD / Arrows pan the orbit pivot on screen plane, +/- or Q/E zoom
+      let dx = moveRight;
+      let dy = moveUp;
+      const len = Math.hypot(dx, dy);
+      if (len > 0) {
+        dx /= len;
+        dy /= len;
+        const panSpeed = this.distance * 0.85 * boost;
+        const { rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
+        goalVx = (rx * dx + ux * dy) * panSpeed;
+        goalVy = (ry * dx + uy * dy) * panSpeed;
+        goalVz = (rz * dx + uz * dy) * panSpeed;
       }
 
-      const smoothK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 12);
+      const smoothK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 14);
       this.panVelX += (goalVx - this.panVelX) * smoothK;
       this.panVelY += (goalVy - this.panVelY) * smoothK;
       this.panVelZ += (goalVz - this.panVelZ) * smoothK;
 
+      if (zoomDir !== 0) {
+        const factor = Math.exp(zoomDir * 1.45 * boost * Math.min(dtSec, 0.08));
+        this.distance = Math.max(25, Math.min(max3DRadius, this.distance * factor));
+      }
+
       const velMag = Math.hypot(this.panVelX, this.panVelY, this.panVelZ);
       if (velMag > 0.4) {
         const stepDt = Math.min(dtSec, 0.05);
-        this.camX += this.panVelX * stepDt;
-        this.camY += this.panVelY * stepDt;
-        this.camZ += this.panVelZ * stepDt;
-        const r = Math.hypot(this.camX, this.camY, this.camZ);
-        if (r > max3DRadius) {
-          const clamp = max3DRadius / r;
-          this.camX *= clamp;
-          this.camY *= clamp;
-          this.camZ *= clamp;
+        this.targetX += this.panVelX * stepDt;
+        this.targetY += this.panVelY * stepDt;
+        this.targetZ += this.panVelZ * stepDt;
+        const maxTargetR = max3DRadius * 0.85;
+        const tr = Math.hypot(this.targetX, this.targetY, this.targetZ);
+        if (tr > maxTargetR) {
+          const clamp = maxTargetR / tr;
+          this.targetX *= clamp;
+          this.targetY *= clamp;
+          this.targetZ *= clamp;
         }
         return true;
-      } else if (!hasInput && zoomDir === 0) {
+      } else if (!hasInput) {
         this.panVelX = 0;
         this.panVelY = 0;
         this.panVelZ = 0;
       }
-      return false;
+      return zoomDir !== 0;
     }
 
     // 2D map pan controls: WASD / Arrows pan cleanly, +/- zooms
     let dx = moveRight;
-    let dy = moveForwardOrUp;
+    let dy = moveUp;
     const len = Math.hypot(dx, dy);
     if (len > 0) {
       dx /= len;
@@ -4848,29 +4739,32 @@ export class NetworkGraphRenderer {
             this.targetX = worldX - ndcX * newHalfW - dx * unitsPerPx;
             this.targetY = worldY - ndcY * newHalfH + dy * unitsPerPx;
           } else {
-            // 3D two-finger gesture: pinch flies along midpoint ray while simultaneous drag strafes cockpit
-            const aspect = this.width / Math.max(1, this.height);
+            // 3D two-finger gesture: pinch zooms & two-finger drag pans 1:1 on the orbit plane
             const ndcX = ((midX - rect.left) / Math.max(1, this.width)) * 2 - 1;
             const ndcY = 1 - ((midY - rect.top) / Math.max(1, this.height)) * 2;
             const { max3DRadius } = this.getCameraBounds();
             this.autoRotate = false;
             this.animatingCamera = false;
-            const nextCam = compute3DPinchStrafeStep({
-              camX: this.camX,
-              camY: this.camY,
-              camZ: this.camZ,
+            const nextOrbit = compute3DOrbitPinchPanStep({
+              targetX: this.targetX,
+              targetY: this.targetY,
+              targetZ: this.targetZ,
+              distance: this.distance,
               basis: this.getCameraBasis(),
               factor,
               dx,
               dy,
               ndcX,
               ndcY,
-              aspect,
+              width: this.width,
+              height: this.height,
               max3DRadius,
             });
-            this.camX = nextCam.camX;
-            this.camY = nextCam.camY;
-            this.camZ = nextCam.camZ;
+            this.targetX = nextOrbit.targetX;
+            this.targetY = nextOrbit.targetY;
+            this.targetZ = nextOrbit.targetZ;
+            this.distance = nextOrbit.distance;
+            this.syncOrbitCamPosition();
           }
           this.labelsDirty = true;
         }
@@ -4904,20 +4798,39 @@ export class NetworkGraphRenderer {
           const unitsPerPx = (this.distance * 1.04) / Math.max(1, this.height);
           this.targetX -= dx * unitsPerPx;
           this.targetY += dy * unitsPerPx;
-        } else if (this.dragButton === 2 || e.shiftKey) {
-          // 3D cockpit strafe (right-drag or Shift+drag)
+        } else if (
+          this.dragButton === 2 ||
+          this.dragButton === 1 ||
+          e.shiftKey ||
+          e.ctrlKey ||
+          e.metaKey
+        ) {
+          // 3D orbit pan (right/middle-drag, Shift/Ctrl/Cmd+drag — matches 2-finger pan on touch)
           const { max3DRadius } = this.getCameraBounds();
-          const strafeScale =
-            Math.max(140, Math.min(max3DRadius * 0.75, Math.hypot(this.camX, this.camY, this.camZ))) *
-            0.0014;
-          const { rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
-          this.camX += (-rx * dx + ux * dy) * strafeScale;
-          this.camY += (-ry * dx + uy * dy) * strafeScale;
-          this.camZ += (-rz * dx + uz * dy) * strafeScale;
+          const nextOrbit = compute3DOrbitPinchPanStep({
+            targetX: this.targetX,
+            targetY: this.targetY,
+            targetZ: this.targetZ,
+            distance: this.distance,
+            basis: this.getCameraBasis(),
+            factor: 1,
+            dx,
+            dy,
+            ndcX: 0,
+            ndcY: 0,
+            width: this.width,
+            height: this.height,
+            max3DRadius,
+          });
+          this.targetX = nextOrbit.targetX;
+          this.targetY = nextOrbit.targetY;
+          this.targetZ = nextOrbit.targetZ;
+          this.syncOrbitCamPosition();
         } else {
-          // 3D free-look (grab-the-starfield orientation from current cockpit position)
-          this.yaw += dx * 0.0046;
-          this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch - dy * 0.0046));
+          // 3D orbit rotate (1-finger / left-drag rotates smoothly around target)
+          this.yaw -= dx * 0.0052;
+          this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy * 0.0052));
+          this.syncOrbitCamPosition();
         }
         return;
       }
@@ -5106,32 +5019,28 @@ export class NetworkGraphRenderer {
 
       const { max2DDistance, max3DRadius } = this.getCameraBounds();
       if (this.is3D) {
-        // 3D Free-fly: scroll flies camera forward/backward along the cursor ray with no center wall!
-        const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
-        const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
-        let rayX = fx + rx * (ndcX * tanHalfFov * aspect) + ux * (ndcY * tanHalfFov);
-        let rayY = fy + ry * (ndcX * tanHalfFov * aspect) + uy * (ndcY * tanHalfFov);
-        let rayZ = fz + rz * (ndcX * tanHalfFov * aspect) + uz * (ndcY * tanHalfFov);
-        const rLen = Math.hypot(rayX, rayY, rayZ) || 1;
-        rayX /= rLen;
-        rayY /= rLen;
-        rayZ /= rLen;
-
-        const refDist = Math.max(
-          145,
-          Math.min(max3DRadius * 0.75, Math.hypot(this.camX, this.camY, this.camZ))
-        );
-        const step = -e.deltaY * 0.0012 * refDist;
-        this.camX += rayX * step;
-        this.camY += rayY * step;
-        this.camZ += rayZ * step;
-        const r = Math.hypot(this.camX, this.camY, this.camZ);
-        if (r > max3DRadius) {
-          const clamp = max3DRadius / r;
-          this.camX *= clamp;
-          this.camY *= clamp;
-          this.camZ *= clamp;
-        }
+        // 3D orbit zoom-to-cursor (same gesture semantics as 2D & mobile pinch-zoom)
+        const factor = Math.exp(e.deltaY * 0.0012);
+        const nextOrbit = compute3DOrbitPinchPanStep({
+          targetX: this.targetX,
+          targetY: this.targetY,
+          targetZ: this.targetZ,
+          distance: this.distance,
+          basis: this.getCameraBasis(),
+          factor,
+          dx: 0,
+          dy: 0,
+          ndcX,
+          ndcY,
+          width: this.width,
+          height: this.height,
+          max3DRadius,
+        });
+        this.targetX = nextOrbit.targetX;
+        this.targetY = nextOrbit.targetY;
+        this.targetZ = nextOrbit.targetZ;
+        this.distance = nextOrbit.distance;
+        this.syncOrbitCamPosition();
       } else {
         // 2D Map zoom-to-cursor (pins world point under pointer like Google Maps / Figma)
         const oldHalfH = this.distance * 0.52;
@@ -5200,9 +5109,6 @@ export class NetworkGraphRenderer {
 
     const onWindowBlur = () => {
       this.keysDown.clear();
-      this.virtualMoveForward = 0;
-      this.virtualMoveRight = 0;
-      this.virtualMoveUp = 0;
     };
 
     el.addEventListener("pointerdown", onPointerDown);

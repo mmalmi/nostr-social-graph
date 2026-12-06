@@ -34,6 +34,22 @@ const LINKS = [
     ),
   },
   {
+    id: "iris",
+    title: "iris.to",
+    subtitle: "Iris: The Freedom Toolkit",
+    href: "https://iris.to",
+    badgeClassName: "bg-slate-900/75 border border-slate-700/60",
+    icon: (
+      <img
+        src={`${import.meta.env.BASE_URL}iris-stack-favicon.svg`}
+        alt=""
+        width={20}
+        height={20}
+        className="w-5 h-5 shrink-0"
+      />
+    ),
+  },
+  {
     id: "stack-iris",
     title: "stack.iris.to",
     subtitle: "Decentralize everything",
@@ -132,15 +148,6 @@ export const AboutPanel: React.FC = () => (
         className="hover:text-white transition-colors"
       >
         npm package
-      </a>
-      <span className="text-slate-600">·</span>
-      <a
-        href="https://mmalmi.github.io/nostr-social-graph/docs/"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="hover:text-white transition-colors"
-      >
-        API Docs
       </a>
     </div>
   </div>
