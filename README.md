@@ -17,8 +17,11 @@ chooses their own starting point and moderation rules.
 
 ## Quickstart
 
+Install a versioned archive from [GitHub Releases](https://github.com/mmalmi/nostr-social-graph/releases).
+This example pins **4.2.10**; choose and pin the release you intend to use.
+
 ```sh
-npm install nostr-social-graph
+npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.2.10/nostr-social-graph-4.2.10.tgz
 ```
 
 ```ts
@@ -57,6 +60,7 @@ for persistence and root changes, or the [Rust guide](./rust/README.md) to get s
 - [Publish and serve live graph snapshots over Hashtree](./rust/crates/nostr-social-graph-server/SNAPSHOT_PUBLICATION.md).
 - [Private contact memory and sync](./guides/private-contact-memory.md): names, favorites, notes, mutes, and migration.
 - [Fact events](./nips/fact-events.md): draft protocol for identity and entity data.
+- [Experiments](./docs/EXPERIMENTS.md): daily reconciliation and profile-index memory measurements.
 
 Main development is on [decentralized git](https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/nostr-social-graph).
 [Ask DeepWiki](https://deepwiki.com/mmalmi/nostr-social-graph).

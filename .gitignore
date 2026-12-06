@@ -12,7 +12,7 @@ target
 dist
 dist-ssr
 *.local
-docs
+/ts/docs
 
 # Editor directories and files
 .vscode/*

@@ -3,7 +3,7 @@ name: Test
 on:
   workflow_dispatch:
   push:
-    branches: [master, codex/graph-sdk-404]
+    branches: [master]
   pull_request:
     branches: [master]
 
