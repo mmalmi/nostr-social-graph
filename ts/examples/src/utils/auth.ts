@@ -305,19 +305,22 @@ function saveAccounts(accounts: GraphAccount[], activePubkey: string | null): vo
 }
 
 /**
- * Pure, fail-safe contact list (kind 3) draft builder for Follow / Unfollow.
- * Preserves all non-"p" tags, existing "p" tag relay hints & petnames, existing
+ * Pure, fail-safe contact list (kind 3) draft builder for one or more Follow / Unfollow
+ * deltas. Preserves all non-"p" tags, existing "p" tag relay hints & petnames, existing
  * content, and monotonic created_at so we never strip metadata from a user's list.
  */
-export function buildUpdatedContactsDraft(
+export function applyFollowDeltasToContactsDraft(
   baseEvent: { tags: readonly string[][]; content?: string; created_at?: number } | null,
-  targetPubkey: string,
-  shouldFollow: boolean,
+  deltas: ReadonlyMap<string, boolean> | ReadonlyArray<readonly [string, boolean]>,
   nowSec = Math.floor(Date.now() / 1000)
 ): EventTemplate {
-  const target = targetPubkey.trim().toLowerCase();
-  if (!HEX_64.test(target)) {
-    throw new Error("Invalid target pubkey.");
+  const opMap = new Map<string, boolean>();
+  for (const [rawPk, shouldFollow] of deltas) {
+    const pk = rawPk.trim().toLowerCase();
+    if (!HEX_64.test(pk)) {
+      throw new Error("Invalid target pubkey.");
+    }
+    opMap.set(pk, shouldFollow);
   }
 
   const nextTags: string[][] = [];
@@ -332,7 +335,7 @@ export function buildUpdatedContactsDraft(
         nextTags.push([...tag]);
         continue;
       }
-      if (!shouldFollow && pk === target) {
+      if (opMap.get(pk) === false) {
         continue;
       }
       if (seenP.has(pk)) continue;
@@ -343,8 +346,11 @@ export function buildUpdatedContactsDraft(
     }
   }
 
-  if (shouldFollow && !seenP.has(target)) {
-    nextTags.push(["p", target]);
+  for (const [pk, shouldFollow] of opMap) {
+    if (shouldFollow && !seenP.has(pk)) {
+      seenP.add(pk);
+      nextTags.push(["p", pk]);
+    }
   }
 
   const createdAt = Math.max(nowSec, (baseEvent?.created_at ?? -1) + 1);
@@ -354,6 +360,15 @@ export function buildUpdatedContactsDraft(
     tags: nextTags,
     content: typeof baseEvent?.content === "string" ? baseEvent.content : "",
   };
+}
+
+export function buildUpdatedContactsDraft(
+  baseEvent: { tags: readonly string[][]; content?: string; created_at?: number } | null,
+  targetPubkey: string,
+  shouldFollow: boolean,
+  nowSec = Math.floor(Date.now() / 1000)
+): EventTemplate {
+  return applyFollowDeltasToContactsDraft(baseEvent, [[targetPubkey, shouldFollow]], nowSec);
 }
 
 /**

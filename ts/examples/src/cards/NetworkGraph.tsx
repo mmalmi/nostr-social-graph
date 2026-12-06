@@ -189,6 +189,8 @@ interface NetworkGraphProps {
   mobileSheetState?: MobileSheetState;
   headerLeft?: React.ReactNode;
   headerRight?: React.ReactNode;
+  liveComposerUser?: { pubKey: string; name?: string } | null;
+  onPostLiveNote?: (content: string) => Promise<{ eventId: string; irisUrl: string } | null>;
   onSelectUser: (pubKey: string) => void;
   onViewAsUser: (pubKey: string) => void;
   onResetToDefault: () => void;
@@ -233,6 +235,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   mobileSheetState = "closed",
   headerLeft,
   headerRight,
+  liveComposerUser = null,
+  onPostLiveNote,
   onSelectUser,
   onViewAsUser,
   onResetToDefault,
@@ -266,6 +270,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   );
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
+  const [liveNoteDraft, setLiveNoteDraft] = useState("");
+  const [livePostError, setLivePostError] = useState<string | null>(null);
   const liveFeedSeqRef = useRef(0);
   const [paused, setPaused] = useState(false);
   const [settled, setSettled] = useState(false);
@@ -510,10 +516,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         const filtered = prev.filter(
           (item) =>
             !(
-              now - item.ts < LIVE_WHISPER_DEDUP_MS &&
-              item.srcPubKey === srcPubKey &&
-              item.dstPubKey === dstPubKey &&
-              item.category === category
+              (preview?.irisUrl && item.preview?.irisUrl === preview.irisUrl) ||
+              (now - item.ts < LIVE_WHISPER_DEDUP_MS &&
+                item.srcPubKey === srcPubKey &&
+                item.dstPubKey === dstPubKey &&
+                item.category === category)
             )
         );
         return [
@@ -771,6 +778,73 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const handleWhisperMouseLeave = useCallback(() => {
     whisperHoveredRef.current = false;
   }, []);
+
+  const handleSubmitLiveNote = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!liveComposerUser || !onPostLiveNote) return;
+      const text = liveNoteDraft.trim();
+      if (!text) return;
+
+      setLiveNoteDraft("");
+      setLivePostError(null);
+
+      const pk = liveComposerUser.pubKey.toLowerCase();
+      const d = graphDataRef.current;
+      const srcIdx = d ? d.pubKeys.indexOf(pk) : -1;
+      const srcName =
+        (srcIdx >= 0 && d ? d.names[srcIdx] : "") || liveComposerUser.name || "";
+      const srcNip05 = srcIdx >= 0 && d ? d.nip05s[srcIdx] || undefined : undefined;
+      const srcPicture = srcIdx >= 0 && d ? (d.pictures[srcIdx] ?? null) : null;
+      const srcDistance =
+        srcIdx >= 0 && d ? (d.distances[srcIdx] ?? 1000) : pk === rootPubKey.toLowerCase() ? 0 : 1000;
+      const srcMutual = srcIdx >= 0 && d ? (d.mutualFriendCounts[srcIdx] ?? 0) : 0;
+
+      if (srcIdx >= 0) {
+        rendererRef.current?.triggerTwinkle(srcIdx, [0.3, 0.94, 1.0], 1.25);
+      }
+
+      const id = ++liveFeedSeqRef.current;
+      const now = Date.now();
+      liveStickToBottomRef.current = true;
+      setLiveFeed((prev) =>
+        [
+          ...prev,
+          {
+            id,
+            ts: now,
+            category: "note" as const,
+            preview: { icon: "note" as const, text },
+            srcIdx,
+            srcPubKey: pk,
+            srcName,
+            srcNip05,
+            srcPicture,
+            srcDistance,
+            srcMutual,
+          },
+        ].slice(-LIVE_WHISPER_MAX)
+      );
+
+      void onPostLiveNote(text)
+        .then((res) => {
+          if (!res) return;
+          setLiveFeed((prev) =>
+            prev.map((item) =>
+              item.id === id
+                ? { ...item, preview: { ...item.preview, icon: "note", text, irisUrl: res.irisUrl } }
+                : item
+            )
+          );
+        })
+        .catch((err) => {
+          setLiveFeed((prev) => prev.filter((item) => item.id !== id));
+          setLiveNoteDraft((cur) => (cur ? cur : text));
+          setLivePostError(err instanceof Error ? err.message : "Could not sign message.");
+        });
+    },
+    [liveComposerUser, liveNoteDraft, onPostLiveNote, rootPubKey]
+  );
 
   const hideOnMobileSheet = mobileSheetState !== "closed" ? "hidden md:flex" : "flex";
 
@@ -1128,6 +1202,50 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Simple optimistic Nostr note composer when signed in with write access */}
+            {liveActive && liveFeedOpen && liveComposerUser && onPostLiveNote && (
+              <div className="border-t border-slate-700/50 px-2 py-1.5 flex flex-col gap-1">
+                <form onSubmit={handleSubmitLiveNote} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    data-testid="live-note-input"
+                    aria-label="Post a live Nostr note"
+                    value={liveNoteDraft}
+                    onChange={(e) => {
+                      setLiveNoteDraft(e.target.value);
+                      if (livePostError) setLivePostError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        (e.currentTarget as HTMLInputElement).blur();
+                      }
+                    }}
+                    placeholder="Post a note…"
+                    maxLength={500}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none select-text px-1.5 py-0.5"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="live-note-send"
+                    disabled={!liveNoteDraft.trim()}
+                    aria-label="Send note"
+                    title="Post to Nostr"
+                    className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-violet-500/35 hover:bg-violet-500/50 border border-violet-400/55 text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default shrink-0"
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
+                      <path d="M3.105 2.288a.75.75 0 0 0-.826.95l1.414 4.926A1.5 1.5 0 0 0 5.135 9.25h6.115a.75.75 0 0 1 0 1.5H5.135a1.5 1.5 0 0 0-1.442 1.086l-1.414 4.926a.75.75 0 0 0 .826.95 28.897 28.897 0 0 0 15.293-7.155.75.75 0 0 0 0-1.114A28.897 28.897 0 0 0 3.105 2.288Z" />
+                    </svg>
+                  </button>
+                </form>
+                {livePostError && (
+                  <div className="px-1.5 text-[10px] text-rose-300 truncate" role="alert">
+                    {livePostError}
                   </div>
                 )}
               </div>

@@ -15,7 +15,6 @@ interface ProfileCardProps {
   signedInPubKey?: string | null;
   canWrite?: boolean;
   isSignedInFollowing?: boolean;
-  followBusy?: boolean;
   followError?: string | null;
   onToggleFollow?: (targetPubKey: string, shouldFollow: boolean) => void;
   isDefaultRoot: boolean;
@@ -33,7 +32,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   signedInPubKey = null,
   canWrite = false,
   isSignedInFollowing = false,
-  followBusy = false,
   followError = null,
   onToggleFollow,
   isDefaultRoot,
@@ -389,11 +387,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             <button
               type="button"
               data-testid="profile-follow-btn"
-              disabled={followBusy}
               onMouseEnter={() => setFollowHovered(true)}
               onMouseLeave={() => setFollowHovered(false)}
-              onClick={() => onToggleFollow?.(cardPubKey, !isSignedInFollowing)}
-              className={`inline-flex items-center justify-center gap-1.5 min-w-[92px] px-3.5 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors disabled:opacity-60 cursor-pointer ${
+              onClick={() => {
+                setFollowHovered(false);
+                onToggleFollow?.(cardPubKey, !isSignedInFollowing);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 min-w-[92px] px-3.5 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer ${
                 isSignedInFollowing
                   ? followHovered
                     ? "bg-rose-500/25 border-rose-400/60 text-rose-100"
@@ -401,17 +401,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
                   : "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white"
               }`}
             >
-              {followBusy ? (
-                <span className="loading loading-spinner loading-xs" />
-              ) : isSignedInFollowing ? (
-                followHovered ? (
-                  "Unfollow"
-                ) : (
-                  "Following"
-                )
-              ) : (
-                "Follow"
-              )}
+              {isSignedInFollowing ? (followHovered ? "Unfollow" : "Following") : "Follow"}
             </button>
 
             {cardPubKey !== normalizedCurrentUser ? (

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import {
+  applyFollowDeltasToContactsDraft,
   authStore,
   buildUpdatedContactsDraft,
   canWriteAccount,
@@ -123,6 +124,26 @@ describe("examples auth & safe follow-list builder", () => {
       tags: [["p", carol]],
       content: "",
     });
+
+    // Coalescing multiple rapid optimistic follow/unfollow deltas preserves existing metadata
+    const dave = pk(4);
+    const coalesced = applyFollowDeltasToContactsDraft(
+      baseEvent,
+      new Map([
+        [carol, true],
+        [dave, true],
+        [bob, false],
+      ]),
+      1_900_000_000
+    );
+    expect(coalesced.created_at).toBe(2_000_000_001);
+    expect(coalesced.content).toBe(baseEvent.content);
+    expect(coalesced.tags).toEqual([
+      ["t", "nostr"],
+      ["p", alice, "wss://relay.primal.net", "Alice"],
+      ["p", carol],
+      ["p", dave],
+    ]);
   });
 
   it("keeps default View as root when signed-in user has 0 follows and switches when they have follows", () => {

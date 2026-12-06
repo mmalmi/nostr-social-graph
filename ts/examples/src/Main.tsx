@@ -14,8 +14,8 @@ import { SignInModal, type SignInModalMode } from "./ui/SignInModal";
 import useLocalStorage from "./hooks/useLocalStorage";
 import { resolveDisplayName } from "./utils/coolName";
 import {
+  applyFollowDeltasToContactsDraft,
   authStore,
-  buildUpdatedContactsDraft,
   canWriteAccount,
   resolvePostSignInViewAs,
   signAccountEvent,
@@ -86,10 +86,15 @@ const Main = () => {
   const [rootProfile, setRootProfile] = useState<ProfileSummary | null>(null);
   const [signInModalOpen, setSignInModalOpen] = useState(false);
   const [signInModalMode, setSignInModalMode] = useState<SignInModalMode | undefined>(undefined);
-  const [viewerContactsEvent, setViewerContactsEvent] = useState<NostrEvent | null>(null);
   const [viewerFollowedSet, setViewerFollowedSet] = useState<Set<string>>(() => new Set());
-  const [followBusyPubKey, setFollowBusyPubKey] = useState<string | null>(null);
   const [followError, setFollowError] = useState<string | null>(null);
+  const viewerContactsEventRef = useRef<NostrEvent | null>(null);
+  const viewerFollowedSetRef = useRef<Set<string>>(new Set());
+  const pendingFollowOpsRef = useRef<Map<string, boolean>>(new Map());
+  const localFollowBaseRef = useRef<string[]>([]);
+  const contactsFetchPromiseRef = useRef<Promise<NostrEvent | null> | null>(null);
+  const lastLocalContactTsRef = useRef(0);
+  const followPublishInFlightRef = useRef(false);
   const manualViewAsRef = useRef(false);
   const viewAsRef = useRef(DEFAULT_SOCIAL_GRAPH_ROOT);
 
@@ -198,28 +203,45 @@ const Main = () => {
     setFollowError(null);
   }, [selectedUser, signedInPubKey]);
 
-  // Hydrate signed-in user's contacts (from local graph + live relays) and apply viewAs rule:
+  // Hydrate signed-in user's contacts (from local graph + background relays) and apply viewAs rule:
   // if signed-in user has follows, switch viewAs to them unless manually viewing another user;
   // if signed-in user has 0 follows, keep the default "View as" root so the graph stays populated.
   useEffect(() => {
+    viewerContactsEventRef.current = null;
+    pendingFollowOpsRef.current.clear();
+    localFollowBaseRef.current = [];
+    contactsFetchPromiseRef.current = null;
+    lastLocalContactTsRef.current = 0;
+
     if (!signedInPubKey) {
-      setViewerContactsEvent(null);
+      viewerFollowedSetRef.current = new Set();
       setViewerFollowedSet(new Set());
       return;
     }
 
     let cancelled = false;
-    setViewerContactsEvent(null);
+
+    const applyPendingToSet = (base: Iterable<string>): Set<string> => {
+      const merged = new Set<string>(base);
+      for (const [pk, shouldFollow] of pendingFollowOpsRef.current) {
+        if (shouldFollow) merged.add(pk);
+        else merged.delete(pk);
+      }
+      return merged;
+    };
 
     const hydrateLocal = async () => {
       if (!status.ready) return;
       try {
         const localFollows = await graphClient.getFollowingPubKeys(signedInPubKey);
         if (cancelled) return;
-        setViewerFollowedSet((prev) => (prev.size > 0 ? prev : new Set(localFollows)));
+        localFollowBaseRef.current = localFollows;
+        const nextSet = applyPendingToSet(localFollows);
+        viewerFollowedSetRef.current = nextSet;
+        setViewerFollowedSet(nextSet);
         const nextView = resolvePostSignInViewAs({
           signedInPubkey: signedInPubKey,
-          signedInFollowCount: localFollows.length,
+          signedInFollowCount: nextSet.size,
           currentViewAs: viewAsRef.current,
           defaultRoot: DEFAULT_SOCIAL_GRAPH_ROOT,
           manualViewAs: manualViewAsRef.current,
@@ -240,31 +262,56 @@ const Main = () => {
           void graphClient.upsertProfile(liveProfile);
         },
         onListEvent: (event) => {
+          if (event.kind === 3 && event.created_at <= lastLocalContactTsRef.current) return;
           void graphClient.applyEvents([event]);
         },
       },
       { force: true }
     );
 
-    void fetchLatestContactsEvent(signedInPubKey, { timeoutMs: 5_000 }).then(async (ev) => {
+    const contactsPromise = fetchLatestContactsEvent(signedInPubKey, { timeoutMs: 5_000 });
+    contactsFetchPromiseRef.current = contactsPromise;
+
+    void contactsPromise.then(async (ev) => {
       if (cancelled || !ev) return;
-      setViewerContactsEvent(ev);
-      const followed = extractFollowedSetFromEvent(ev);
-      setViewerFollowedSet(followed);
+      if (
+        viewerContactsEventRef.current &&
+        viewerContactsEventRef.current.created_at >= ev.created_at
+      ) {
+        return;
+      }
+      viewerContactsEventRef.current = ev;
+      const baseFollowed = extractFollowedSetFromEvent(ev);
+      const mergedFollowed = applyPendingToSet(baseFollowed);
+      viewerFollowedSetRef.current = mergedFollowed;
+      setViewerFollowedSet(mergedFollowed);
+
       if (status.ready) {
+        const effectiveDraft =
+          pendingFollowOpsRef.current.size > 0
+            ? applyFollowDeltasToContactsDraft(
+                ev,
+                pendingFollowOpsRef.current,
+                Math.max(Math.floor(Date.now() / 1000), lastLocalContactTsRef.current + 1)
+              )
+            : { created_at: ev.created_at, tags: ev.tags };
+        lastLocalContactTsRef.current = Math.max(
+          lastLocalContactTsRef.current,
+          effectiveDraft.created_at
+        );
         await graphClient.applyEvents([
           {
             kind: 3,
             pubkey: ev.pubkey.toLowerCase(),
-            created_at: ev.created_at,
-            tags: ev.tags,
+            created_at: effectiveDraft.created_at,
+            tags: effectiveDraft.tags,
           },
         ]);
       }
       if (cancelled) return;
       const nextView = resolvePostSignInViewAs({
         signedInPubkey: signedInPubKey,
-        signedInFollowCount: followed.size,
+        signedInFollowCount: mergedFollowed.size,
         currentViewAs: viewAsRef.current,
         defaultRoot: DEFAULT_SOCIAL_GRAPH_ROOT,
         manualViewAs: manualViewAsRef.current,
@@ -382,59 +429,170 @@ const Main = () => {
     setViewAs(signedInPubKey);
   }, [signedInPubKey, setViewAs]);
 
-  const handleToggleFollow = useCallback(
-    async (targetPubKey: string, shouldFollow: boolean) => {
-      if (!signedInAccount || !canWrite) return;
-      const target = targetPubKey.toLowerCase();
-      if (target === signedInAccount.pubkey || followBusyPubKey) return;
+  const flushBackgroundFollowPublish = useCallback(async (account: GraphAccount) => {
+    if (followPublishInFlightRef.current) return;
+    followPublishInFlightRef.current = true;
+    try {
+      while (pendingFollowOpsRef.current.size > 0) {
+        if (authStore.getSnapshot().activeAccount?.pubkey !== account.pubkey) return;
 
-      setFollowBusyPubKey(target);
-      setFollowError(null);
-      try {
-        let baseEvent = viewerContactsEvent;
-        if (!baseEvent) {
-          baseEvent = await fetchLatestContactsEvent(signedInAccount.pubkey, { timeoutMs: 4_500 });
-          if (baseEvent) {
-            setViewerContactsEvent(baseEvent);
+        // If user already has existing follows in the local graph and the background kind 3 fetch
+        // hasn't settled yet, wait silently in the background so relay hints & petnames are preserved
+        // before publishing — never blocking the UI or local graph update.
+        let baseEvent: { tags: readonly string[][]; content?: string; created_at?: number } | null =
+          viewerContactsEventRef.current;
+        if (!baseEvent && localFollowBaseRef.current.length > 0 && contactsFetchPromiseRef.current) {
+          const fetched = await contactsFetchPromiseRef.current.catch(() => null);
+          if (authStore.getSnapshot().activeAccount?.pubkey !== account.pubkey) return;
+          if (fetched) {
+            viewerContactsEventRef.current = fetched;
+            baseEvent = fetched;
           }
         }
-        if (!baseEvent) {
-          // Safety guard: never overwrite an existing user's contact list if relays couldn't return it.
-          const graphFollows = await graphClient.getFollowingPubKeys(signedInAccount.pubkey);
-          if (graphFollows.length > 0) {
-            throw new Error(
-              "Couldn't load your latest follow list from relays. Check Relays in Settings and try again so existing follows aren't overwritten."
-            );
+        if (!baseEvent && localFollowBaseRef.current.length > 0) {
+          baseEvent = {
+            tags: localFollowBaseRef.current.map((pk) => ["p", pk]),
+            content: "",
+            created_at: Math.max(0, lastLocalContactTsRef.current - 1),
+          };
+        }
+
+        const opsSnapshot = new Map(pendingFollowOpsRef.current);
+        if (opsSnapshot.size === 0) break;
+
+        const draft = applyFollowDeltasToContactsDraft(
+          baseEvent,
+          opsSnapshot,
+          Math.max(Math.floor(Date.now() / 1000), lastLocalContactTsRef.current)
+        );
+        const signed = await signAccountEvent(account, draft);
+        if (authStore.getSnapshot().activeAccount?.pubkey !== account.pubkey) return;
+
+        viewerContactsEventRef.current = signed;
+        lastLocalContactTsRef.current = Math.max(lastLocalContactTsRef.current, signed.created_at);
+
+        // Clear only operations that haven't been superseded by a newer click during signing
+        for (const [pk, val] of opsSnapshot) {
+          if (pendingFollowOpsRef.current.get(pk) === val) {
+            pendingFollowOpsRef.current.delete(pk);
           }
         }
 
-        const draft = buildUpdatedContactsDraft(baseEvent, target, shouldFollow);
-        const signed = await signAccountEvent(signedInAccount, draft);
-        const published = await publishSignedEvent(signed);
-        if (!published.accepted) {
-          throw new Error("No relay accepted the follow update. Check your relays in Settings.");
-        }
-
-        setViewerContactsEvent(signed);
-        setViewerFollowedSet(extractFollowedSetFromEvent(signed));
-        await graphClient.applyEvents(
+        // Fire-and-forget relay publish: never block UI or graph waiting for relays
+        void publishSignedEvent(signed).catch(() => {});
+      }
+    } catch (err) {
+      // Revert optimistic state only if local signing itself failed or was rejected
+      if (authStore.getSnapshot().activeAccount?.pubkey === account.pubkey) {
+        pendingFollowOpsRef.current.clear();
+        const fallbackSet = viewerContactsEventRef.current
+          ? extractFollowedSetFromEvent(viewerContactsEventRef.current)
+          : new Set(localFollowBaseRef.current);
+        viewerFollowedSetRef.current = fallbackSet;
+        setViewerFollowedSet(fallbackSet);
+        const revertTs = Math.max(Math.floor(Date.now() / 1000), lastLocalContactTsRef.current + 1);
+        lastLocalContactTsRef.current = revertTs;
+        void graphClient.applyEvents(
           [
             {
               kind: 3,
-              pubkey: signed.pubkey.toLowerCase(),
-              created_at: signed.created_at,
-              tags: signed.tags,
+              pubkey: account.pubkey,
+              created_at: revertTs,
+              tags: viewerContactsEventRef.current
+                ? viewerContactsEventRef.current.tags
+                : Array.from(fallbackSet, (pk) => ["p", pk]),
             },
           ],
-          viewAsRef.current === signed.pubkey.toLowerCase()
+          true
         );
-      } catch (err) {
-        setFollowError(err instanceof Error ? err.message : "Could not update follow list.");
-      } finally {
-        setFollowBusyPubKey(null);
+        setFollowError(err instanceof Error ? err.message : "Could not sign follow update.");
       }
+    } finally {
+      followPublishInFlightRef.current = false;
+      if (
+        pendingFollowOpsRef.current.size > 0 &&
+        authStore.getSnapshot().activeAccount?.pubkey === account.pubkey
+      ) {
+        void flushBackgroundFollowPublish(account);
+      }
+    }
+  }, []);
+
+  const handleToggleFollow = useCallback(
+    (targetPubKey: string, shouldFollow: boolean) => {
+      if (!signedInAccount || !canWrite) return;
+      const target = targetPubKey.toLowerCase();
+      if (target === signedInAccount.pubkey) return;
+
+      setFollowError(null);
+
+      // 1. Optimistically update Follow/Following UI state synchronously (zero spinner)
+      const nextSet = new Set(viewerFollowedSetRef.current);
+      if (shouldFollow) nextSet.add(target);
+      else nextSet.delete(target);
+      viewerFollowedSetRef.current = nextSet;
+      setViewerFollowedSet(nextSet);
+      pendingFollowOpsRef.current.set(target, shouldFollow);
+
+      // 2. Immediately apply updated kind 3 follow list to the local social graph
+      const optimisticTs = Math.max(
+        Math.floor(Date.now() / 1000),
+        (viewerContactsEventRef.current?.created_at ?? 0) + 1,
+        lastLocalContactTsRef.current + 1
+      );
+      lastLocalContactTsRef.current = optimisticTs;
+
+      const optimisticTags = viewerContactsEventRef.current
+        ? applyFollowDeltasToContactsDraft(
+            viewerContactsEventRef.current,
+            pendingFollowOpsRef.current,
+            optimisticTs
+          ).tags
+        : Array.from(nextSet, (pk) => ["p", pk]);
+
+      void graphClient.applyEvents(
+        [
+          {
+            kind: 3,
+            pubkey: signedInAccount.pubkey,
+            created_at: optimisticTs,
+            tags: optimisticTags,
+          },
+        ],
+        true
+      );
+
+      // 3. Sign & broadcast to relays strictly in the background
+      void flushBackgroundFollowPublish(signedInAccount);
     },
-    [signedInAccount, canWrite, followBusyPubKey, viewerContactsEvent]
+    [signedInAccount, canWrite, flushBackgroundFollowPublish]
+  );
+
+  const handlePostLiveNote = useCallback(
+    async (content: string): Promise<{ eventId: string; irisUrl: string } | null> => {
+      if (!signedInAccount || !canWrite) return null;
+      const trimmed = content.trim();
+      if (!trimmed) return null;
+      const draft = {
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [] as string[][],
+        content: trimmed,
+      };
+      const signed = await signAccountEvent(signedInAccount, draft);
+      // Fire-and-forget relay publish: never wait for relays
+      void publishSignedEvent(signed).catch(() => {});
+      const nevent = nip19.neventEncode({
+        id: signed.id,
+        author: signed.pubkey,
+        kind: 1,
+      });
+      return {
+        eventId: signed.id,
+        irisUrl: `https://social.iris.to/${nevent}`,
+      };
+    },
+    [signedInAccount, canWrite]
   );
 
   const closePanel = useCallback(() => {
@@ -960,6 +1118,12 @@ const Main = () => {
           mobileSheetState={mobileSheetState}
           headerLeft={headerLeft}
           headerRight={headerRight}
+          liveComposerUser={
+            signedInAccount && canWrite
+              ? { pubKey: signedInAccount.pubkey, name: signedInAccount.name }
+              : null
+          }
+          onPostLiveNote={handlePostLiveNote}
           onSelectUser={onSelect}
           onViewAsUser={handleViewAs}
           onResetToDefault={resetToDefault}
@@ -993,7 +1157,11 @@ const Main = () => {
             panelMode === "root"
               ? "md:hidden"
               : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] ${
-                  liveCardExpanded ? "md:max-h-[calc(100dvh-17.25rem)]" : "md:max-h-[calc(100dvh-9.25rem)]"
+                  liveCardExpanded
+                    ? signedInAccount && canWrite
+                      ? "md:max-h-[calc(100dvh-19.5rem)]"
+                      : "md:max-h-[calc(100dvh-17.25rem)]"
+                    : "md:max-h-[calc(100dvh-9.25rem)]"
                 } md:rounded-2xl md:border md:pb-0 md:!transform-none`
           }`}
         >
@@ -1026,9 +1194,8 @@ const Main = () => {
                 signedInPubKey={signedInPubKey}
                 canWrite={canWrite}
                 isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
-                followBusy={followBusyPubKey === activeProfilePubKey.toLowerCase()}
                 followError={followError}
-                onToggleFollow={(pk, shouldFollow) => void handleToggleFollow(pk, shouldFollow)}
+                onToggleFollow={handleToggleFollow}
                 isDefaultRoot={isDefaultRoot}
                 graphVersion={status.version}
                 ready={status.ready}
