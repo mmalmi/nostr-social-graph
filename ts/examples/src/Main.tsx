@@ -426,7 +426,7 @@ const Main = () => {
         type="button"
         onClick={handleRootAvatarClick}
         aria-expanded={rootCardOpen || panelMode === "root"}
-        className={`pointer-events-auto flex items-center gap-2 h-11 md:h-12 rounded-full border shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer ${
+        className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer ${
           rootCardOpen || panelMode === "root"
             ? "bg-violet-500/24 border-violet-400/60"
             : "bg-[#0e1322]/74 border-slate-600/55 hover:bg-slate-800/75 hover:border-slate-500/70"
@@ -435,7 +435,7 @@ const Main = () => {
         aria-label={`Viewing as ${rootResolvedName.text}`}
       >
         <Avatar
-          width={32}
+          width={30}
           pubKey={normalizedViewAs}
           name={rootProfile?.profile.name}
           nip05={rootProfile?.profile.nip05}
@@ -602,8 +602,8 @@ const Main = () => {
           } ${
             panelMode === "root"
               ? "md:hidden"
-              : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.75rem] md:w-[320px] xl:w-[348px] ${
-                  liveCardExpanded ? "md:max-h-[calc(100dvh-15.25rem)]" : "md:max-h-[calc(100dvh-9.5rem)]"
+              : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] ${
+                  liveCardExpanded ? "md:max-h-[calc(100dvh-17.25rem)]" : "md:max-h-[calc(100dvh-9.25rem)]"
                 } md:rounded-2xl md:border md:shadow-2xl md:pb-0 md:!transform-none`
           }`}
         >

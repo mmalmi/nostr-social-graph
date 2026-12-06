@@ -7,7 +7,6 @@ import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { requestMissingProfiles } from "../utils/liveNostr";
 import {
-  DISTANCE_PALETTE_CSS,
   EDGE_INCOMING_CSS,
   EDGE_MUTUAL_CSS,
   EDGE_OUTGOING_CSS,
@@ -162,8 +161,8 @@ const WhisperEventIcon: React.FC<{
   }
 };
 
-const LIVE_WHISPER_TTL_MS = 9_000;
-const LIVE_WHISPER_MAX = 3;
+const LIVE_WHISPER_DEDUP_MS = 4_000;
+const LIVE_WHISPER_MAX = 40;
 
 export type MobileSheetState = "closed" | "compact" | "expanded";
 
@@ -199,9 +198,11 @@ function formatCompact(n: number): string {
 }
 
 const CHIP_BASE =
-  "shrink-0 whitespace-nowrap h-8 px-2.5 rounded-full text-xs font-medium border shadow-md backdrop-blur-xl transition-colors cursor-pointer flex items-center gap-1.5";
+  "shrink-0 whitespace-nowrap h-9 md:h-11 px-3.5 rounded-full text-xs font-medium border shadow-xl backdrop-blur-xl transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5";
 const CHIP_INACTIVE =
-  "bg-[#0e1322]/66 border-slate-600/50 text-slate-200 hover:bg-slate-800/72 hover:border-slate-500/70 hover:text-white";
+  "bg-[#0e1322]/74 border-slate-600/55 text-slate-200 hover:bg-slate-800/75 hover:border-slate-500/70 hover:text-white";
+const CHIP_SELECT =
+  "appearance-none shrink-0 h-9 md:h-11 pl-3.5 pr-7 rounded-full text-xs font-medium bg-[#0e1322]/74 border border-slate-600/55 text-slate-200 hover:bg-slate-800/75 hover:border-slate-500/70 shadow-xl backdrop-blur-xl focus:outline-none focus:border-violet-400/70 transition-colors cursor-pointer";
 
 const NetworkGraph: React.FC<NetworkGraphProps> = ({
   rootPubKey,
@@ -234,7 +235,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const lastCenterSeqRef = useRef(0);
   const whisperHoveredRef = useRef(false);
 
-  const [showDistance, setShowDistance] = useState(2);
+  const [showDistance, setShowDistance] = useState(4);
   const [focusExtractNonce, setFocusExtractNonce] = useState(0);
   const [nodeLimit, setNodeLimit] = useState<number>(defaultNodeLimit);
   const [direction, setDirection] = useState<GraphDirection>("outbound");
@@ -415,20 +416,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     rendererRef.current?.setShowAvatars(showAvatars);
   }, [showAvatars]);
 
-  // Auto-expire old live whisper items (paused while cursor hovers the whisper strip)
-  useEffect(() => {
-    if (liveFeed.length === 0) return;
-    const timer = setInterval(() => {
-      if (whisperHoveredRef.current) return;
-      const cutoff = Date.now() - LIVE_WHISPER_TTL_MS;
-      setLiveFeed((prev) => {
-        const next = prev.filter((item) => item.ts > cutoff);
-        return next.length === prev.length ? prev : next;
-      });
-    }, 1200);
-    return () => clearInterval(timer);
-  }, [liveFeed.length]);
-
   // Update graph canvas labels, avatars, and local subgraph cache in-place on live kind 0 updates
   useEffect(() => {
     return graphClient.subscribeProfiles((profile) => {
@@ -497,8 +484,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (whisperHoveredRef.current) return prev;
         const filtered = prev.filter(
           (item) =>
-            now - item.ts < LIVE_WHISPER_TTL_MS &&
-            !(item.srcPubKey === srcPubKey && item.dstPubKey === dstPubKey && item.category === category)
+            !(
+              now - item.ts < LIVE_WHISPER_DEDUP_MS &&
+              item.srcPubKey === srcPubKey &&
+              item.dstPubKey === dstPubKey &&
+              item.category === category
+            )
         );
         return [
           {
@@ -650,19 +641,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     };
   }, [ready, rootPubKey, graphVersion, showDistance, nodeLimit, direction, focusExtractNonce]);
 
-  const handleNodeLimitChange = useCallback(
-    (nextLimit: number) => {
-      setNodeLimit(nextLimit);
-      let availableAtCurrent = 0;
-      for (let d = 0; d <= showDistance && d < meta.userCountByDistance.length; d++) {
-        availableAtCurrent += meta.userCountByDistance[d] ?? 0;
-      }
-      if (nextLimit > availableAtCurrent && showDistance < 3 && (meta.userCountByDistance[3] ?? 0) > 0) {
-        setShowDistance(3);
-      }
-    },
-    [showDistance, meta.userCountByDistance]
-  );
+  const handleNodeLimitChange = useCallback((nextLimit: number) => {
+    setNodeLimit(nextLimit);
+  }, []);
 
   const cycleDirection = useCallback(() => {
     setDirection((prev) =>
@@ -711,18 +692,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   const handleWhisperMouseLeave = useCallback(() => {
     whisperHoveredRef.current = false;
-    const minTs = Date.now() - (LIVE_WHISPER_TTL_MS - 2400);
-    setLiveFeed((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.ts < minTs) {
-          changed = true;
-          return { ...item, ts: minTs };
-        }
-        return item;
-      });
-      return changed ? next : prev;
-    });
   }, []);
 
   const directionLabel =
@@ -730,39 +699,76 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   const hideOnMobileSheet = mobileSheetState !== "closed" ? "hidden md:flex" : "flex";
 
+  const availableDegrees = (() => {
+    const out: number[] = [];
+    for (let d = 1; d <= 4; d++) {
+      if (meta.userCountByDistance.length <= 1 || (meta.userCountByDistance[d] ?? 0) > 0) {
+        out.push(d);
+      }
+    }
+    return out.length > 0 ? out : [1, 2, 3, 4];
+  })();
+  const effectiveDegree = availableDegrees.includes(showDistance)
+    ? showDistance
+    : availableDegrees[availableDegrees.length - 1];
+
   const controlChips = (
     <>
-      {meta.userCountByDistance.map((count, d) => {
-        if (d === 0 || count <= 0 || d > 4) return null;
-        const active = showDistance === d;
-        return (
-          <button
-            key={d}
-            type="button"
-            onClick={() => setShowDistance(d)}
-            className={`${CHIP_BASE} ${
-              active
-                ? "bg-violet-500/32 border-violet-400/65 text-white shadow-[0_0_16px_rgba(139,92,246,0.28)] hover:bg-violet-500/42"
-                : CHIP_INACTIVE
-            }`}
-            title={`Show up to ${d}° follow distance (${count.toLocaleString()} accounts)`}
-          >
-            <span
-              className="inline-block w-2 h-2 rounded-full shrink-0"
-              style={
-                colorMode === "distance"
-                  ? { backgroundColor: DISTANCE_PALETTE_CSS[Math.min(d, 5)] }
-                  : {
-                      backgroundColor: "#f8fafc",
-                      opacity: d === 1 ? 1 : d === 2 ? 0.58 : d === 3 ? 0.32 : 0.2,
-                    }
-              }
-            />
-            <span>{d}°</span>
-            <span className="opacity-75 hidden 2xl:inline">{formatCompact(count)}</span>
-          </button>
-        );
-      })}
+      <div className="relative inline-flex items-center shrink-0">
+        <select
+          aria-label="Follow distance limit"
+          value={effectiveDegree}
+          onChange={(e) => setShowDistance(Number(e.target.value))}
+          className={CHIP_SELECT}
+          title="Maximum follow distance from current root"
+        >
+          {availableDegrees.map((d) => (
+            <option key={d} value={d} className="bg-slate-900 text-slate-100">
+              {d}°
+            </option>
+          ))}
+        </select>
+        <svg
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className="pointer-events-none absolute right-2.5 w-3.5 h-3.5 text-slate-400"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+            clipRule="evenodd"
+          />
+        </svg>
+      </div>
+
+      <div className="relative inline-flex items-center shrink-0">
+        <select
+          aria-label="Node render limit"
+          value={nodeLimit}
+          onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
+          className={CHIP_SELECT}
+          title="Maximum visible stars"
+        >
+          {NODE_LIMIT_OPTIONS.map((opt) => (
+            <option key={opt} value={opt} className="bg-slate-900 text-slate-100">
+              {formatCompact(opt)}
+            </option>
+          ))}
+        </select>
+        <svg
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className="pointer-events-none absolute right-2.5 w-3.5 h-3.5 text-slate-400"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+            clipRule="evenodd"
+          />
+        </svg>
+      </div>
 
       <button
         type="button"
@@ -797,19 +803,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       >
         {is3D ? "3D" : "2D"}
       </button>
-
-      <select
-        aria-label="Node render limit"
-        value={nodeLimit}
-        onChange={(e) => handleNodeLimitChange(Number(e.target.value))}
-        className="shrink-0 h-8 px-2.5 rounded-full text-xs font-medium bg-[#0e1322]/66 border border-slate-600/50 text-slate-200 shadow-md backdrop-blur-xl focus:outline-none focus:border-violet-400/70 cursor-pointer"
-      >
-        {NODE_LIMIT_OPTIONS.map((opt) => (
-          <option key={opt} value={opt} className="bg-slate-900 text-slate-100">
-            {formatCompact(opt)}
-          </option>
-        ))}
-      </select>
 
       <button
         type="button"
@@ -991,20 +984,20 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               )}
             </div>
 
-            {/* Collapsible live event preview list */}
+            {/* Fixed-size scrollable live event preview list */}
             {liveActive && liveFeedOpen && (
-              <div className="border-t border-slate-700/50 px-2 py-1 flex flex-col items-stretch text-left gap-0.5">
+              <div className="border-t border-slate-700/50 px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col items-stretch text-left gap-0.5">
                 {liveFeed.length === 0 ? (
-                  <div className="px-1 py-1 text-[11px] text-slate-400">
+                  <div className="h-full flex items-center px-1 text-[11px] text-slate-400">
                     {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
                   </div>
                 ) : (
                   liveFeed.map((item, idx) => {
-                    const rowOpacity = idx === 0 ? "opacity-100" : idx === 1 ? "opacity-88" : "opacity-72";
+                    const rowOpacity = idx < 3 ? "opacity-100" : "opacity-85";
                     return (
                       <div
                         key={item.id}
-                        className={`flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
+                        className={`shrink-0 flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
                         title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
                       >
                         <WhisperEventIcon category={item.category} preview={item.preview} />

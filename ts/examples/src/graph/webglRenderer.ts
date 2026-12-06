@@ -620,6 +620,7 @@ interface ClusterDisplayInfo {
   size: number;
   label: string;
   isPlaceholder: boolean;
+  representativeIndices: number[];
   colorRgb: [number, number, number];
   colorCss: string;
   cx: number;
@@ -778,6 +779,7 @@ export class NetworkGraphRenderer {
   private rawScreenR: Float32Array = new Float32Array(0);
   private defaultDistance = 520;
   private topLabelIndices: number[] = [];
+  private clusterRepIndices: number[] = [];
   private topAvatarIndices: number[] = [];
   private pictureNodeIndices: Uint32Array = new Uint32Array(0);
   private fullProjectionDirty = true;
@@ -841,7 +843,6 @@ export class NetworkGraphRenderer {
     showMiniAvatar: boolean;
     liveOverlay?: { css: string; glyph: string };
   }[] = [];
-  private drawnClusterBoxes: { x: number; y: number; w: number; h: number; clusterId: number }[] = [];
   private voidArrowAlpha = 0;
   private voidArrowAngle = 0;
   private voidArrowHasAngle = false;
@@ -1032,7 +1033,6 @@ export class NetworkGraphRenderer {
     this.hoveredClusterId = -1;
     this.drawnAvatars = [];
     this.drawnLabelBoxes = [];
-    this.drawnClusterBoxes = [];
     this.activeTwinkles = [];
     this.activeComets = [];
     this.activeLivePillIds.clear();
@@ -1053,6 +1053,7 @@ export class NetworkGraphRenderer {
     this.clusterSizes = new Uint32Array(0);
     this.clusterCount = 0;
     this.clusterInfos = [];
+    this.clusterRepIndices = [];
     this.haloVertCount = 0;
 
     this.positions = new Float32Array(N * 3);
@@ -1186,11 +1187,20 @@ export class NetworkGraphRenderer {
       members.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
 
       const hubNames: string[] = [];
+      const repIndices: number[] = [];
       let isPlaceholder = false;
-      for (let k = 0; k < members.length && hubNames.length < 2; k++) {
-        const raw = data.names[members[k]]?.trim();
-        if (!raw) continue;
-        hubNames.push(truncateCodePoints(raw, 16));
+      for (let k = 0; k < members.length && repIndices.length < 3; k++) {
+        const m = members[k];
+        if (!hasRealDisplayName(data.names[m], data.nip05s[m])) continue;
+        repIndices.push(m);
+        const raw = data.names[m]?.trim();
+        if (raw && hubNames.length < 2) {
+          hubNames.push(truncateCodePoints(raw, 16));
+        }
+      }
+      for (let k = 0; k < members.length && repIndices.length < 3; k++) {
+        const m = members[k];
+        if (!repIndices.includes(m)) repIndices.push(m);
       }
       if (hubNames.length === 0 && members.length > 0) {
         const m0 = members[0];
@@ -1205,6 +1215,7 @@ export class NetworkGraphRenderer {
         size,
         label,
         isPlaceholder,
+        representativeIndices: repIndices,
         colorRgb: colorForClusterRgb(c),
         colorCss: colorForClusterCss(c),
         cx: 0,
@@ -1214,6 +1225,21 @@ export class NetworkGraphRenderer {
       });
     }
     this.clusterInfos = infos;
+
+    // Interleave each cluster's top representative users round-robin so every community
+    // gets anchored directly by real user labels instead of floating cluster name banners.
+    const reps: number[] = [];
+    const seenRep = new Set<number>();
+    for (let rank = 0; rank < 3; rank++) {
+      for (let i = 0; i < infos.length; i++) {
+        const idx = infos[i].representativeIndices[rank];
+        if (idx !== undefined && !seenRep.has(idx)) {
+          seenRep.add(idx);
+          reps.push(idx);
+        }
+      }
+    }
+    this.clusterRepIndices = reps;
     this.callbacks.onClustersChange?.(
       infos.map((c) => ({ id: c.id, size: c.size, label: c.label, colorCss: c.colorCss }))
     );
@@ -2479,6 +2505,9 @@ export class NetworkGraphRenderer {
       this.projectSingleNode(this.activeComets[i].srcIdx, hw, hh, nodeScale);
       this.projectSingleNode(this.activeComets[i].dstIdx, hw, hh, nodeScale);
     }
+    for (let i = 0; i < this.clusterRepIndices.length; i++) {
+      this.projectSingleNode(this.clusterRepIndices[i], hw, hh, nodeScale);
+    }
     for (let i = 0; i < this.topLabelIndices.length; i++) {
       this.projectSingleNode(this.topLabelIndices[i], hw, hh, nodeScale);
     }
@@ -2532,16 +2561,6 @@ export class NetworkGraphRenderer {
       const hitR = Math.max(a.r + 6, 16);
       if (dx * dx + dy * dy <= hitR * hitR) {
         return a.idx;
-      }
-    }
-    return -1;
-  }
-
-  private pickClusterBadge(x: number, y: number): number {
-    for (let i = this.drawnClusterBoxes.length - 1; i >= 0; i--) {
-      const b = this.drawnClusterBoxes[i];
-      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
-        return b.clusterId;
       }
     }
     return -1;
@@ -3441,7 +3460,6 @@ export class NetworkGraphRenderer {
     }
 
     this.drawnLabelBoxes.length = 0;
-    this.drawnClusterBoxes.length = 0;
 
     if (!this.showLabels) {
       ctx.restore();
@@ -3450,92 +3468,7 @@ export class NetworkGraphRenderer {
 
     const placed: [number, number, number, number][] = [];
 
-    // 4. Subtle macro cluster badges when in Clusters mode and no node is spotlighted (hoverable + clickable to zoom)
-    if (this.colorMode === "clusters" && this.spotlightIndex === -1 && this.clusterInfos.length > 1) {
-      ctx.font = "600 10.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
-      ctx.textBaseline = "middle";
-      const maxClusterBadges = this.width < 640 ? 5 : 8;
-      let drawnClusters = 0;
-      const orderedClusterInfos =
-        this.hoveredClusterId >= 0
-          ? [
-              ...this.clusterInfos.filter((c) => c.id === this.hoveredClusterId),
-              ...this.clusterInfos.filter((c) => c.id !== this.hoveredClusterId),
-            ]
-          : this.clusterInfos;
-
-      for (let c = 0; c < orderedClusterInfos.length && drawnClusters < maxClusterBadges; c++) {
-        const info = orderedClusterInfos[c];
-        const isClusterHovered = info.id === this.hoveredClusterId;
-        if (!isClusterHovered && info.size < 10) continue;
-        const p = this.projectPoint(info.cx, info.cy, info.cz);
-        if (!p || p[2] < -1 || p[2] > 1) continue;
-        const [sx, sy, , cw] = p;
-        // Fade out macro badge when deeply zoomed into one cluster (unless hovered)
-        const screenClusterR = (info.radius * this.projMat[5] * this.height * 0.5) / Math.max(cw, 1);
-        if (!isClusterHovered && screenClusterR > this.width * 0.44) continue;
-        if (!isClusterHovered && (sx < 40 || sx > this.width - 40 || sy < 24 || sy > this.height - 44)) continue;
-
-        const title = info.label;
-        ctx.font = info.isPlaceholder
-          ? "italic 500 10.5px ui-sans-serif, system-ui, -apple-system, sans-serif"
-          : "600 10.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
-        const widthKey = info.isPlaceholder ? `ci:${title}` : `c:${title}`;
-        let tw = this.labelWidthCache.get(widthKey);
-        if (tw === undefined) {
-          tw = ctx.measureText(title).width;
-          if (this.labelWidthCache.size > 1024) this.labelWidthCache.clear();
-          this.labelWidthCache.set(widthKey, tw);
-        }
-
-        const boxW = tw + 20;
-        const boxH = 20;
-        const boxX = Math.max(10, Math.min(this.width - boxW - 10, sx - boxW * 0.5));
-        const boxY = Math.max(14, sy - Math.min(screenClusterR * 0.52, 68) - boxH * 0.5);
-
-        let overlaps = false;
-        if (!isClusterHovered) {
-          for (let i = 0; i < placed.length; i++) {
-            const [px, py, pw, ph] = placed[i];
-            if (boxX < px + pw + 6 && boxX + boxW + 6 > px && boxY < py + ph + 4 && boxY + boxH + 4 > py) {
-              overlaps = true;
-              break;
-            }
-          }
-        }
-        if (overlaps) continue;
-        placed.push([boxX, boxY, boxW, boxH]);
-        this.drawnClusterBoxes.push({ x: boxX, y: boxY, w: boxW, h: boxH, clusterId: info.id });
-        drawnClusters++;
-
-        ctx.fillStyle = isClusterHovered ? "rgba(22, 30, 56, 0.94)" : "rgba(9, 13, 25, 0.78)";
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, 10);
-        ctx.fill();
-
-        ctx.strokeStyle = info.colorCss;
-        ctx.globalAlpha = isClusterHovered ? 1.0 : 0.65;
-        ctx.lineWidth = isClusterHovered ? 1.5 : 1;
-        ctx.stroke();
-
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = info.colorCss;
-        ctx.beginPath();
-        ctx.arc(boxX + 9, boxY + boxH * 0.5, 3, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = info.isPlaceholder
-          ? isClusterHovered
-            ? "rgba(210, 222, 240, 0.90)"
-            : "rgba(154, 170, 196, 0.74)"
-          : isClusterHovered
-            ? "#ffffff"
-            : "rgba(241, 245, 255, 0.92)";
-        ctx.fillText(title, boxX + 16, boxY + boxH * 0.5 + 0.5);
-      }
-    }
-
-    // 5. Individual visible node name pills (with small circular avatar + hover/click hitboxes; hover never opens new labels)
+    // 4. Individual visible node name pills (with small circular avatar + hover/click hitboxes; hover never opens new labels)
     const REGULAR_LABEL_FONT = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     const PLACEHOLDER_LABEL_FONT = "italic 500 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     ctx.font = REGULAR_LABEL_FONT;
@@ -3818,9 +3751,19 @@ export class NetworkGraphRenderer {
         tryDrawLabel(idx, false);
       }
     } else {
-      // 1. Draw core anchor hub labels first so major galaxy landmarks stay steady
+      // 1. Draw each cluster's representative user(s) first so every community is anchored by real people
+      const coreReps = this.width < 640 ? 8 : 14;
+      let repsPlaced = 0;
+      let repCursor = 0;
+      for (; repCursor < this.clusterRepIndices.length && repsPlaced < coreReps; repCursor++) {
+        const idx = this.clusterRepIndices[repCursor];
+        if (idx === data.rootIndex) continue;
+        if (tryDrawLabel(idx, false)) repsPlaced++;
+      }
+
+      // Fill core landmarks from global hubs if clusters aren't ready yet
       const coreHubs = this.width < 640 ? 6 : 10;
-      let hubsPlaced = 0;
+      let hubsPlaced = repsPlaced;
       let hubCursor = 0;
       for (; hubCursor < this.topLabelIndices.length && hubsPlaced < coreHubs; hubCursor++) {
         const idx = this.topLabelIndices[hubCursor];
@@ -3861,7 +3804,12 @@ export class NetworkGraphRenderer {
         }
       }
 
-      // 3. Fill remaining open space with secondary hub labels
+      // 3. Fill remaining open space with secondary cluster representatives then global hub labels
+      for (; repCursor < this.clusterRepIndices.length && placed.length < maxAmbient; repCursor++) {
+        const idx = this.clusterRepIndices[repCursor];
+        if (idx === data.rootIndex) continue;
+        tryDrawLabel(idx, false);
+      }
       for (; hubCursor < this.topLabelIndices.length && placed.length < maxAmbient; hubCursor++) {
         const idx = this.topLabelIndices[hubCursor];
         if (idx === data.rootIndex) continue;
@@ -4346,9 +4294,6 @@ export class NetworkGraphRenderer {
       }
 
       if (hit < 0) {
-        clusterHit = this.pickClusterBadge(x, y);
-      }
-      if (hit < 0 && clusterHit < 0) {
         if (this.data && this.data.nodeCount > 20_000) {
           const now = performance.now();
           if (now - this.lastHoverPickMs >= 32) {
@@ -4441,11 +4386,6 @@ export class NetworkGraphRenderer {
         }
         if (pressedHit >= 0) {
           handleNodeClick(pressedHit);
-          return;
-        }
-        const clusterHit = this.pickClusterBadge(px, py);
-        if (clusterHit >= 0) {
-          this.focusCluster(clusterHit);
           return;
         }
         const hit = this.pickNode(px, py);
