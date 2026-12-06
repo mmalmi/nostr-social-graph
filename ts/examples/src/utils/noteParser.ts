@@ -1,4 +1,5 @@
 import * as nip19 from "nostr-tools/nip19";
+import { isValidBlurhash, parseImetaDim } from "./blurhash";
 
 export type NoteSegment =
   | { type: "text"; text: string }
@@ -8,9 +9,15 @@ export type NoteSegment =
   | { type: "hashtag"; tag: string }
   | { type: "custom-emoji"; shortcode: string; url: string };
 
-export type NoteMedia =
-  | { kind: "image"; url: string }
-  | { kind: "video"; url: string };
+export interface NoteMediaMetadata {
+  blurhash?: string;
+  width?: number;
+  height?: number;
+  alt?: string;
+}
+
+export type NoteMedia = NoteMediaMetadata &
+  ({ kind: "image"; url: string } | { kind: "video"; url: string });
 
 export interface ParsedNoteContent {
   segments: NoteSegment[];
@@ -289,7 +296,8 @@ export function isReplyEvent(tags: readonly string[][] | undefined): boolean {
 const HEX_64 = /^[0-9a-f]{64}$/i;
 
 /**
- * Extract image/video media URLs from NIP-92 `imeta` tags (used by kind 20/21/22 and media notes).
+ * Extract image/video media URLs + NIP-92 metadata (`blurhash`, `dim`, `alt`) from `imeta` tags
+ * (supports both standard multi-field and compact single-field forms).
  */
 export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMedia[] {
   if (!Array.isArray(tags)) return [];
@@ -299,15 +307,47 @@ export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMe
     if (tag[0] !== "imeta") continue;
     let url = "";
     let mime = "";
-    for (let i = 1; i < tag.length; i++) {
-      const part = tag[i];
-      if (typeof part !== "string") continue;
-      if (part.startsWith("url ")) {
-        url = part.slice(4).trim();
-      } else if (part.startsWith("m ")) {
-        mime = part.slice(2).trim().toLowerCase();
+    let blurhash: string | undefined;
+    let width: number | undefined;
+    let height: number | undefined;
+    let alt: string | undefined;
+
+    const applyField = (key: string, value: string) => {
+      if (!value) return;
+      if (key === "url") {
+        if (!url) url = value;
+      } else if (key === "m") {
+        if (!mime) mime = value.toLowerCase();
+      } else if (key === "blurhash") {
+        if (!blurhash && isValidBlurhash(value)) blurhash = value;
+      } else if (key === "dim") {
+        if (width === undefined) {
+          const parsedDim = parseImetaDim(value);
+          if (parsedDim) {
+            width = parsedDim.width;
+            height = parsedDim.height;
+          }
+        }
+      } else if (key === "alt") {
+        if (!alt) alt = value;
+      }
+    };
+
+    const rawFields = tag.slice(1).filter((p): p is string => typeof p === "string");
+    if (rawFields.length === 1) {
+      const tokens = rawFields[0].trim().split(/\s+/);
+      for (let i = 0; i + 1 < tokens.length; i += 2) {
+        applyField(tokens[i].toLowerCase(), tokens[i + 1]);
+      }
+    } else {
+      for (const raw of rawFields) {
+        const trimmed = raw.trim();
+        const sep = trimmed.search(/\s/);
+        if (sep <= 0) continue;
+        applyField(trimmed.slice(0, sep).toLowerCase(), trimmed.slice(sep).trim());
       }
     }
+
     if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
     const ext = urlExtension(url);
     let kind: "image" | "video" | null = null;
@@ -318,7 +358,13 @@ export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMe
     }
     if (kind) {
       seen.add(url);
-      media.push({ kind, url });
+      media.push({
+        kind,
+        url,
+        ...(blurhash ? { blurhash } : {}),
+        ...(width !== undefined && height !== undefined ? { width, height } : {}),
+        ...(alt ? { alt } : {}),
+      });
       if (media.length >= 4) break;
     }
   }
@@ -328,8 +374,23 @@ export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMe
 export function mergeNoteMedia(primary: NoteMedia[], extra: NoteMedia[]): NoteMedia[] {
   if (extra.length === 0) return primary;
   if (primary.length === 0) return extra.slice(0, 4);
-  const seen = new Set(primary.map((m) => m.url));
-  const out = [...primary];
+  const extraByUrl = new Map<string, NoteMedia>();
+  for (const item of extra) {
+    if (!extraByUrl.has(item.url)) extraByUrl.set(item.url, item);
+  }
+  const seen = new Set<string>();
+  const out: NoteMedia[] = primary.map((item) => {
+    seen.add(item.url);
+    const meta = extraByUrl.get(item.url);
+    if (!meta) return item;
+    return {
+      ...item,
+      blurhash: item.blurhash ?? meta.blurhash,
+      width: item.width ?? meta.width,
+      height: item.height ?? meta.height,
+      alt: item.alt ?? meta.alt,
+    };
+  });
   for (const item of extra) {
     if (out.length >= 4) break;
     if (!seen.has(item.url)) {

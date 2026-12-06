@@ -1,4 +1,5 @@
-import React, { CSSProperties, useEffect, useState, MouseEvent } from "react";
+import React, { CSSProperties, useEffect, useMemo, useRef, useState, MouseEvent } from "react";
+import { blurhashToDataUrl, rememberLoadedImageThumbnail } from "../utils/blurhash";
 import { DefaultImgProxy, generateProxyUrl } from "../utils/imgproxy";
 
 type Props = {
@@ -7,6 +8,9 @@ type Props = {
   style?: CSSProperties;
   width?: number;
   square?: boolean;
+  blurhash?: string;
+  mediaWidth?: number;
+  mediaHeight?: number;
   onError?: () => void;
   onLoad?: () => void;
   onClick?: (ev: MouseEvent) => void;
@@ -48,40 +52,95 @@ function resolveStrictProxyUrl(
 
 const ProxyImg: React.FC<Props> = React.memo((props) => {
   const [loadFailed, setLoadFailed] = useState(false);
-  const [src, setSrc] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  const resolvedSrc = useMemo(
+    () =>
+      props.src
+        ? resolveStrictProxyUrl(props.src, { width: props.width, square: props.square })
+        : "",
+    [props.src, props.width, props.square]
+  );
+
+  const blurhashUrl = useMemo(
+    () =>
+      props.blurhash
+        ? blurhashToDataUrl(props.blurhash, props.mediaWidth, props.mediaHeight)
+        : null,
+    [props.blurhash, props.mediaWidth, props.mediaHeight]
+  );
+
+  const onLoadRef = useRef(props.onLoad);
+  onLoadRef.current = props.onLoad;
 
   useEffect(() => {
     setLoadFailed(false);
-    setSrc(
-      props.src
-        ? resolveStrictProxyUrl(props.src, { width: props.width, square: props.square })
-        : ""
-    );
-  }, [props.src, props.width, props.square]);
+    const el = imgRef.current;
+    if (el && resolvedSrc && el.complete && el.naturalWidth > 0) {
+      rememberLoadedImageThumbnail(props.src, {
+        src: resolvedSrc,
+        width: el.naturalWidth,
+        height: el.naturalHeight,
+        square: Boolean(props.square),
+      });
+      setLoaded(true);
+      onLoadRef.current?.();
+    } else {
+      setLoaded(false);
+    }
+  }, [props.src, resolvedSrc, props.square]);
+
+  const handleLoad = (ev: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = ev.currentTarget;
+    if (resolvedSrc && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      rememberLoadedImageThumbnail(props.src, {
+        src: resolvedSrc,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        square: Boolean(props.square),
+      });
+    }
+    setLoaded(true);
+    props.onLoad?.();
+  };
 
   const handleError = () => {
     // Strictly keep imgproxy (matching iris-kit / iris-social): never fall back to raw external URLs.
     setLoadFailed(true);
     props.onError?.();
-    setSrc("");
   };
 
-  if (!src || loadFailed) {
+  if (!resolvedSrc || loadFailed) {
     return null;
   }
 
+  const mergedStyle: CSSProperties | undefined =
+    !loaded && blurhashUrl
+      ? {
+          ...props.style,
+          backgroundImage: `url(${blurhashUrl})`,
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+          ...(props.mediaWidth && props.mediaHeight && !props.style?.aspectRatio
+            ? { aspectRatio: `${props.mediaWidth} / ${props.mediaHeight}` }
+            : {}),
+        }
+      : props.style;
+
   return (
     <img
-      src={src}
+      ref={imgRef}
+      src={resolvedSrc}
       loading={props.loading ?? "lazy"}
       decoding="async"
       draggable={props.draggable}
       referrerPolicy="no-referrer"
       onError={handleError}
-      onLoad={props.onLoad}
+      onLoad={handleLoad}
       onClick={props.onClick}
       className={props.className}
-      style={props.style}
+      style={mergedStyle}
       alt={props.alt ?? ""}
     />
   );

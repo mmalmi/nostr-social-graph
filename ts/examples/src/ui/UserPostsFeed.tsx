@@ -10,6 +10,7 @@ import { NoteEngagementBar } from "./NoteEngagementBar";
 import ProxyImg from "./ProxyImg";
 import { UserName } from "./UserName";
 import { useHorizontalWheelScroll, useInfiniteScrollSentinel } from "../hooks/useInfiniteScroll";
+import { blurhashToDataUrl } from "../utils/blurhash";
 import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 import {
   fetchEventById,
@@ -371,7 +372,10 @@ const ReplyMiniItem: React.FC<{
                     src={item.url}
                     width={240}
                     square={false}
-                    alt=""
+                    blurhash={item.blurhash}
+                    mediaWidth={item.width}
+                    mediaHeight={item.height}
+                    alt={item.alt ?? ""}
                     className="w-full max-h-36 object-cover block"
                   />
                 </button>
@@ -387,7 +391,10 @@ const ReplyMiniItem: React.FC<{
                     src={item.url}
                     width={240}
                     square={false}
-                    alt=""
+                    blurhash={item.blurhash}
+                    mediaWidth={item.width}
+                    mediaHeight={item.height}
+                    alt={item.alt ?? ""}
                     className="w-full max-h-36 object-cover block"
                   />
                 </a>
@@ -396,6 +403,11 @@ const ReplyMiniItem: React.FC<{
               <div key={item.url} className="relative">
                 <video
                   src={item.url}
+                  poster={
+                    item.blurhash
+                      ? blurhashToDataUrl(item.blurhash, item.width, item.height) ?? undefined
+                      : undefined
+                  }
                   controls
                   playsInline
                   preload="metadata"
@@ -813,7 +825,10 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                       src={item.url}
                       width={320}
                       square={false}
-                      alt=""
+                      blurhash={item.blurhash}
+                      mediaWidth={item.width}
+                      mediaHeight={item.height}
+                      alt={item.alt ?? ""}
                       className="w-full max-h-52 object-cover block"
                     />
                   </button>
@@ -829,7 +844,10 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                       src={item.url}
                       width={320}
                       square={false}
-                      alt=""
+                      blurhash={item.blurhash}
+                      mediaWidth={item.width}
+                      mediaHeight={item.height}
+                      alt={item.alt ?? ""}
                       className="w-full max-h-52 object-cover block"
                     />
                   </a>
@@ -838,6 +856,11 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                 <div key={item.url} className="relative">
                   <video
                     src={item.url}
+                    poster={
+                      item.blurhash
+                        ? blurhashToDataUrl(item.blurhash, item.width, item.height) ?? undefined
+                        : undefined
+                    }
                     controls
                     playsInline
                     preload="metadata"

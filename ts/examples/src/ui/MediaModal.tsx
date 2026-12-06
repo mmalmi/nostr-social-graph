@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { blurhashToDataUrl, selectModalImagePlaceholder } from "../utils/blurhash";
 import ProxyImg from "./ProxyImg";
 
 export interface MediaModalItem {
   kind: "image" | "video";
   url: string;
   alt?: string;
+  blurhash?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface MediaModalProps {
@@ -62,10 +66,33 @@ const ModalSlideMedia: React.FC<{
   active: boolean;
 }> = React.memo(({ item, active }) => {
   const [imageError, setImageError] = useState(false);
+  const [fullLoaded, setFullLoaded] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const placeholder = useMemo(
+    () =>
+      item.kind === "image"
+        ? selectModalImagePlaceholder({
+            url: item.url,
+            blurhash: item.blurhash,
+            width: item.width,
+            height: item.height,
+          })
+        : null,
+    [item.kind, item.url, item.blurhash, item.width, item.height]
+  );
+
+  const videoPoster = useMemo(
+    () =>
+      item.kind === "video" && item.blurhash
+        ? blurhashToDataUrl(item.blurhash, item.width, item.height) ?? undefined
+        : undefined,
+    [item.kind, item.blurhash, item.width, item.height]
+  );
 
   useEffect(() => {
     setImageError(false);
+    setFullLoaded(false);
   }, [item.url]);
 
   useEffect(() => {
@@ -82,6 +109,7 @@ const ModalSlideMedia: React.FC<{
         ref={videoRef}
         data-testid={active ? "media-modal-video" : undefined}
         src={item.url}
+        poster={videoPoster}
         controls
         playsInline
         autoPlay={active}
@@ -107,18 +135,48 @@ const ModalSlideMedia: React.FC<{
     );
   }
 
+  const showPlaceholder = !fullLoaded && placeholder !== null;
+  const placeholderAspect = placeholder?.aspectRatio;
+  const placeholderFrameStyle: React.CSSProperties | undefined =
+    showPlaceholder && placeholderAspect
+      ? {
+          aspectRatio: `${placeholderAspect}`,
+          width: `min(90vw, calc(86vh * ${placeholderAspect.toFixed(4)}))`,
+          maxHeight: "86vh",
+        }
+      : undefined;
+
   return (
     <div
       data-testid={active ? "media-modal-image" : undefined}
-      className="inline-flex max-w-full max-h-[86vh] items-center justify-center overflow-hidden bg-transparent"
+      style={placeholderFrameStyle}
+      className="relative inline-flex max-w-full max-h-[86vh] items-center justify-center overflow-hidden bg-transparent"
     >
+      {showPlaceholder && (
+        <img
+          data-testid={active ? "media-modal-placeholder" : undefined}
+          data-placeholder-kind={placeholder.kind}
+          src={placeholder.src}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className={`block w-full h-full object-cover select-none pointer-events-none ${
+            placeholder.kind === "thumbnail" ? "blur-md scale-[1.03]" : "scale-[1.02]"
+          }`}
+        />
+      )}
       <ProxyImg
         src={item.url}
         alt={item.alt ?? ""}
         loading="eager"
         draggable={false}
+        onLoad={() => setFullLoaded(true)}
         onError={() => setImageError(true)}
-        className="block max-h-[86vh] max-w-full object-contain select-none"
+        className={`${
+          showPlaceholder
+            ? "absolute inset-0 w-full h-full object-contain opacity-0"
+            : "block max-h-[86vh] max-w-full object-contain opacity-100"
+        } select-none transition-opacity duration-200`}
       />
     </div>
   );

@@ -23,6 +23,16 @@ import {
 } from "../examples/src/graph/webglRenderer";
 import { computeStickAxes } from "../examples/src/ui/TouchFlightControls";
 import {
+  clearLoadedImageThumbnails,
+  decodeBlurhash,
+  getLoadedImageThumbnail,
+  isValidBlurhash,
+  parseImetaDim,
+  rememberLoadedImageThumbnail,
+  resolveBlurhashPreviewDimensions,
+  selectModalImagePlaceholder,
+} from "../examples/src/utils/blurhash";
+import {
   clearHoveredGraphUser,
   getHoveredGraphUser,
   setHoveredGraphUser,
@@ -1214,5 +1224,87 @@ describe("3D mobile touch flight controls & two-finger gestures", () => {
       max3DRadius: 2000,
     });
     expect(Math.hypot(clamped.camX, clamped.camY, clamped.camZ)).toBeLessThanOrEqual(2000.01);
+  });
+});
+
+describe("BlurHash decoder, NIP-92 imeta metadata, and modal placeholders", () => {
+  it("validates and decodes BlurHash strings cleanly and parses imeta blurhash + dim", () => {
+    const sampleHash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    expect(isValidBlurhash(sampleHash)).toBe(true);
+    expect(isValidBlurhash("too-short")).toBe(false);
+    expect(isValidBlurhash("LEHV6nWB2yk8pyo0adR*")).toBe(false); // wrong length for 4x3 components
+
+    const pixels = decodeBlurhash(sampleHash, 16, 12);
+    expect(pixels).not.toBeNull();
+    expect(pixels!.length).toBe(16 * 12 * 4);
+    expect(pixels![3]).toBe(255); // opaque alpha
+    expect(pixels!.some((v, idx) => idx % 4 !== 3 && v > 0)).toBe(true);
+
+    expect(parseImetaDim("1200x800")).toEqual({ width: 1200, height: 800 });
+    expect(parseImetaDim("invalid")).toBeNull();
+    expect(resolveBlurhashPreviewDimensions(1600, 800, 32)).toEqual({ width: 32, height: 16 });
+    expect(resolveBlurhashPreviewDimensions(800, 1600, 32)).toEqual({ width: 16, height: 32 });
+
+    // Standard multi-field imeta + merge onto content URL preserves blurhash & dim
+    const url = "https://cdn.example.com/photo.jpg";
+    const imetaMedia = extractImetaMedia([
+      ["imeta", `url ${url}`, "m image/jpeg", `blurhash ${sampleHash}`, "dim 1600x900", "alt Sunset"],
+    ]);
+    expect(imetaMedia).toEqual([
+      { kind: "image", url, blurhash: sampleHash, width: 1600, height: 900, alt: "Sunset" },
+    ]);
+
+    const merged = mergeNoteMedia([{ kind: "image", url }], imetaMedia);
+    expect(merged).toEqual([
+      { kind: "image", url, blurhash: sampleHash, width: 1600, height: 900, alt: "Sunset" },
+    ]);
+
+    // Compact single-field imeta form (used by legacy clients)
+    const compact = extractImetaMedia([
+      ["imeta", `url ${url} m image/jpeg blurhash ${sampleHash} dim 800x600`],
+    ]);
+    expect(compact[0]).toMatchObject({ url, blurhash: sampleHash, width: 800, height: 600 });
+  });
+
+  it("tracks in-memory loaded thumbnails and prioritizes non-square thumbnail for modal placeholder", () => {
+    clearLoadedImageThumbnails();
+    const url = "https://cdn.example.com/pic.jpg";
+
+    rememberLoadedImageThumbnail(url, {
+      src: "https://imgproxy.iris.to/sq/pic.jpg",
+      width: 256,
+      height: 256,
+      square: true,
+    });
+    expect(getLoadedImageThumbnail(url)?.square).toBe(true);
+
+    // Non-square thumbnail replaces square crop and is never downgraded back
+    rememberLoadedImageThumbnail(url, {
+      src: "https://imgproxy.iris.to/fit/pic.jpg",
+      width: 320,
+      height: 200,
+      square: false,
+    });
+    rememberLoadedImageThumbnail(url, {
+      src: "https://imgproxy.iris.to/sq2/pic.jpg",
+      width: 512,
+      height: 512,
+      square: true,
+    });
+    expect(getLoadedImageThumbnail(url)).toEqual({
+      src: "https://imgproxy.iris.to/fit/pic.jpg",
+      width: 320,
+      height: 200,
+      square: false,
+    });
+
+    const chosen = selectModalImagePlaceholder({ url, width: 1600, height: 1000 });
+    expect(chosen).toEqual({
+      src: "https://imgproxy.iris.to/fit/pic.jpg",
+      kind: "thumbnail",
+      aspectRatio: 1.6,
+      isSquareCrop: false,
+    });
+    clearLoadedImageThumbnails();
   });
 });
