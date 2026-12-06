@@ -407,14 +407,17 @@ const Main = () => {
 
         setViewerContactsEvent(signed);
         setViewerFollowedSet(extractFollowedSetFromEvent(signed));
-        await graphClient.applyEvents([
-          {
-            kind: 3,
-            pubkey: signed.pubkey.toLowerCase(),
-            created_at: signed.created_at,
-            tags: signed.tags,
-          },
-        ]);
+        await graphClient.applyEvents(
+          [
+            {
+              kind: 3,
+              pubkey: signed.pubkey.toLowerCase(),
+              created_at: signed.created_at,
+              tags: signed.tags,
+            },
+          ],
+          viewAsRef.current === signed.pubkey.toLowerCase()
+        );
       } catch (err) {
         setFollowError(err instanceof Error ? err.message : "Could not update follow list.");
       } finally {
@@ -904,7 +907,7 @@ const Main = () => {
           selectedPubKey={selectedUser ?? ""}
           centerRequest={centerRequest}
           isDefaultRoot={isDefaultRoot}
-          graphVersion={status.version}
+          layoutVersion={status.layoutVersion}
           ready={status.ready}
           leftPanelOpen={panelMode === "profile" || panelMode === "menu"}
           mobileSheetState={mobileSheetState}

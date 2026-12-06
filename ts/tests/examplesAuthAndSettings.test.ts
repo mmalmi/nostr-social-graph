@@ -14,6 +14,7 @@ import {
   settingsStore,
 } from "../examples/src/utils/settings";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
+import { planIncrementalGraphPatch } from "../examples/src/graph/webglRenderer";
 
 const pk = (n: number) => n.toString(16).padStart(64, "0");
 
@@ -234,5 +235,61 @@ describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () =
     expect(g.getFollowingPubKeys(pk(1))).toEqual([pk(2)]);
     const topMuted = g.getTopRankedIds("muted", 5).map((r) => ({ pk: g.strOf(r.id), count: r.count }));
     expect(topMuted).toEqual([{ pk: pk(9), count: 1 }]);
+  });
+});
+
+describe("planIncrementalGraphPatch", () => {
+  it("pins unchanged nodes, seeds added nodes near neighbors, and tracks removed nodes & edge diffs", () => {
+    const prevData = {
+      nodeCount: 4,
+      rootIndex: 0,
+      pubKeys: [pk(1), pk(2), pk(3), pk(4)],
+      edgeCount: 3,
+      edges: Uint32Array.from([0, 1, 1, 2, 0, 3]),
+    };
+    const prevPositions = Float32Array.from([
+      0, 0, 0, // pk(1)
+      100, 20, 0, // pk(2)
+      150, 80, 0, // pk(3)
+      -90, 40, 0, // pk(4) -> will be removed
+    ]);
+    const prevClusters = Uint16Array.from([0, 2, 2, 1]);
+
+    // Remove pk(4), add pk(5) linked to pk(2), add edge pk(1)->pk(3), remove edge pk(2)->pk(3)
+    const nextData = {
+      nodeCount: 4,
+      rootIndex: 0,
+      pubKeys: [pk(1), pk(2), pk(3), pk(5)],
+      edgeCount: 3,
+      edges: Uint32Array.from([0, 1, 0, 2, 1, 3]),
+    };
+
+    const plan = planIncrementalGraphPatch(prevData, prevPositions, prevClusters, 3, nextData, false);
+    expect(plan).not.toBeNull();
+    if (!plan) return;
+
+    // Unchanged nodes (0, 1, 2) stay pinned at their exact previous coordinates & clusters
+    expect(Array.from(plan.pinnedMask)).toEqual([1, 1, 1, 0]);
+    expect(plan.hasUnpinned).toBe(true);
+    expect(plan.seedPositions[3]).toBe(100);
+    expect(plan.seedPositions[4]).toBe(20);
+    expect(plan.clusterIds[1]).toBe(2);
+
+    // Added node pk(5) (index 3) inherits pk(2)'s cluster and starts near (100, 20)
+    expect(plan.addedIndices).toEqual([3]);
+    expect(plan.clusterIds[3]).toBe(2);
+    expect(Math.hypot(plan.seedPositions[9] - 100, plan.seedPositions[10] - 20)).toBeLessThan(50);
+
+    // Removed node pk(4) dissolves from its previous world position (-90, 40, 0)
+    expect(plan.removedPositions).toEqual([{ x: -90, y: 40, z: 0 }]);
+
+    // Edge diffs detect added (0,2) & (1,3) and removed (1,2)
+    expect(plan.addedEdges).toContainEqual([0, 2]);
+    expect(plan.addedEdges).toContainEqual([1, 3]);
+    expect(plan.removedEdges).toContainEqual([1, 2]);
+
+    // Different root falls back cleanly to full fresh layout
+    const diffRoot = { ...nextData, pubKeys: [pk(99), pk(2), pk(3), pk(5)] };
+    expect(planIncrementalGraphPatch(prevData, prevPositions, prevClusters, 3, diffRoot, false)).toBeNull();
   });
 });

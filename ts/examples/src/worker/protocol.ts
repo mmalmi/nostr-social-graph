@@ -29,6 +29,7 @@ export interface GraphStatusSnapshot {
   bfsMs: number;
   stats: CompactGraphSize;
   version: number;
+  layoutVersion: number;
 }
 
 export interface ProfileSummary {
@@ -121,7 +122,7 @@ export type WorkerRequest =
   | { id: number; type: "loadPreset"; tier: "expanded" | "mobile" }
   | { id: number; type: "loadBinary"; buffer: ArrayBuffer; merge: boolean; label: string }
   | { id: number; type: "exportBinary" }
-  | { id: number; type: "applyEvents"; events: NostrListEvent[] }
+  | { id: number; type: "applyEvents"; events: NostrListEvent[]; refreshLayout?: boolean }
   | { id: number; type: "upsertProfile"; profile: ProfileEntry }
   | { id: number; type: "getTopProfiles"; ranking: TopProfileRanking; limit: number }
   | { id: number; type: "getFollowingPubKeys"; pubKey: string }

@@ -182,7 +182,7 @@ interface NetworkGraphProps {
   selectedPubKey: string;
   centerRequest?: { pubKey: string; seq: number } | null;
   isDefaultRoot: boolean;
-  graphVersion: number;
+  layoutVersion: number;
   ready: boolean;
   leftPanelOpen?: boolean;
   mobileSheetState?: MobileSheetState;
@@ -226,7 +226,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   selectedPubKey,
   centerRequest = null,
   isDefaultRoot,
-  graphVersion,
+  layoutVersion,
   ready,
   leftPanelOpen = false,
   mobileSheetState = "closed",
@@ -255,7 +255,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const liveStickToBottomRef = useRef(true);
 
   const [showDistance, setShowDistance] = useState(4);
-  const [focusExtractNonce, setFocusExtractNonce] = useState(0);
   const [nodeLimit, setNodeLimit] = useState<number>(defaultNodeLimit);
   const [direction, setDirection] = useState<GraphDirection>("outbound");
   const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
@@ -408,20 +407,15 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     }
   }, [selectedPubKey, rootPubKey]);
 
-  // Smoothly center the camera on a user selected from Search (extracting them into the subgraph if needed)
+  // Smoothly center the camera on a user selected from Search if present in the rendered graph
+  // (never re-extract or reset the entire graph layout just for changing selected user).
   useEffect(() => {
     if (!centerRequest || centerRequest.seq === lastCenterSeqRef.current) return;
     lastCenterSeqRef.current = centerRequest.seq;
     const targetPk = centerRequest.pubKey.toLowerCase();
-    if (rendererRef.current?.focusPubKey(targetPk)) {
-      pendingCenterPubKeyRef.current = null;
-      return;
-    }
-    pendingCenterPubKeyRef.current = targetPk;
-    if (ready) {
-      setFocusExtractNonce((n) => n + 1);
-    }
-  }, [centerRequest, ready]);
+    rendererRef.current?.focusPubKey(targetPk);
+    pendingCenterPubKeyRef.current = null;
+  }, [centerRequest]);
 
   useEffect(() => {
     rendererRef.current?.setMode(is3D);
@@ -614,15 +608,22 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     }
   }, [liveFeed.length, liveFeedOpen]);
 
-  // Extract visual subgraph from graphWorker and start Louvain + Barnes-Hut layout in layoutWorker
+  // Extract visual subgraph from graphWorker and either incrementally patch ONLY added/removed
+  // nodes & links (keeping existing stars + camera rock-steady) or start a fresh layout on root/scale changes.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
     const myRunId = ++runIdRef.current;
-    setExtracting(true);
-    setSettled(false);
-    setHasSelection(false);
-    setSpotlight(null);
+    const canTryPatch =
+      graphDataRef.current !== null &&
+      graphDataRef.current.pubKeys[graphDataRef.current.rootIndex]?.toLowerCase() ===
+        rootPubKey.toLowerCase();
+    if (!canTryPatch) {
+      setExtracting(true);
+      setSettled(false);
+      setHasSelection(false);
+      setSpotlight(null);
+    }
 
     const t0 = performance.now();
     graphClient
@@ -630,20 +631,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         maxDistance: showDistance,
         nodeLimit,
         direction,
-        focusPubKey: pendingCenterPubKeyRef.current || selectedPubKey || rootPubKey,
+        focusPubKey: rootPubKey,
       })
       .then((payload) => {
         if (cancelled || myRunId !== runIdRef.current) return;
         const extractMs = +(performance.now() - t0).toFixed(1);
         graphDataRef.current = payload;
-        if (pendingCenterPubKeyRef.current && payload.focusIndex === -1) {
-          pendingCenterPubKeyRef.current = null;
-        }
-        rendererRef.current?.clearLiveEffects();
-        rendererRef.current?.setGraph(payload);
-        if (selectedPubKey && selectedPubKey !== rootPubKey) {
-          rendererRef.current?.setSelectedPubKey(selectedPubKey, false);
-        }
         liveStreamRef.current?.setGraphIndex(payload.pubKeys, payload.overmutedPubKeys);
         setMeta({
           nodeCount: payload.nodeCount,
@@ -652,6 +645,59 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           extractMs,
         });
         setExtracting(false);
+
+        const patchPlan = canTryPatch ? rendererRef.current?.patchGraph(payload) ?? null : null;
+        if (patchPlan) {
+          setSettled(!patchPlan.hasChanges);
+          const distancesCopy = payload.distances.slice();
+          const followersCopy = payload.followerCounts.slice();
+          const edgesCopy = payload.edges.slice();
+          const flagsCopy = payload.edgeFlags.slice();
+          const seedPosCopy = patchPlan.seedPositions.slice();
+          const clusterIdsCopy = patchPlan.clusterIds.slice();
+          const clusterSizesCopy = patchPlan.clusterSizes.slice();
+          const pinnedCopy = patchPlan.pinnedMask.slice();
+
+          layoutWorkerRef.current?.postMessage(
+            {
+              type: "patch",
+              runId: myRunId,
+              nodeCount: payload.nodeCount,
+              rootIndex: payload.rootIndex,
+              is3D,
+              distances: distancesCopy,
+              followerCounts: followersCopy,
+              edges: edgesCopy,
+              edgeFlags: flagsCopy,
+              seedPositions: seedPosCopy,
+              clusterIds: clusterIdsCopy,
+              clusterCount: patchPlan.clusterCount,
+              clusterSizes: clusterSizesCopy,
+              pinnedMask: pinnedCopy,
+              hasChanges: patchPlan.hasChanges,
+            },
+            [
+              distancesCopy.buffer,
+              followersCopy.buffer,
+              edgesCopy.buffer,
+              flagsCopy.buffer,
+              seedPosCopy.buffer,
+              clusterIdsCopy.buffer,
+              clusterSizesCopy.buffer,
+              pinnedCopy.buffer,
+            ]
+          );
+          return;
+        }
+
+        setSettled(false);
+        setHasSelection(false);
+        setSpotlight(null);
+        rendererRef.current?.clearLiveEffects();
+        rendererRef.current?.setGraph(payload);
+        if (selectedPubKey && selectedPubKey !== rootPubKey) {
+          rendererRef.current?.setSelectedPubKey(selectedPubKey, false);
+        }
 
         const distancesCopy = payload.distances.slice();
         const followersCopy = payload.followerCounts.slice();
@@ -683,7 +729,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ready, rootPubKey, graphVersion, showDistance, nodeLimit, direction, focusExtractNonce]);
+  }, [ready, rootPubKey, layoutVersion, showDistance, nodeLimit, direction]);
 
   const handleNodeLimitChange = useCallback((nextLimit: number) => {
     setNodeLimit(nextLimit);

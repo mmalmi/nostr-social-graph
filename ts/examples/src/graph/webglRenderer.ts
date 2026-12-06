@@ -203,6 +203,224 @@ function truncateCodePoints(str: string, maxChars: number): string {
   return chars.length > maxChars ? chars.slice(0, maxChars - 1).join("").trimEnd() + "…" : str;
 }
 
+export interface IncrementalGraphPatchPlan {
+  seedPositions: Float32Array;
+  clusterIds: Uint16Array;
+  clusterCount: number;
+  clusterSizes: Uint32Array;
+  pinnedMask: Uint8Array;
+  hasUnpinned: boolean;
+  hasChanges: boolean;
+  oldIndexForNew: Int32Array;
+  addedIndices: number[];
+  removedPositions: Array<{ x: number; y: number; z: number }>;
+  addedEdges: Array<[number, number]>;
+  removedEdges: Array<[number, number]>;
+}
+
+/**
+ * Pure incremental diff planner between a settled graph and an updated subgraph for the same root.
+ * Preserves exact positions and cluster assignments for all unchanged nodes (`pinnedMask[i] = 1`),
+ * seeds newly added nodes near their existing neighbors (`pinnedMask[i] = 0`), and reports added/removed
+ * nodes and edges so ONLY changed elements animate instead of restarting the whole graph.
+ */
+export function planIncrementalGraphPatch(
+  prevData: Pick<VisualGraphPayload, "nodeCount" | "rootIndex" | "pubKeys" | "edgeCount" | "edges">,
+  prevPositions: Float32Array,
+  prevClusterIds: Uint16Array,
+  prevClusterCount: number,
+  nextData: Pick<VisualGraphPayload, "nodeCount" | "rootIndex" | "pubKeys" | "edgeCount" | "edges">,
+  is3D: boolean
+): IncrementalGraphPatchPlan | null {
+  const prevN = prevData.nodeCount;
+  const nextN = nextData.nodeCount;
+  if (prevN <= 0 || nextN <= 0) return null;
+  if (prevPositions.length !== prevN * 3 || prevClusterIds.length !== prevN) return null;
+
+  const prevRootPk = prevData.pubKeys[prevData.rootIndex]?.toLowerCase();
+  const nextRootPk = nextData.pubKeys[nextData.rootIndex]?.toLowerCase();
+  if (!prevRootPk || prevRootPk !== nextRootPk) return null;
+
+  const ratio = Math.max(prevN, nextN) / Math.max(1, Math.min(prevN, nextN));
+  if (ratio > 2.5) return null;
+
+  const prevMap = new Map<string, number>();
+  for (let i = 0; i < prevN; i++) {
+    prevMap.set(prevData.pubKeys[i].toLowerCase(), i);
+  }
+
+  const oldIndexForNew = new Int32Array(nextN).fill(-1);
+  const pinnedMask = new Uint8Array(nextN);
+  const seedPositions = new Float32Array(nextN * 3);
+  const clusterIds = new Uint16Array(nextN);
+  const keptOld = new Uint8Array(prevN);
+  const nextMap = new Map<string, number>();
+
+  let overlap = 0;
+  const addedIndices: number[] = [];
+
+  for (let i = 0; i < nextN; i++) {
+    const pk = nextData.pubKeys[i].toLowerCase();
+    nextMap.set(pk, i);
+    const oldIdx = prevMap.get(pk);
+    if (oldIdx !== undefined) {
+      oldIndexForNew[i] = oldIdx;
+      keptOld[oldIdx] = 1;
+      pinnedMask[i] = 1;
+      seedPositions[i * 3] = prevPositions[oldIdx * 3];
+      seedPositions[i * 3 + 1] = prevPositions[oldIdx * 3 + 1];
+      seedPositions[i * 3 + 2] = prevPositions[oldIdx * 3 + 2];
+      clusterIds[i] = prevClusterIds[oldIdx];
+      overlap++;
+    } else {
+      addedIndices.push(i);
+    }
+  }
+
+  if (overlap < Math.min(prevN, nextN) * 0.5) return null;
+
+  const removedPositions: Array<{ x: number; y: number; z: number }> = [];
+  for (let i = 0; i < prevN; i++) {
+    if (keptOld[i] === 0 && removedPositions.length < 48) {
+      removedPositions.push({
+        x: prevPositions[i * 3],
+        y: prevPositions[i * 3 + 1],
+        z: prevPositions[i * 3 + 2],
+      });
+    }
+  }
+
+  // Seed newly added nodes near the centroid of their already-pinned neighbors
+  if (addedIndices.length > 0) {
+    const sumX = new Float64Array(nextN);
+    const sumY = new Float64Array(nextN);
+    const sumZ = new Float64Array(nextN);
+    const cnt = new Uint32Array(nextN);
+    const inheritedCluster = new Int32Array(nextN).fill(-1);
+
+    const nextE = nextData.edgeCount;
+    for (let e = 0; e < nextE; e++) {
+      const u = nextData.edges[e * 2];
+      const v = nextData.edges[e * 2 + 1];
+      const uPinned = pinnedMask[u] === 1;
+      const vPinned = pinnedMask[v] === 1;
+      if (!uPinned && vPinned) {
+        sumX[u] += seedPositions[v * 3];
+        sumY[u] += seedPositions[v * 3 + 1];
+        sumZ[u] += seedPositions[v * 3 + 2];
+        cnt[u]++;
+        if (inheritedCluster[u] === -1 && v !== nextData.rootIndex) {
+          inheritedCluster[u] = clusterIds[v];
+        }
+      } else if (uPinned && !vPinned) {
+        sumX[v] += seedPositions[u * 3];
+        sumY[v] += seedPositions[u * 3 + 1];
+        sumZ[v] += seedPositions[u * 3 + 2];
+        cnt[v]++;
+        if (inheritedCluster[v] === -1 && u !== nextData.rootIndex) {
+          inheritedCluster[v] = clusterIds[u];
+        }
+      }
+    }
+
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    for (let k = 0; k < addedIndices.length; k++) {
+      const i = addedIndices[k];
+      const angle = goldenAngle * (i + 1);
+      const jitter = 18 + (k % 5) * 6;
+      const jx = Math.cos(angle) * jitter;
+      const jy = Math.sin(angle) * jitter;
+      const jz = is3D ? Math.sin(angle * 1.7) * jitter * 0.7 : 0;
+      if (cnt[i] > 0) {
+        seedPositions[i * 3] = sumX[i] / cnt[i] + jx;
+        seedPositions[i * 3 + 1] = sumY[i] / cnt[i] + jy;
+        seedPositions[i * 3 + 2] = sumZ[i] / cnt[i] + jz;
+      } else {
+        const r = nextData.rootIndex;
+        seedPositions[i * 3] = seedPositions[r * 3] + jx * 2.5;
+        seedPositions[i * 3 + 1] = seedPositions[r * 3 + 1] + jy * 2.5;
+        seedPositions[i * 3 + 2] = seedPositions[r * 3 + 2] + jz * 2.5;
+      }
+      clusterIds[i] = inheritedCluster[i] >= 0 ? inheritedCluster[i] : 0;
+    }
+  }
+
+  const clusterCount = Math.max(1, prevClusterCount);
+  const clusterSizes = new Uint32Array(clusterCount);
+  for (let i = 0; i < nextN; i++) {
+    const c = clusterIds[i];
+    if (c < clusterCount) clusterSizes[c]++;
+  }
+
+  // Diff edges in O(prevE + nextE) using numeric packed keys in next-index space
+  const addedEdges: Array<[number, number]> = [];
+  const removedEdges: Array<[number, number]> = [];
+  const prevEdgeKeys = new Set<number>();
+  const nextEdgeKeys = new Set<number>();
+  const stride = nextN + 1;
+
+  for (let e = 0; e < prevData.edgeCount; e++) {
+    const pu = prevData.edges[e * 2];
+    const pv = prevData.edges[e * 2 + 1];
+    const nu = nextMap.get(prevData.pubKeys[pu].toLowerCase());
+    const nv = nextMap.get(prevData.pubKeys[pv].toLowerCase());
+    if (nu !== undefined && nv !== undefined) {
+      const a = nu < nv ? nu : nv;
+      const b = nu < nv ? nv : nu;
+      prevEdgeKeys.add(a * stride + b);
+    }
+  }
+
+  for (let e = 0; e < nextData.edgeCount; e++) {
+    const nu = nextData.edges[e * 2];
+    const nv = nextData.edges[e * 2 + 1];
+    const a = nu < nv ? nu : nv;
+    const b = nu < nv ? nv : nu;
+    const key = a * stride + b;
+    nextEdgeKeys.add(key);
+    if (!prevEdgeKeys.has(key) && addedEdges.length < 32) {
+      addedEdges.push([nu, nv]);
+    }
+  }
+
+  if (prevEdgeKeys.size > 0) {
+    for (let e = 0; e < prevData.edgeCount && removedEdges.length < 32; e++) {
+      const pu = prevData.edges[e * 2];
+      const pv = prevData.edges[e * 2 + 1];
+      const nu = nextMap.get(prevData.pubKeys[pu].toLowerCase());
+      const nv = nextMap.get(prevData.pubKeys[pv].toLowerCase());
+      if (nu !== undefined && nv !== undefined) {
+        const a = nu < nv ? nu : nv;
+        const b = nu < nv ? nv : nu;
+        if (!nextEdgeKeys.has(a * stride + b)) {
+          removedEdges.push([nu, nv]);
+        }
+      }
+    }
+  }
+
+  const hasChanges =
+    addedIndices.length > 0 ||
+    removedPositions.length > 0 ||
+    addedEdges.length > 0 ||
+    removedEdges.length > 0;
+
+  return {
+    seedPositions,
+    clusterIds,
+    clusterCount,
+    clusterSizes,
+    pinnedMask,
+    hasUnpinned: addedIndices.length > 0,
+    hasChanges,
+    oldIndexForNew,
+    addedIndices,
+    removedPositions,
+    addedEdges,
+    removedEdges,
+  };
+}
+
 function colorForDistance(d: number): [number, number, number] {
   return DISTANCE_PALETTE_RGB[Math.min(d, DISTANCE_PALETTE_RGB.length - 1)];
 }
@@ -755,6 +973,13 @@ export class NetworkGraphRenderer {
     glyph: string;
   }[] = [];
   private activeLivePillIds = new Set<number>();
+  private removedGhosts: {
+    x: number;
+    y: number;
+    z: number;
+    startMs: number;
+    durationMs: number;
+  }[] = [];
   private hadLiveFx = false;
   private twinkleCount = 0;
   private twinklePos = new Float32Array(MAX_LIVE_TWINKLES * 3);
@@ -1036,6 +1261,7 @@ export class NetworkGraphRenderer {
     this.activeTwinkles = [];
     this.activeComets = [];
     this.activeLivePillIds.clear();
+    this.removedGhosts = [];
     this.twinkleCount = 0;
     this.cometHeadCount = 0;
     this.cometTailVertCount = 0;
@@ -1160,6 +1386,186 @@ export class NetworkGraphRenderer {
     this.rebuildParticles();
     this.gpuBuffersDirty = true;
     this.labelsDirty = true;
+  }
+
+  /**
+   * Incrementally apply a subgraph update for the same root WITHOUT resetting camera,
+   * selection, or existing node positions. Returns a patch plan for `layoutWorker`
+   * (`pinnedMask` keeps unchanged nodes motionless while ONLY added/removed elements animate),
+   * or `null` if a full fresh `setGraph` should run instead.
+   */
+  patchGraph(nextData: VisualGraphPayload): IncrementalGraphPatchPlan | null {
+    if (!this.data) return null;
+    const plan = planIncrementalGraphPatch(
+      this.data,
+      this.positions,
+      this.clusterIds,
+      this.clusterCount,
+      nextData,
+      this.is3D
+    );
+    if (!plan) return null;
+
+    const prevData = this.data;
+    const prevSelectedPk =
+      this.selectedIndex >= 0 ? prevData.pubKeys[this.selectedIndex]?.toLowerCase() : null;
+    const prevSpotlightPk =
+      this.spotlightIndex >= 0 ? prevData.pubKeys[this.spotlightIndex]?.toLowerCase() : null;
+    const prevHoveredPk =
+      this.hoveredIndex >= 0 ? prevData.pubKeys[this.hoveredIndex]?.toLowerCase() : null;
+
+    this.data = nextData;
+    const N = nextData.nodeCount;
+    const E = nextData.edgeCount;
+
+    this.positions = plan.seedPositions.slice();
+    this.nodeColors = new Float32Array(N * 4);
+    this.nodeSizes = new Float32Array(N);
+    this.nodeHighlights = new Float32Array(N);
+    this.pubKeyToIndex = new Map<string, number>();
+    for (let i = 0; i < N; i++) {
+      this.pubKeyToIndex.set(nextData.pubKeys[i].toLowerCase(), i);
+    }
+
+    this.screenX = new Float32Array(N);
+    this.screenY = new Float32Array(N);
+    this.screenZ = new Float32Array(N);
+    this.screenR = new Float32Array(N);
+    this.rawScreenR = new Float32Array(N);
+
+    let maxFollowers = 1;
+    for (let i = 0; i < N; i++) {
+      if (nextData.followerCounts[i] > maxFollowers) maxFollowers = nextData.followerCounts[i];
+    }
+    for (let i = 0; i < N; i++) {
+      const isRoot = i === nextData.rootIndex || nextData.distances[i] === 0;
+      this.nodeSizes[i] = computeFollowerStarSize(nextData.followerCounts[i], isRoot, maxFollowers);
+    }
+
+    const order = new Uint32Array(N);
+    for (let i = 0; i < N; i++) order[i] = i;
+    order.sort((a, b) => {
+      const da = nextData.distances[a];
+      const db = nextData.distances[b];
+      if (da !== db) return db - da;
+      return nextData.followerCounts[a] - nextData.followerCounts[b];
+    });
+    this.nodeDrawOrder = order;
+
+    const hubCandidates: number[] = [];
+    const avatarCandidates: number[] = [];
+    for (let i = 0; i < N; i++) {
+      if (nextData.names[i]) hubCandidates.push(i);
+      if (nextData.pictures[i]) avatarCandidates.push(i);
+    }
+    const rankSort = (a: number, b: number) => {
+      if (a === nextData.rootIndex) return -1;
+      if (b === nextData.rootIndex) return 1;
+      const sa = nextData.followerCounts[a] + (nextData.distances[a] === 1 ? 5000 : 0);
+      const sb = nextData.followerCounts[b] + (nextData.distances[b] === 1 ? 5000 : 0);
+      return sb - sa;
+    };
+    hubCandidates.sort(rankSort);
+    avatarCandidates.sort(rankSort);
+    this.topLabelIndices = hubCandidates.slice(0, 64);
+    this.topAvatarIndices = avatarCandidates.slice(0, 140);
+    this.pictureNodeIndices = Uint32Array.from(avatarCandidates);
+    this.fullProjectionDirty = true;
+
+    this.edgePos = new Float32Array(E * 6);
+    this.baseEdgeColors = new Float32Array(E * 6);
+    this.edgeColors = new Float32Array(E * 6);
+    this.edgeAlphas = new Float32Array(E * 2);
+
+    if (this.gl) {
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.nodeSizeBuf);
+      this.gl.bufferData(this.gl.ARRAY_BUFFER, this.nodeSizes, this.gl.STATIC_DRAW);
+      this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, this.nodeIndexBuf);
+      if (N <= 65_535) {
+        this.gl.bufferData(
+          this.gl.ELEMENT_ARRAY_BUFFER,
+          Uint16Array.from(this.nodeDrawOrder),
+          this.gl.STATIC_DRAW
+        );
+        this.nodeIndexType = this.gl.UNSIGNED_SHORT;
+      } else if (this.hasUint32Indices) {
+        this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, this.nodeDrawOrder, this.gl.STATIC_DRAW);
+        this.nodeIndexType = this.gl.UNSIGNED_INT;
+      } else {
+        this.nodeIndexType = 0;
+      }
+    }
+
+    // Remap active live twinkles & comets cleanly by pubkey
+    const remappedTwinkles = [];
+    for (const tw of this.activeTwinkles) {
+      const pk = prevData.pubKeys[tw.nodeIdx]?.toLowerCase();
+      const ni = pk ? this.pubKeyToIndex.get(pk) : undefined;
+      if (ni !== undefined) remappedTwinkles.push({ ...tw, nodeIdx: ni });
+    }
+    this.activeTwinkles = remappedTwinkles;
+
+    const remappedComets = [];
+    for (const c of this.activeComets) {
+      const spk = prevData.pubKeys[c.srcIdx]?.toLowerCase();
+      const dpk = prevData.pubKeys[c.dstIdx]?.toLowerCase();
+      const ns = spk ? this.pubKeyToIndex.get(spk) : undefined;
+      const nd = dpk ? this.pubKeyToIndex.get(dpk) : undefined;
+      if (ns !== undefined && nd !== undefined && ns !== nd) {
+        remappedComets.push({ ...c, srcIdx: ns, dstIdx: nd });
+      }
+    }
+    this.activeComets = remappedComets;
+
+    // Remap selection, spotlight, and hover without losing user context
+    this.selectedIndex = prevSelectedPk ? (this.pubKeyToIndex.get(prevSelectedPk) ?? -1) : -1;
+    this.hoveredIndex = prevHoveredPk ? (this.pubKeyToIndex.get(prevHoveredPk) ?? -1) : -1;
+    this.hoveredLabelIndex = -1;
+    this.pinnedLabelMeta = null;
+
+    this.setClusters(plan.clusterIds.slice(), plan.clusterCount, plan.clusterSizes.slice());
+    if (prevSpotlightPk) {
+      const nextSpot = this.pubKeyToIndex.get(prevSpotlightPk) ?? -1;
+      this.setSpotlight(nextSpot, false);
+    } else {
+      this.spotlightIndex = -1;
+      this.rebuildHighlights();
+    }
+    this.callbacks.onSelectionChange?.(this.selectedIndex);
+
+    // Animate ONLY what was added or removed!
+    const now = performance.now();
+    if (plan.addedIndices.length > 0 && plan.addedIndices.length <= 24) {
+      for (const idx of plan.addedIndices) {
+        this.triggerTwinkle(idx, [0.22, 0.95, 0.65], 1.15, "+");
+      }
+    }
+    if (plan.addedEdges.length > 0 && plan.addedEdges.length <= 16) {
+      for (const [u, v] of plan.addedEdges) {
+        this.triggerMention(u, v, [0.22, 0.95, 0.65], "+");
+      }
+    }
+    if (plan.removedEdges.length > 0 && plan.removedEdges.length <= 16) {
+      for (const [u, v] of plan.removedEdges) {
+        this.triggerMention(u, v, [1.0, 0.44, 0.64], "−");
+      }
+    }
+    if (plan.removedPositions.length > 0 && plan.removedPositions.length <= 32) {
+      for (const pt of plan.removedPositions) {
+        this.removedGhosts.push({
+          x: pt.x,
+          y: pt.y,
+          z: pt.z,
+          startMs: now,
+          durationMs: 1100,
+        });
+      }
+    }
+
+    this.syncEdgeGeometry();
+    this.gpuBuffersDirty = true;
+    this.labelsDirty = true;
+    return plan;
   }
 
   setClusters(clusterIds: Uint16Array, clusterCount: number, clusterSizes: Uint32Array): void {
@@ -1666,6 +2072,7 @@ export class NetworkGraphRenderer {
     this.activeTwinkles = [];
     this.activeComets = [];
     this.activeLivePillIds.clear();
+    this.removedGhosts = [];
     if (this.pinnedLabelMeta?.liveOverlay) {
       this.hoveredLabelIndex = -1;
       this.pinnedLabelMeta = null;
@@ -1816,6 +2223,11 @@ export class NetworkGraphRenderer {
       twCount++;
     }
     this.twinkleCount = twCount;
+    for (let i = this.removedGhosts.length - 1; i >= 0; i--) {
+      if (nowMs - this.removedGhosts[i].startMs >= this.removedGhosts[i].durationMs) {
+        this.removedGhosts.splice(i, 1);
+      }
+    }
   }
 
   setShowAvatars(show: boolean): void {
@@ -3020,6 +3432,25 @@ export class NetworkGraphRenderer {
     const lerpK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 14);
     let anyAvatarAnimating = false;
 
+    if (this.removedGhosts.length > 0) {
+      ctx.save();
+      ctx.scale(this.dpr, this.dpr);
+      for (let i = 0; i < this.removedGhosts.length; i++) {
+        const g = this.removedGhosts[i];
+        const t = Math.min(1, Math.max(0, (nowMs - g.startMs) / g.durationMs));
+        const p = this.projectPoint(g.x, g.y, g.z);
+        if (!p || p[2] < -1 || p[2] > 1) continue;
+        const alpha = (1 - t) * (1 - t) * 0.9;
+        const radius = 3.5 + t * 14;
+        ctx.strokeStyle = `rgba(255, 112, 163, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.8, 2.2 * (1 - t));
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // Collect currently active live twinkle & mention actors for smooth blooming avatars + fading pills
     interface LiveActorVisual {
       idx: number;
@@ -4055,7 +4486,10 @@ export class NetworkGraphRenderer {
 
       const keyMoving = this.stepKeyboardPan(dtSec);
       this.updateLiveEffects(now);
-      const hasLiveFx = this.activeTwinkles.length > 0 || this.activeComets.length > 0;
+      const hasLiveFx =
+        this.activeTwinkles.length > 0 ||
+        this.activeComets.length > 0 ||
+        this.removedGhosts.length > 0;
 
       const cameraMoving =
         keyMoving ||

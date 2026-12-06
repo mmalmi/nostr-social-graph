@@ -63,6 +63,7 @@ class GraphWorkerClient {
       sizeByDistance: {},
     },
     version: 0,
+    layoutVersion: 0,
   };
   private initStarted = false;
 
@@ -247,8 +248,8 @@ class GraphWorkerClient {
     return this.call({ type: "exportBinary" });
   }
 
-  applyEvents(events: NostrListEvent[]): Promise<boolean> {
-    return this.call({ type: "applyEvents", events });
+  applyEvents(events: NostrListEvent[], refreshLayout = false): Promise<boolean> {
+    return this.call({ type: "applyEvents", events, refreshLayout });
   }
 
   upsertProfile(profile: ProfileEntry): Promise<boolean> {

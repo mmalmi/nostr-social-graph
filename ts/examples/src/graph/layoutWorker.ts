@@ -19,6 +19,23 @@ export type LayoutWorkerIn =
       edges: Uint32Array;
       edgeFlags: Uint8Array;
     }
+  | {
+      type: "patch";
+      runId: number;
+      nodeCount: number;
+      rootIndex: number;
+      is3D: boolean;
+      distances: Uint8Array;
+      followerCounts: Uint32Array;
+      edges: Uint32Array;
+      edgeFlags: Uint8Array;
+      seedPositions: Float32Array;
+      clusterIds: Uint16Array;
+      clusterCount: number;
+      clusterSizes: Uint32Array;
+      pinnedMask: Uint8Array;
+      hasChanges: boolean;
+    }
   | { type: "setMode"; is3D: boolean }
   | { type: "setPaused"; paused: boolean }
   | { type: "reheat" }
@@ -65,6 +82,7 @@ let clusterCount = 0;
 let majorClusterCount = 0;
 let edges = new Uint32Array(0);
 let edgeFlags = new Uint8Array(0);
+let pinnedMask: Uint8Array | null = null;
 
 // Reusable per-tick cluster centroid buffers (at most MAX_MAJOR_CLUSTERS major clusters)
 const MAX_MAJOR_CLUSTERS = 16;
@@ -534,6 +552,13 @@ function stepPhysics(): void {
     const y = posY[i];
     const z = is3D ? posZ[i] : 0;
 
+    // During incremental patches, already-settled existing stars start at their exact coordinates
+    // and smoothly force-adjust with gentle mobility (0.35x) instead of jumping or resetting,
+    // while newly added or directly linked stars move at full mobility (1.0x).
+    const isWarmExisting = pinnedMask !== null && pinnedMask[i] === 1;
+    const mobility = isWarmExisting ? 0.35 : 1.0;
+    const nodeMaxSpeed = isWarmExisting ? 6 : maxSpeed;
+
     let ax = -x * centerK;
     let ay = -y * centerK;
     let az = is3D ? -z * centerK : 0;
@@ -545,13 +570,13 @@ function stepPhysics(): void {
       if (is3D) az += (cSumZ[c] - z) * cohesionK + cPushZ[c];
     }
 
-    let vx = (velX[i] + ax) * damping;
-    let vy = (velY[i] + ay) * damping;
-    let vz = is3D ? (velZ[i] + az) * damping : 0;
+    let vx = (velX[i] * mobility + ax * mobility) * damping;
+    let vy = (velY[i] * mobility + ay * mobility) * damping;
+    let vz = is3D ? (velZ[i] * mobility + az * mobility) * damping : 0;
 
     const speedSq = vx * vx + vy * vy + vz * vz;
-    if (speedSq > maxSpeed * maxSpeed) {
-      const s = maxSpeed / Math.sqrt(speedSq);
+    if (speedSq > nodeMaxSpeed * nodeMaxSpeed) {
+      const s = nodeMaxSpeed / Math.sqrt(speedSq);
       vx *= s;
       vy *= s;
       vz *= s;
@@ -566,7 +591,17 @@ function stepPhysics(): void {
   }
 
   const decay =
-    N > 40_000 ? 0.935 : N > 15_000 ? 0.950 : N > 5_000 ? 0.964 : N > 1_500 ? 0.974 : 0.980;
+    pinnedMask !== null
+      ? 0.915
+      : N > 40_000
+        ? 0.935
+        : N > 15_000
+          ? 0.950
+          : N > 5_000
+            ? 0.964
+            : N > 1_500
+              ? 0.974
+              : 0.980;
   alpha *= decay;
 }
 
@@ -617,6 +652,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
   switch (msg.type) {
     case "start": {
       clearLoop();
+      pinnedMask = null;
       runId = msg.runId;
       N = msg.nodeCount;
       rootIdx = msg.rootIndex;
@@ -661,8 +697,68 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       }
       break;
     }
+    case "patch": {
+      clearLoop();
+      runId = msg.runId;
+      N = msg.nodeCount;
+      rootIdx = msg.rootIndex;
+      is3D = msg.is3D;
+      edges = msg.edges;
+      edgeFlags = msg.edgeFlags;
+      clusterIds = msg.clusterIds;
+      clusterCount = msg.clusterCount;
+      pinnedMask = msg.pinnedMask;
+
+      layoutScale = Math.max(1, Math.pow(N / 450, 0.36));
+      posX = new Float32Array(N);
+      posY = new Float32Array(N);
+      posZ = new Float32Array(N);
+      velX = new Float32Array(N);
+      velY = new Float32Array(N);
+      velZ = new Float32Array(N);
+      repX = new Float32Array(N);
+      repY = new Float32Array(N);
+      repZ = new Float32Array(N);
+      nodeWeight = new Float32Array(N);
+      nodeDegree = new Uint32Array(N);
+      tickCount = 0;
+
+      for (let i = 0; i < N; i++) {
+        posX[i] = msg.seedPositions[i * 3];
+        posY[i] = msg.seedPositions[i * 3 + 1];
+        posZ[i] = msg.seedPositions[i * 3 + 2];
+        const d = Math.min(msg.distances[i], 15);
+        nodeWeight[i] = d === 0 ? 5.5 : 1.0 + Math.log10(msg.followerCounts[i] + 1) * 0.58;
+      }
+
+      const edgeCount = edges.length >>> 1;
+      for (let e = 0; e < edgeCount; e++) {
+        nodeDegree[edges[e * 2]]++;
+        nodeDegree[edges[e * 2 + 1]]++;
+      }
+
+      majorClusterCount = 0;
+      for (let c = 0; c < Math.min(clusterCount, MAX_MAJOR_CLUSTERS); c++) {
+        if ((msg.clusterSizes[c] ?? 0) >= 5) majorClusterCount++;
+        else break;
+      }
+
+      if (!msg.hasChanges || N <= 1) {
+        alpha = 0;
+        emitPositions(true);
+      } else {
+        alpha = 0.28;
+        lastEmitMs = 0;
+        emitPositions(false);
+        if (!paused) {
+          timerId = setTimeout(loop, 8);
+        }
+      }
+      break;
+    }
     case "setMode": {
       if (is3D === msg.is3D) break;
+      pinnedMask = null;
       is3D = msg.is3D;
       if (is3D && N > 1) {
         // Spread cluster bands cleanly along Z when transitioning 2D -> 3D
@@ -686,6 +782,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       break;
     }
     case "reheat": {
+      pinnedMask = null;
       alpha = 0.85;
       if (!paused && N > 1) loop();
       break;

@@ -40,6 +40,7 @@ let currentCompletedAt: number | null = expandedMeta.graphCompletedAt;
 let lastDecodeMs = 0;
 let lastBfsMs = 0;
 let versionCounter = 0;
+let layoutVersionCounter = 0;
 let activeAbort: AbortController | null = null;
 let cachedExplore: { root: string; version: number; sampleCount: number; buckets: ExploreBucket[] } | null = null;
 const relationCache = new Map<string, { root: string; version: number; ids: Uint32Array }>();
@@ -69,6 +70,7 @@ let status: GraphStatusSnapshot = {
   bfsMs: 0,
   stats: { users: 0, totalIdentities: 0, follows: 0, mutes: 0, sizeByDistance: {} },
   version: 0,
+  layoutVersion: 0,
 };
 
 function emitStatus(patch: Partial<GraphStatusSnapshot> = {}): void {
@@ -85,6 +87,7 @@ function emitStatus(patch: Partial<GraphStatusSnapshot> = {}): void {
     decodeMs: lastDecodeMs,
     bfsMs: lastBfsMs,
     version: versionCounter,
+    layoutVersion: layoutVersionCounter,
   };
   self.postMessage({ type: "status", status });
 }
@@ -220,6 +223,7 @@ function loadGraphBytes(
   lastDecodeMs = decodeMs;
   lastBfsMs = 0;
   versionCounter++;
+  layoutVersionCounter++;
   cachedExplore = null;
   emitStatus({
     ready: true,
@@ -543,6 +547,7 @@ async function handleLoadFullSnapshot(includeProfiles: boolean): Promise<void> {
       const rows = JSON.parse(new TextDecoder().decode(profBytes)) as string[][];
       profiles.loadRows(rows, "full");
       versionCounter++;
+      layoutVersionCounter++;
       cachedExplore = null;
       void persistProfilesToCache(profBytes);
       emitStatus({
@@ -595,6 +600,7 @@ async function handleLoadFullProfiles(): Promise<void> {
     const rows = JSON.parse(new TextDecoder().decode(profBytes)) as string[][];
     profiles.loadRows(rows, "full");
     versionCounter++;
+    layoutVersionCounter++;
     cachedExplore = null;
     void persistProfilesToCache(profBytes);
     emitStatus({ loading: false, progressStage: "", progressLoaded: 0, progressTotal: 0 });
@@ -702,6 +708,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const bfsMs = graph.setRoot(req.root);
         lastBfsMs = +bfsMs.toFixed(1);
         versionCounter++;
+        layoutVersionCounter++;
         cachedExplore = null;
         emitStatus({ stats: graph.visibleSize() });
         self.postMessage({ id: req.id, ok: true, result: status });
@@ -751,6 +758,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       }
       case "extractVisualSubgraph": {
+        if (profileInitPromise) await profileInitPromise;
         const sub = graph.extractVisualSubgraph(req.options);
         const names = new Array<string>(sub.nodeCount);
         const nip05s = new Array<string>(sub.nodeCount);
@@ -802,6 +810,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           currentTier = "custom";
           currentLabel = `Merged (${req.label})`;
           versionCounter++;
+          layoutVersionCounter++;
           cachedExplore = null;
           const exported = graph.toBinaryV5();
           rawCurrentBytes = exported;
@@ -836,6 +845,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       }
       case "applyEvents": {
+        const rootBeforeFollows = graph.followingCountById(graph.getRootId());
         let changed = false;
         for (const ev of req.events) {
           if (graph.applyEvent(ev)) changed = true;
@@ -843,6 +853,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         if (changed) {
           rawCurrentBytes = null;
           versionCounter++;
+          const rootAfterFollows = graph.followingCountById(graph.getRootId());
+          if (req.refreshLayout || (rootBeforeFollows === 0 && rootAfterFollows > 0)) {
+            layoutVersionCounter++;
+          }
           cachedExplore = null;
           emitStatus({ stats: graph.visibleSize() });
         }
@@ -881,6 +895,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       case "recalculateDistances": {
         lastBfsMs = graph.recalculateDistances();
         versionCounter++;
+        layoutVersionCounter++;
         cachedExplore = null;
         relationCache.clear();
         distancePageCache.clear();
