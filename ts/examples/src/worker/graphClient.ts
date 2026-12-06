@@ -259,6 +259,10 @@ class GraphWorkerClient {
       about: profile.about ?? prev?.about,
       website: profile.website ?? prev?.website,
     };
+    if (!prev && this.liveProfiles.size >= 2_000) {
+      const oldest = this.liveProfiles.keys().next().value;
+      if (oldest !== undefined) this.liveProfiles.delete(oldest);
+    }
     this.liveProfiles.set(pk, merged);
     for (const fn of this.profileListeners) fn(merged);
     return this.call({ type: "upsertProfile", profile: merged });

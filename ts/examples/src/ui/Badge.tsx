@@ -4,8 +4,9 @@ import { CheckMarkIcon } from "./Icons";
 export const Badge: React.FC<{
   distance?: number;
   followedByFriendsCount?: number;
+  size?: number;
   className?: string;
-}> = React.memo(({ distance = 1000, followedByFriendsCount = 0, className = "" }) => {
+}> = React.memo(({ distance = 1000, followedByFriendsCount = 0, size = 12, className = "" }) => {
   if (distance > 2) return null;
 
   let tooltip = "";
@@ -29,7 +30,7 @@ export const Badge: React.FC<{
       className={`inline-flex items-center justify-center rounded-full aspect-square p-[2px] text-white ${badgeClass} ${className}`}
       title={tooltip}
     >
-      <CheckMarkIcon size={12} />
+      <CheckMarkIcon size={size} />
     </span>
   );
 });

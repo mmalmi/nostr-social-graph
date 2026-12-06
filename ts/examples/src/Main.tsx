@@ -60,7 +60,9 @@ const Main = () => {
 
   const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
   const [rootCardOpen, setRootCardOpen] = useState(false);
-  const [liveCardExpanded, setLiveCardExpanded] = useState(true);
+  const [liveCardExpanded, setLiveCardExpanded] = useState<boolean>(
+    () => typeof window === "undefined" || window.innerWidth >= 768
+  );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);
   const [menuTab, setMenuTab] = useState<MenuTab>("data");

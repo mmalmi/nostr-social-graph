@@ -35,6 +35,16 @@ export interface RequestProfilesOptions {
   force?: boolean;
 }
 
+const MAX_REMEMBERED_KEYS = 4_000;
+
+function rememberBounded(set: Set<string>, key: string): void {
+  if (!set.has(key) && set.size >= MAX_REMEMBERED_KEYS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+}
+
 const fetchedUsers = new Set<string>();
 const requestedProfileKeys = new Set<string>();
 const pendingProfileCallbacks = new Map<string, Set<(profile: ProfileEntry) => void>>();
@@ -273,7 +283,7 @@ export function requestMissingProfiles(
       const pk = raw?.trim().toLowerCase();
       if (!pk || !HEX_64.test(pk)) continue;
       if (!options?.force && requestedProfileKeys.has(pk)) continue;
-      if (!options?.force) requestedProfileKeys.add(pk);
+      if (!options?.force) rememberBounded(requestedProfileKeys, pk);
       let set = entries.get(pk);
       if (!set) entries.set(pk, (set = new Set()));
       set.add(onProfile);
@@ -290,7 +300,7 @@ export function requestMissingProfiles(
       if (existing) existing.add(onProfile);
       continue;
     }
-    requestedProfileKeys.add(pk);
+    rememberBounded(requestedProfileKeys, pk);
     let set = pendingProfileCallbacks.get(pk);
     if (!set) pendingProfileCallbacks.set(pk, (set = new Set()));
     set.add(onProfile);
@@ -327,7 +337,7 @@ export function fetchUserLiveFromRelays(
     return () => {};
   }
   if (!options?.force) {
-    fetchedUsers.add(pk);
+    rememberBounded(fetchedUsers, pk);
   }
 
   let closed = false;

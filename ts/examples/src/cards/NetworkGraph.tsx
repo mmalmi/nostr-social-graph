@@ -3,6 +3,7 @@ import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
+import { Badge } from "../ui/Badge";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { requestMissingProfiles } from "../utils/liveNostr";
@@ -33,11 +34,15 @@ interface LiveWhisperItem {
   srcName: string;
   srcNip05?: string;
   srcPicture: string | null;
+  srcDistance: number;
+  srcMutual: number;
   dstIdx?: number;
   dstPubKey?: string;
   dstName?: string;
   dstNip05?: string;
   dstPicture?: string | null;
+  dstDistance?: number;
+  dstMutual?: number;
 }
 
 const LIVE_CATEGORY_META: Record<
@@ -243,7 +248,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [showAvatars, setShowAvatars] = useState(true);
   const [is3D, setIs3D] = useState(false);
   const [liveMode, setLiveMode] = useState<LiveStreamMode>("live");
-  const [liveFeedOpen, setLiveFeedOpen] = useState(true);
+  const [liveFeedOpen, setLiveFeedOpen] = useState<boolean>(
+    () => typeof window === "undefined" || window.innerWidth >= 768
+  );
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
   const liveFeedSeqRef = useRef(0);
@@ -435,14 +442,16 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     });
   }, []);
 
-  // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) for live star twinkles & mention comets
+  // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) only while Live box is open;
+  // collapsing the Live box pauses/disconnects subscriptions to save bandwidth, battery, and CPU.
+  const effectiveLiveMode: LiveStreamMode = liveFeedOpen ? liveMode : "off";
+
   useEffect(() => {
     if (!ready) return;
-    if (liveMode === "off") {
+    if (effectiveLiveMode === "off") {
       liveStreamRef.current?.setMode("off");
       rendererRef.current?.clearLiveEffects();
       setLiveStats(null);
-      setLiveFeed([]);
       return;
     }
 
@@ -455,7 +464,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           graphDataRef.current.overmutedPubKeys
         );
       }
-      existing.setMode(liveMode);
+      existing.setMode(effectiveLiveMode);
       return;
     }
 
@@ -472,11 +481,15 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const srcName = d.names[srcIdx] || "";
       const srcNip05 = d.nip05s[srcIdx] || undefined;
       const srcPicture = d.pictures[srcIdx] ?? null;
+      const srcDistance = d.distances[srcIdx] ?? 1000;
+      const srcMutual = d.mutualFriendCounts[srcIdx] ?? 0;
       const hasDst = dstIdx !== undefined && Boolean(d.pubKeys[dstIdx]);
       const dstPubKey = hasDst ? d.pubKeys[dstIdx!] : undefined;
       const dstName = hasDst ? d.names[dstIdx!] || "" : undefined;
       const dstNip05 = hasDst ? d.nip05s[dstIdx!] || undefined : undefined;
       const dstPicture = hasDst ? (d.pictures[dstIdx!] ?? null) : undefined;
+      const dstDistance = hasDst ? (d.distances[dstIdx!] ?? 1000) : undefined;
+      const dstMutual = hasDst ? (d.mutualFriendCounts[dstIdx!] ?? 0) : undefined;
       const now = Date.now();
       const id = ++liveFeedSeqRef.current;
 
@@ -502,11 +515,15 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             srcName,
             srcNip05,
             srcPicture,
+            srcDistance,
+            srcMutual,
             dstIdx: hasDst ? dstIdx : undefined,
             dstPubKey,
             dstName,
             dstNip05,
             dstPicture,
+            dstDistance,
+            dstMutual,
           },
           ...filtered,
         ].slice(0, LIVE_WHISPER_MAX);
@@ -554,7 +571,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             graphDataRef.current.overmutedPubKeys
           );
         }
-        stream.setMode(liveMode);
+        stream.setMode(effectiveLiveMode);
       })
       .catch((err) => {
         console.warn("Live Nostr stream unavailable:", err);
@@ -563,11 +580,16 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ready, liveMode]);
+  }, [ready, effectiveLiveMode]);
 
   useEffect(() => {
     layoutWorkerRef.current?.postMessage({ type: "setPaused", paused });
   }, [paused]);
+
+  // Only reset live event history when the root perspective itself changes (never on user selection)
+  useEffect(() => {
+    setLiveFeed([]);
+  }, [rootPubKey]);
 
   // Extract visual subgraph from graphWorker and start Louvain + Barnes-Hut layout in layoutWorker
   useEffect(() => {
@@ -600,7 +622,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           rendererRef.current?.setSelectedPubKey(selectedPubKey, false);
         }
         liveStreamRef.current?.setGraphIndex(payload.pubKeys, payload.overmutedPubKeys);
-        setLiveFeed([]);
         setMeta({
           nodeCount: payload.nodeCount,
           edgeCount: payload.edgeCount,
@@ -652,36 +673,37 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   }, []);
 
   const cycleLiveMode = useCallback(() => {
-    setLiveMode((prev) =>
-      prev === "live" ? "all" : prev === "all" ? "p2p" : prev === "p2p" ? "off" : "live"
-    );
+    setLiveMode((prev) => (prev === "live" ? "all" : prev === "all" ? "p2p" : "live"));
   }, []);
 
-  const liveButtonLabel =
-    liveMode === "live"
+  const liveActive = liveFeedOpen && liveMode !== "off";
+  const liveButtonLabel = !liveActive
+    ? "Live"
+    : liveMode === "live"
       ? "Live"
       : liveMode === "all"
         ? "Live: All"
-        : liveMode === "p2p"
-          ? "P2P"
-          : "Live: Off";
+        : "P2P";
 
-  const liveActive = liveMode !== "off";
   const liveConnected =
-    (liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0;
+    liveActive && ((liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0);
   const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
-  const liveCardExpanded = liveActive && liveFeedOpen && !spotlight && !isEmptyGraph;
+  const liveCardExpanded = liveActive && !spotlight && !isEmptyGraph;
 
   useEffect(() => {
     onLiveCardExpandedChange?.(liveCardExpanded);
   }, [liveCardExpanded, onLiveCardExpandedChange]);
 
   const handleSelectWhisperUser = useCallback(
-    (pubKey: string, nodeIdx: number) => {
-      lastGraphClickPubKeyRef.current = pubKey;
-      rendererRef.current?.setSelectedPubKey(pubKey);
-      rendererRef.current?.triggerTwinkle(nodeIdx, [0.95, 0.98, 1.0], 1.0);
-      onSelectRef.current(pubKey);
+    (pubKey: string, fallbackIdx: number) => {
+      const pk = pubKey.toLowerCase();
+      lastGraphClickPubKeyRef.current = pk;
+      rendererRef.current?.setSelectedPubKey(pk);
+      const currentIdx = graphDataRef.current?.pubKeys.indexOf(pk) ?? fallbackIdx;
+      if (currentIdx >= 0) {
+        rendererRef.current?.triggerTwinkle(currentIdx, [0.95, 0.98, 1.0], 1.0);
+      }
+      onSelectRef.current(pk);
     },
     []
   );
@@ -916,26 +938,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                     : "rounded-full bg-[#0e1322]/70 border-slate-600/50"
             }`}
           >
-            {/* Card heading / collapse toggle */}
+            {/* Card heading / collapse toggle (closing pauses live subscriptions) */}
             <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  if (!liveActive) {
-                    setLiveMode("live");
-                    setLiveFeedOpen(true);
-                  } else {
-                    setLiveFeedOpen((v) => !v);
-                  }
-                }}
+                onClick={() => setLiveFeedOpen((v) => !v)}
                 className="flex items-center gap-1.5 min-w-0 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
-                aria-expanded={liveActive && liveFeedOpen}
+                aria-expanded={liveFeedOpen}
                 title={
-                  !liveActive
-                    ? "Turn on live Nostr activity"
-                    : liveFeedOpen
-                      ? "Collapse live activity"
-                      : "Expand live activity"
+                  liveFeedOpen
+                    ? "Collapse live activity (pauses Nostr subscription)"
+                    : "Open live Nostr activity"
                 }
               >
                 <span
@@ -950,30 +963,28 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                   }`}
                 />
                 <span className="truncate">{liveButtonLabel}</span>
-                {liveActive && (
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
-                      liveFeedOpen ? "rotate-0" : "rotate-180"
-                    }`}
-                    aria-hidden="true"
-                  >
-                    <path
-                      fillRule="evenodd"
-                      d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                )}
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+                    liveFeedOpen ? "rotate-0" : "rotate-180"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <path
+                    fillRule="evenodd"
+                    d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                    clipRule="evenodd"
+                  />
+                </svg>
               </button>
 
-              {liveActive && liveFeedOpen && (
+              {liveActive && (
                 <button
                   type="button"
                   onClick={cycleLiveMode}
                   className="px-2 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-[10.5px] font-medium text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
-                  title="Cycle stream source: Live social → All relay events → P2P only → Off"
+                  title="Cycle stream source: Social → All relay events → P2P only"
                 >
                   {liveMode === "live"
                     ? "Social"
@@ -1021,6 +1032,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                             nip05={item.srcNip05}
                             className="truncate max-w-[92px] text-left"
                           />
+                          <Badge
+                            size={8}
+                            distance={item.srcDistance}
+                            followedByFriendsCount={item.srcMutual}
+                            className="shrink-0"
+                          />
                         </button>
                         {item.dstPubKey && item.dstIdx !== undefined && (
                           <>
@@ -1044,6 +1061,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                                 name={item.dstName}
                                 nip05={item.dstNip05}
                                 className="truncate max-w-[92px] text-left"
+                              />
+                              <Badge
+                                size={8}
+                                distance={item.dstDistance}
+                                followedByFriendsCount={item.dstMutual}
+                                className="shrink-0"
                               />
                             </button>
                           </>

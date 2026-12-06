@@ -230,15 +230,16 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
     ).toBe(false);
   });
 
-  it("accepts in-graph authors and #p mentions, rejects unrelated events and stranger kind 0", () => {
+  it("accepts in-graph authors and rejects out-of-graph authors even when they tag visible users", () => {
     expect(isEventRelevantToGraph({ kind: 1, pubkey: inGraphA, tags: [] }, index)).toBe(true);
+    // Out-of-graph spammer tagging an in-graph user in #p must be rejected (never misattributed to victim)
     expect(
       isEventRelevantToGraph({ kind: 1, pubkey: stranger, tags: [["p", inGraphB]] }, index)
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isEventRelevantToGraph({ kind: 1, pubkey: stranger, tags: [["p", lnurlServer]] }, index)
     ).toBe(false);
-    // Kind 0 profile updates only apply to the author, not #p tags.
+    // Kind 0 profile updates only apply to in-graph authors.
     expect(
       isEventRelevantToGraph({ kind: 0, pubkey: stranger, tags: [["p", inGraphA]] }, index)
     ).toBe(false);
@@ -272,16 +273,23 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
         index
       )
     ).toBe(false);
-  });
-
-  it("drops events authored or zapped by hidden/overmuted pubkeys even when tagging visible users", () => {
-    const hidden = new Set<string>([stranger]);
-    expect(
-      isEventRelevantToGraph({ kind: 1, pubkey: stranger, tags: [["p", inGraphA]] }, index, hidden)
-    ).toBe(false);
+    // Out-of-graph zapper tagging an in-graph recipient must also be rejected
     expect(
       isEventRelevantToGraph(
         { kind: 9735, pubkey: lnurlServer, tags: [["p", inGraphA], ["P", stranger]] },
+        index
+      )
+    ).toBe(false);
+  });
+
+  it("drops events authored or zapped by hidden/overmuted pubkeys even if present in index", () => {
+    const hidden = new Set<string>([inGraphA]);
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: inGraphA, tags: [["p", inGraphB]] }, index, hidden)
+    ).toBe(false);
+    expect(
+      isEventRelevantToGraph(
+        { kind: 9735, pubkey: lnurlServer, tags: [["p", inGraphB], ["P", inGraphA]] },
         index,
         hidden
       )
@@ -292,18 +300,18 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
           kind: 9735,
           pubkey: lnurlServer,
           tags: [
-            ["p", inGraphA],
-            ["description", JSON.stringify({ pubkey: stranger })],
+            ["p", inGraphB],
+            ["description", JSON.stringify({ pubkey: inGraphA })],
           ],
         },
         index,
         hidden
       )
     ).toBe(false);
-    // Non-overmuted external sender tagging a visible user is still accepted.
+    // Visible, non-overmuted in-graph author tagging another visible user is accepted.
     expect(
       isEventRelevantToGraph(
-        { kind: 1, pubkey: lnurlServer, tags: [["p", inGraphA]] },
+        { kind: 1, pubkey: inGraphB, tags: [["p", inGraphA]] },
         index,
         hidden
       )

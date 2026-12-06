@@ -486,6 +486,13 @@ export function isRawEventRelevantToGraph(
  * Zero-allocation pre-verification relevance check for `NostrRuntimeOptions.beforeVerify`.
  * Rejects out-of-graph events before event cloning, hashing, or Schnorr signature verification.
  */
+/**
+ * Ultra-fast pre-verification relevance check (runs in `NostrRuntime.beforeVerify` before
+ * hashing/Schnorr verification): accepts an event ONLY when its actual author (or NIP-57
+ * zap sender for kind 9735) is a non-overmuted user in the current visible graph.
+ * Rejecting unknown out-of-graph authors prevents throwaway spam bots that mass-tag `#p`
+ * graph members from leaking into live twinkles or getting misattributed to tagged victims.
+ */
 export function isEventRelevantToGraph(
   ev: Pick<NostrEvent, "kind" | "pubkey" | "tags">,
   pubKeyToIndex: ReadonlyMap<string, number>,
@@ -496,65 +503,53 @@ export function isEventRelevantToGraph(
   const rawPubkey = typeof ev.pubkey === "string" ? ev.pubkey : "";
   const lowerPubkey = rawPubkey.length === 64 ? rawPubkey.toLowerCase() : "";
 
-  if (ev.kind !== 9735 && lowerPubkey) {
+  if (ev.kind !== 9735) {
+    if (!lowerPubkey) return false;
     if (hasHidden && hiddenPubKeys.has(lowerPubkey)) return false;
-    if (pubKeyToIndex.has(lowerPubkey)) return true;
+    return pubKeyToIndex.has(lowerPubkey);
   }
-  // Kind 0 profile metadata only updates the author's own profile in the graph.
-  if (ev.kind === 0) return false;
 
+  // NIP-57 zap receipt: require the actual zapper (`P` tag or embedded request `description.pubkey`)
+  // to be an in-graph, non-overmuted user.
   const tags = Array.isArray(ev.tags) ? ev.tags : null;
-  if (!tags) return false;
-
-  let matchedVisible = false;
-  let sawZapSender = false;
-  let zapDescription: string | undefined;
-  for (let i = 0; i < tags.length; i++) {
-    const t = tags[i];
-    if (!Array.isArray(t) || t.length < 2 || typeof t[1] !== "string") continue;
-    const tagName = t[0];
-    if (tagName === "p" && t[1].length === 64) {
-      const targetPk = t[1].toLowerCase();
-      if (pubKeyToIndex.has(targetPk) && !(hasHidden && hiddenPubKeys.has(targetPk))) {
-        if (ev.kind !== 9735 || !hasHidden) return true;
-        matchedVisible = true;
-      }
-    } else if (ev.kind === 9735) {
-      if (!sawZapSender && tagName === "P" && t[1].length === 64 && HEX_64.test(t[1])) {
-        sawZapSender = true;
+  if (tags) {
+    let zapDescription: string | undefined;
+    for (let i = 0; i < tags.length; i++) {
+      const t = tags[i];
+      if (!Array.isArray(t) || t.length < 2 || typeof t[1] !== "string") continue;
+      const tagName = t[0];
+      if (tagName === "P" && t[1].length === 64 && HEX_64.test(t[1])) {
         const zapSender = t[1].toLowerCase();
         if (hasHidden && hiddenPubKeys.has(zapSender)) return false;
-        if (pubKeyToIndex.has(zapSender)) {
-          if (!hasHidden) return true;
-          matchedVisible = true;
-        }
+        return pubKeyToIndex.has(zapSender);
       } else if (zapDescription === undefined && tagName === "description" && t[1].length < 16_000) {
         zapDescription = t[1];
       }
     }
-  }
-
-  if (ev.kind === 9735 && !sawZapSender) {
     if (zapDescription !== undefined) {
       try {
         const parsed = JSON.parse(zapDescription) as { pubkey?: unknown };
-        if (typeof parsed.pubkey === "string" && parsed.pubkey.length === 64 && HEX_64.test(parsed.pubkey)) {
+        if (
+          typeof parsed.pubkey === "string" &&
+          parsed.pubkey.length === 64 &&
+          HEX_64.test(parsed.pubkey)
+        ) {
           const descSender = parsed.pubkey.toLowerCase();
           if (hasHidden && hiddenPubKeys.has(descSender)) return false;
-          if (pubKeyToIndex.has(descSender)) return true;
-          return matchedVisible;
+          return pubKeyToIndex.has(descSender);
         }
       } catch {
         // ignore malformed zap description
       }
     }
-    if (lowerPubkey) {
-      if (hasHidden && hiddenPubKeys.has(lowerPubkey)) return false;
-      if (pubKeyToIndex.has(lowerPubkey)) return true;
-    }
   }
 
-  return matchedVisible;
+  if (lowerPubkey) {
+    if (hasHidden && hiddenPubKeys.has(lowerPubkey)) return false;
+    return pubKeyToIndex.has(lowerPubkey);
+  }
+
+  return false;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -854,7 +849,11 @@ export class LiveNostrActivityStream {
       }
     }
 
-    if (senderIdx >= 0 && visibleTargets.length > 0) {
+    // Require the actual verified author/zapper to be an in-graph, non-overmuted user.
+    // Never attribute an out-of-graph spammer's `#p`-tagged note to a tagged victim.
+    if (senderIdx < 0) return;
+
+    if (visibleTargets.length > 0) {
       this.totalMatched++;
       if (fromP2P) this.p2pMatched++;
       for (let i = 0; i < visibleTargets.length; i++) {
@@ -867,16 +866,11 @@ export class LiveNostrActivityStream {
           preview,
         });
       }
-    } else if (senderIdx >= 0) {
+    } else {
       // Author has no #p recipient in the graph -> twinkle their star
       this.totalMatched++;
       if (fromP2P) this.p2pMatched++;
       this.enqueue({ type: "twinkle", nodeIdx: senderIdx, category, fromP2P, preview });
-    } else if (visibleTargets.length > 0) {
-      // External author mentioned/zapped a star in our graph -> twinkle the recipient star
-      this.totalMatched++;
-      if (fromP2P) this.p2pMatched++;
-      this.enqueue({ type: "twinkle", nodeIdx: visibleTargets[0], category, fromP2P, preview });
     }
   }
 

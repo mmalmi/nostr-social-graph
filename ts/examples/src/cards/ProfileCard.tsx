@@ -52,7 +52,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [summary, setSummary] = useState<ProfileSummary | null>(() => cachedSummary ?? null);
   const [copied, setCopied] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
-  const [lookingUpFollows, setLookingUpFollows] = useState(false);
 
   // Use synchronous cached summary when switching between users so the card never flashes empty
   // or triggers redundant missing-profile lookups during the ~2ms worker round-trip.
@@ -121,9 +120,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   useEffect(() => {
     if (!ready || !summaryMatchesUser) return;
     let cancelled = false;
-    if (missingFollows) {
-      setLookingUpFollows(true);
-    }
     const stop = fetchUserLiveFromRelays(
       normalizedPubKey,
       {
@@ -136,18 +132,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           const fresh = await graphClient.getProfileSummary(normalizedPubKey);
           if (!cancelled) {
             setSummary(fresh);
-            if (fresh.followingCount > 0) setLookingUpFollows(false);
           }
-        },
-        onDone: () => {
-          if (!cancelled) setLookingUpFollows(false);
         },
       },
       { force: missingFollows }
     );
     return () => {
       cancelled = true;
-      setLookingUpFollows(false);
       stop();
     };
   }, [normalizedPubKey, ready, summaryMatchesUser, missingFollows]);
@@ -171,7 +162,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   }, [displaySummary?.profile.about]);
 
   const hasFollows = displaySummary !== null && displaySummary.followingCount > 0;
-  const checkingFollows = summaryMatchesUser && !hasFollows && lookingUpFollows;
 
   const copyNpub = async () => {
     try {
@@ -234,15 +224,10 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
               title={
                 hasFollows
                   ? "View graph from this user's perspective (also refreshes follow list)"
-                  : checkingFollows
-                    ? "Looking up follow list on Nostr…"
-                    : "No follow list found for this user"
+                  : "No follow list found for this user"
               }
             >
-              {checkingFollows && (
-                <span className="loading loading-spinner loading-xs w-3 h-3" />
-              )}
-              <span>{checkingFollows ? "Checking…" : "View as"}</span>
+              View as
             </button>
           ) : !isDefaultRoot ? (
             <button

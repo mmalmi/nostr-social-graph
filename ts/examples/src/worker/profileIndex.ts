@@ -102,6 +102,10 @@ export class FastProfileStore {
       about: entry.about ?? prev?.about,
       website: entry.website ?? prev?.website,
     };
+    if (!prev && this.liveOverrides.size >= 4_000) {
+      const oldest = this.liveOverrides.keys().next().value;
+      if (oldest !== undefined) this.liveOverrides.delete(oldest);
+    }
     this.liveOverrides.set(pk, merged);
     const idx = this.pubKeyToIndex.get(pk);
     if (idx !== undefined && merged.name) {
