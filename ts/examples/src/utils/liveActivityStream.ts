@@ -50,6 +50,9 @@ export interface LiveEventPreview {
   text?: string;
   reactionEmoji?: string;
   irisUrl?: string;
+  eventId?: string;
+  targetPubKey?: string;
+  event?: NostrEvent;
 }
 
 export interface LiveActivityCallbacks {
@@ -949,7 +952,44 @@ export class LiveNostrActivityStream {
     const category = classifyEventCategory(ev.kind);
     const irisUrl = buildIrisEventUrl(ev);
     const basePreview = extractEventPreview(ev);
-    const preview: LiveEventPreview = irisUrl ? { ...basePreview, irisUrl } : basePreview;
+    const isRenderablePost =
+      ev.kind === 1 ||
+      ev.kind === 1111 ||
+      ev.kind === 20 ||
+      ev.kind === 21 ||
+      ev.kind === 22 ||
+      ev.kind === 30023 ||
+      ev.kind === 30402;
+    let targetEventId: string | undefined;
+    let targetAuthorPubKey: string | undefined;
+    if (ev.kind === 6 || ev.kind === 7 || ev.kind === 16 || ev.kind === 9735) {
+      const tags = Array.isArray(ev.tags) ? ev.tags : [];
+      for (let i = 0; i < tags.length; i++) {
+        const t = tags[i];
+        if (!Array.isArray(t) || typeof t[1] !== "string" || !HEX_64.test(t[1])) continue;
+        if (t[0] === "e" && (t[3] !== "mention" || !targetEventId)) {
+          targetEventId = t[1].toLowerCase();
+        } else if (t[0] === "p") {
+          targetAuthorPubKey = t[1].toLowerCase();
+        }
+      }
+    } else if (isRenderablePost && typeof ev.id === "string" && HEX_64.test(ev.id)) {
+      targetEventId = ev.id.toLowerCase();
+    }
+    const preview: LiveEventPreview = {
+      ...basePreview,
+      ...(irisUrl ? { irisUrl } : {}),
+      ...(targetEventId ? { eventId: targetEventId } : {}),
+      ...(targetAuthorPubKey ? { targetPubKey: targetAuthorPubKey } : {}),
+      ...(isRenderablePost
+        ? {
+            event: {
+              ...ev,
+              tags: Array.isArray(ev.tags) ? ev.tags.map((t) => [...t]) : [],
+            },
+          }
+        : {}),
+    };
     const fromP2P = !source.startsWith("ws://") && !source.startsWith("wss://");
 
     const visibleTargets: number[] = [];

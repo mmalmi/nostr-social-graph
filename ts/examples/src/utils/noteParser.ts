@@ -201,6 +201,136 @@ export function isReplyEvent(tags: readonly string[][] | undefined): boolean {
   return false;
 }
 
+const HEX_64 = /^[0-9a-f]{64}$/i;
+
+/**
+ * Extract image/video media URLs from NIP-92 `imeta` tags (used by kind 20/21/22 and media notes).
+ */
+export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMedia[] {
+  if (!Array.isArray(tags)) return [];
+  const media: NoteMedia[] = [];
+  const seen = new Set<string>();
+  for (const tag of tags) {
+    if (tag[0] !== "imeta") continue;
+    let url = "";
+    let mime = "";
+    for (let i = 1; i < tag.length; i++) {
+      const part = tag[i];
+      if (typeof part !== "string") continue;
+      if (part.startsWith("url ")) {
+        url = part.slice(4).trim();
+      } else if (part.startsWith("m ")) {
+        mime = part.slice(2).trim().toLowerCase();
+      }
+    }
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    const ext = urlExtension(url);
+    let kind: "image" | "video" | null = null;
+    if (mime.startsWith("image/") || IMAGE_EXTS.has(ext)) {
+      kind = "image";
+    } else if (mime.startsWith("video/") || VIDEO_EXTS.has(ext)) {
+      kind = "video";
+    }
+    if (kind) {
+      seen.add(url);
+      media.push({ kind, url });
+      if (media.length >= 4) break;
+    }
+  }
+  return media;
+}
+
+export function mergeNoteMedia(primary: NoteMedia[], extra: NoteMedia[]): NoteMedia[] {
+  if (extra.length === 0) return primary;
+  if (primary.length === 0) return extra.slice(0, 4);
+  const seen = new Set(primary.map((m) => m.url));
+  const out = [...primary];
+  for (const item of extra) {
+    if (out.length >= 4) break;
+    if (!seen.has(item.url)) {
+      seen.add(item.url);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function eventHasMedia(event: { content: string; tags?: readonly string[][] }): boolean {
+  if (parseNoteContent(event.content).media.length > 0) return true;
+  return extractImetaMedia(event.tags).length > 0;
+}
+
+/**
+ * Extract the target event ID from a kind 6/16 repost or kind 7 reaction's `e` tags.
+ * Uses the last valid 64-hex `e` tag per NIP-25 (also matches single-`e` NIP-18 reposts).
+ */
+export function extractReferencedEventId(tags: readonly string[][] | undefined): string | null {
+  if (!Array.isArray(tags)) return null;
+  let lastId: string | null = null;
+  for (const tag of tags) {
+    if (tag[0] === "e" && typeof tag[1] === "string" && HEX_64.test(tag[1])) {
+      lastId = tag[1].toLowerCase();
+    }
+  }
+  return lastId;
+}
+
+export interface EmbeddedRepostEvent {
+  id: string;
+  pubkey: string;
+  kind: number;
+  created_at: number;
+  content: string;
+  tags: string[][];
+  sig: string;
+}
+
+/**
+ * Safely parse an embedded Nostr event JSON payload from a kind 6/16 repost event.
+ */
+export function extractEmbeddedRepostEvent(event: {
+  kind: number;
+  content: string;
+}): EmbeddedRepostEvent | null {
+  if (event.kind !== 6 && event.kind !== 16) return null;
+  const raw = event.content?.trim();
+  if (!raw || !raw.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (
+      typeof rec.id !== "string" ||
+      !HEX_64.test(rec.id) ||
+      typeof rec.pubkey !== "string" ||
+      !HEX_64.test(rec.pubkey) ||
+      typeof rec.kind !== "number" ||
+      typeof rec.created_at !== "number" ||
+      typeof rec.content !== "string" ||
+      !Array.isArray(rec.tags)
+    ) {
+      return null;
+    }
+    const tags: string[][] = [];
+    for (const t of rec.tags) {
+      if (Array.isArray(t)) {
+        tags.push(t.map((v) => String(v)));
+      }
+    }
+    return {
+      id: rec.id.toLowerCase(),
+      pubkey: rec.pubkey.toLowerCase(),
+      kind: rec.kind,
+      created_at: rec.created_at,
+      content: rec.content,
+      tags,
+      sig: typeof rec.sig === "string" ? rec.sig : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function formatRelativeNoteTime(
   createdAtSec: number,
   nowSec = Math.floor(Date.now() / 1000)

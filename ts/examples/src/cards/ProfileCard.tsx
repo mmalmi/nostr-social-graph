@@ -4,7 +4,7 @@ import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
-import { UserPostsFeed } from "../ui/UserPostsFeed";
+import { UserPostsFeed, type FocusedPostRequest } from "../ui/UserPostsFeed";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
 import { resolveDisplayName } from "../utils/coolName";
@@ -24,6 +24,7 @@ interface ProfileCardProps {
   ready: boolean;
   embedded?: boolean;
   scrollBodyRef?: React.RefObject<HTMLDivElement | null>;
+  focusedPost?: FocusedPostRequest | null;
   onClose?: () => void;
   viewAsSelectedUser: () => void;
   onResetToDefault: () => void;
@@ -42,6 +43,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   ready,
   embedded = false,
   scrollBodyRef,
+  focusedPost = null,
   onClose,
   viewAsSelectedUser,
   onResetToDefault,
@@ -76,10 +78,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     }
   }, [cardPubKey]);
 
+  const focusedPostRef = useRef<FocusedPostRequest | null>(focusedPost);
+  focusedPostRef.current = focusedPost;
+
   useEffect(() => {
     setCopied(false);
     setAboutExpanded(false);
-    activeScrollRef.current?.scrollTo({ top: 0 });
+    if (focusedPostRef.current?.pubKey.toLowerCase() !== normalizedPubKey) {
+      activeScrollRef.current?.scrollTo({ top: 0 });
+    }
   }, [normalizedPubKey, activeScrollRef]);
 
   const resolvedTitleName = resolveDisplayName(
@@ -758,7 +765,21 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </button>
       </div>
 
-      <UserPostsFeed pubKey={cardPubKey} />
+      <UserPostsFeed
+        pubKey={cardPubKey}
+        author={
+          displaySummary
+            ? {
+                name: displaySummary.profile.name,
+                nip05: displaySummary.profile.nip05,
+                picture: displaySummary.profile.picture,
+                distance: displaySummary.distance,
+                mutualCount: displaySummary.followedByFriendsCount,
+              }
+            : undefined
+        }
+        focusedPost={focusedPost}
+      />
       </div>
 
       {shareMenuOpen &&

@@ -27,8 +27,13 @@ import {
   subscribeHoveredGraphUser,
 } from "../examples/src/utils/hoverHighlight";
 import {
+  eventHasMedia,
+  extractEmbeddedRepostEvent,
+  extractImetaMedia,
+  extractReferencedEventId,
   formatRelativeNoteTime,
   isReplyEvent,
+  mergeNoteMedia,
   parseNoteContent,
 } from "../examples/src/utils/noteParser";
 
@@ -489,5 +494,56 @@ describe("noteParser", () => {
     expect(formatRelativeNoteTime(1_000, 1_020)).toBe("now");
     expect(formatRelativeNoteTime(1_000, 1_300)).toBe("5m");
     expect(formatRelativeNoteTime(1_000, 8_200)).toBe("2h");
+  });
+
+  it("extracts imeta media, referenced event IDs, and embedded repost events", () => {
+    const imeta = extractImetaMedia([
+      ["imeta", "url https://cdn.example.com/photo", "m image/webp"],
+      ["imeta", "url https://cdn.example.com/clip.mp4", "m video/mp4"],
+      ["imeta", "url https://cdn.example.com/photo", "m image/webp"], // duplicate
+    ]);
+    expect(imeta).toEqual([
+      { kind: "image", url: "https://cdn.example.com/photo" },
+      { kind: "video", url: "https://cdn.example.com/clip.mp4" },
+    ]);
+    expect(
+      mergeNoteMedia([{ kind: "image", url: "https://cdn.example.com/photo" }], imeta)
+    ).toHaveLength(2);
+    expect(eventHasMedia({ content: "just text" })).toBe(false);
+    expect(
+      eventHasMedia({
+        content: "caption",
+        tags: [["imeta", "url https://cdn.example.com/p.jpg", "m image/jpeg"]],
+      })
+    ).toBe(true);
+
+    // Last valid 64-hex `e` tag wins per NIP-25
+    expect(
+      extractReferencedEventId([
+        ["e", pk(1)],
+        ["p", pk(2)],
+        ["e", pk(3)],
+      ])
+    ).toBe(pk(3));
+    expect(extractReferencedEventId([["p", pk(2)]])).toBeNull();
+
+    // Valid kind 6 embedded repost JSON
+    const inner = {
+      id: pk(9).toUpperCase(),
+      pubkey: pk(7).toUpperCase(),
+      kind: 1,
+      created_at: 1_700_000_123,
+      content: "Embedded post!",
+      tags: [["t", "nostr"]],
+      sig: "00".repeat(64),
+    };
+    expect(extractEmbeddedRepostEvent({ kind: 6, content: JSON.stringify(inner) })).toEqual({
+      ...inner,
+      id: pk(9),
+      pubkey: pk(7),
+    });
+    expect(extractEmbeddedRepostEvent({ kind: 6, content: "" })).toBeNull();
+    expect(extractEmbeddedRepostEvent({ kind: 1, content: JSON.stringify(inner) })).toBeNull();
+    expect(extractEmbeddedRepostEvent({ kind: 6, content: '{"bad":true}' })).toBeNull();
   });
 });

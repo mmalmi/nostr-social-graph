@@ -592,6 +592,7 @@ export function subscribeLocalPostedNotes(fn: LocalPostedNoteListener): () => vo
 }
 
 export interface FetchUserPostsPageOptions {
+  kinds?: readonly number[];
   until?: number;
   limit?: number;
   relays?: readonly string[];
@@ -601,8 +602,9 @@ export interface FetchUserPostsPageOptions {
 }
 
 /**
- * Fetch a page of kind 1 text notes by `pubKey` from active Nostr relays (non-blocking,
- * streams incremental updates via `onUpdate` as relays respond and resolves on EOSE/timeout).
+ * Fetch a page of events by `pubKey` for the given Nostr `kinds` (defaults to `[1]`)
+ * from active relays (non-blocking, streams incremental updates via `onUpdate` and resolves
+ * on EOSE/timeout).
  */
 export function fetchUserPostsPage(
   pubKey: string,
@@ -612,6 +614,10 @@ export function fetchUserPostsPage(
   if (!HEX_64.test(pk) || (typeof WebSocket === "undefined" && !options?.websocketImplementation)) {
     return { promise: Promise.resolve([]), cancel: () => {} };
   }
+
+  const kinds =
+    options?.kinds && options.kinds.length > 0 ? Array.from(new Set(options.kinds)) : [1];
+  const allowedKinds = new Set(kinds);
 
   let settled = false;
   let sub: RuntimeSubscription | null = null;
@@ -653,7 +659,7 @@ export function fetchUserPostsPage(
     void (async () => {
       try {
         const timeoutMs = options?.timeoutMs ?? 3_500;
-        const limit = Math.max(1, Math.min(50, options?.limit ?? 12));
+        const limit = Math.max(1, Math.min(80, options?.limit ?? 12));
         const { runtime, release } = await acquireLiveRuntime({
           relays: options?.relays,
           timeoutMs,
@@ -667,7 +673,7 @@ export function fetchUserPostsPage(
         timer = setTimeout(finish, timeoutMs + 200);
 
         const filter: { kinds: number[]; authors: string[]; limit: number; until?: number } = {
-          kinds: [1],
+          kinds,
           authors: [pk],
           limit,
         };
@@ -679,11 +685,14 @@ export function fetchUserPostsPage(
           [filter],
           {
             onEvent: (ev: NostrEvent) => {
-              if (settled || ev.kind !== 1 || ev.pubkey.toLowerCase() !== pk) return;
+              if (settled || !allowedKinds.has(ev.kind) || ev.pubkey.toLowerCase() !== pk) return;
               if (typeof filter.until === "number" && ev.created_at > filter.until) return;
-              if (byId.has(ev.id)) return;
-              byId.set(ev.id, {
+              const eid = ev.id.toLowerCase();
+              if (byId.has(eid)) return;
+              byId.set(eid, {
                 ...ev,
+                id: eid,
+                pubkey: pk,
                 tags: Array.isArray(ev.tags) ? ev.tags.map((t) => [...t]) : [],
               });
               if (options?.onUpdate && emitTimer === null) {
@@ -710,4 +719,145 @@ export function fetchUserPostsPage(
   });
 
   return { promise, cancel: finish };
+}
+
+const MAX_BATCH_EVENT_IDS = 60;
+
+/**
+ * Non-blocking batch lookup of verified Nostr events by hex event IDs.
+ * Streams incremental updates via `onUpdate` and finishes early as soon as all
+ * requested IDs have arrived (or on EOSE/timeout).
+ */
+export function fetchEventsByIds(
+  eventIds: readonly string[],
+  options?: {
+    relays?: readonly string[];
+    timeoutMs?: number;
+    websocketImplementation?: typeof WebSocket;
+    onUpdate?: (events: Map<string, NostrEvent>) => void;
+  }
+): { promise: Promise<Map<string, NostrEvent>>; cancel: () => void } {
+  const uniqueIds: string[] = [];
+  const wanted = new Set<string>();
+  for (const raw of eventIds) {
+    const id = raw?.trim().toLowerCase();
+    if (!id || !HEX_64.test(id) || wanted.has(id)) continue;
+    wanted.add(id);
+    uniqueIds.push(id);
+    if (uniqueIds.length >= MAX_BATCH_EVENT_IDS) break;
+  }
+  if (
+    uniqueIds.length === 0 ||
+    (typeof WebSocket === "undefined" && !options?.websocketImplementation)
+  ) {
+    return { promise: Promise.resolve(new Map()), cancel: () => {} };
+  }
+
+  let settled = false;
+  let sub: RuntimeSubscription | null = null;
+  let releaseRuntime: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let emitTimer: ReturnType<typeof setTimeout> | null = null;
+  const byId = new Map<string, NostrEvent>();
+  let resolvePromise: (events: Map<string, NostrEvent>) => void = () => {};
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    const activeSub = sub;
+    sub = null;
+    activeSub?.close();
+    const release = releaseRuntime;
+    releaseRuntime = null;
+    release?.();
+    resolvePromise(new Map(byId));
+  };
+
+  const promise = new Promise<Map<string, NostrEvent>>((resolve) => {
+    resolvePromise = resolve;
+    void (async () => {
+      try {
+        const timeoutMs = options?.timeoutMs ?? 3_500;
+        const { runtime, release } = await acquireLiveRuntime({
+          relays: options?.relays,
+          timeoutMs,
+          websocketImplementation: options?.websocketImplementation,
+        });
+        if (settled) {
+          release();
+          return;
+        }
+        releaseRuntime = release;
+        timer = setTimeout(finish, timeoutMs + 200);
+
+        const nextSub = runtime.subscribe(
+          [{ ids: uniqueIds, limit: uniqueIds.length }],
+          {
+            onEvent: (ev: NostrEvent) => {
+              if (settled) return;
+              const eid = ev.id?.toLowerCase();
+              if (!eid || !wanted.has(eid) || byId.has(eid)) return;
+              byId.set(eid, {
+                ...ev,
+                id: eid,
+                pubkey: ev.pubkey.toLowerCase(),
+                tags: Array.isArray(ev.tags) ? ev.tags.map((t) => [...t]) : [],
+              });
+              if (byId.size >= uniqueIds.length) {
+                options?.onUpdate?.(new Map(byId));
+                finish();
+                return;
+              }
+              if (options?.onUpdate && emitTimer === null) {
+                emitTimer = setTimeout(() => {
+                  emitTimer = null;
+                  if (!settled) options.onUpdate?.(new Map(byId));
+                }, 60);
+              }
+            },
+            onEose: () => finish(),
+            onError: () => {},
+          },
+          { cache: "network-only", deadline: Date.now() + timeoutMs }
+        );
+        if (settled) {
+          nextSub.close();
+        } else {
+          sub = nextSub;
+        }
+      } catch {
+        finish();
+      }
+    })();
+  });
+
+  return { promise, cancel: finish };
+}
+
+/**
+ * Non-blocking single-event lookup by hex event ID from active relays.
+ * Resolves immediately on the first matching verified event (or null on EOSE/timeout).
+ */
+export function fetchEventById(
+  eventId: string,
+  options?: {
+    relays?: readonly string[];
+    timeoutMs?: number;
+    websocketImplementation?: typeof WebSocket;
+  }
+): { promise: Promise<NostrEvent | null>; cancel: () => void } {
+  const id = eventId.trim().toLowerCase();
+  const req = fetchEventsByIds([id], options);
+  return {
+    promise: req.promise.then((map) => map.get(id) ?? null),
+    cancel: req.cancel,
+  };
 }

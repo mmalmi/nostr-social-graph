@@ -1,11 +1,7 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
-import { Link } from "react-router-dom";
-import * as nip19 from "nostr-tools/nip19";
-import { Avatar } from "../ui/Avatar";
-import { AvatarStripHoverPreview, useHorizontalWheelScroll } from "../ui/FollowAvatarStrip";
-import { resolveDisplayName } from "../utils/coolName";
+import React, { useEffect, useState, useCallback } from "react";
+import { HorizontalAvatarStrip } from "../ui/FollowAvatarStrip";
 import { graphClient } from "../worker/graphClient";
-import type { ExploreBucket, RelationUserItem } from "../worker/protocol";
+import type { ExploreBucket } from "../worker/protocol";
 import { DISTANCE_PALETTE_CSS } from "../graph/palette";
 
 interface ExploreProps {
@@ -44,118 +40,12 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
     ready,
     avatarSize,
   }) => {
-    const [items, setItems] = useState<RelationUserItem[]>([]);
-    const [hasMore, setHasMore] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const [hovered, setHovered] = useState<RelationUserItem | null>(null);
-
-    const scrollRef = useRef<HTMLDivElement | null>(null);
-    const sentinelRef = useRef<HTMLDivElement | null>(null);
-    const loadingRef = useRef(false);
-    const offsetRef = useRef(0);
-    const hasMoreRef = useRef(false);
-    const genRef = useRef(0);
-
-    const loadMore = useCallback(
-      async (reset = false) => {
-        if (!ready) return;
-        if (!reset && (loadingRef.current || !hasMoreRef.current)) return;
-        const myGen = reset ? ++genRef.current : genRef.current;
-        const nextOffset = reset ? 0 : offsetRef.current;
-
-        loadingRef.current = true;
-        setLoading(true);
-        try {
-          const page = await graphClient.getDistanceUsersPage(
-            distance,
-            nextOffset,
-            PAGE_SIZE,
-            shuffleSeed,
-            andAbove
-          );
-          if (myGen !== genRef.current) return;
-          offsetRef.current = nextOffset + page.items.length;
-          hasMoreRef.current = page.hasMore;
-          setHasMore(page.hasMore);
-          setItems((prev) => (reset ? page.items : [...prev, ...page.items]));
-        } catch (err) {
-          console.warn(`Failed to load distance ${distance} users:`, err);
-        } finally {
-          if (myGen === genRef.current) {
-            loadingRef.current = false;
-            setLoading(false);
-          }
-        }
-      },
-      [distance, andAbove, shuffleSeed, ready]
+    const fetchPage = useCallback(
+      (offset: number, limit: number) =>
+        graphClient.getDistanceUsersPage(distance, offset, limit, shuffleSeed, andAbove),
+      [distance, shuffleSeed, andAbove]
     );
 
-    useEffect(() => {
-      setHovered(null);
-      if (!ready || count === 0) {
-        genRef.current++;
-        offsetRef.current = 0;
-        hasMoreRef.current = false;
-        setItems([]);
-        setHasMore(false);
-        return;
-      }
-      if (scrollRef.current) scrollRef.current.scrollLeft = 0;
-      offsetRef.current = 0;
-      hasMoreRef.current = false;
-      void loadMore(true);
-    }, [pubKey, distance, count, graphVersion, shuffleSeed, ready, loadMore]);
-
-    // Update avatars/names in place as live kind 0 profile metadata arrives
-    useEffect(() => {
-      return graphClient.subscribeProfiles((profile) => {
-        const pk = profile.pubKey.toLowerCase();
-        setItems((prev) => {
-          let changed = false;
-          const next = prev.map((item) => {
-            if (item.pubKey !== pk) return item;
-            changed = true;
-            return {
-              ...item,
-              name: profile.name || item.name,
-              nip05: profile.nip05 ?? item.nip05,
-              picture: profile.picture ?? item.picture,
-              about: profile.about ?? item.about,
-            };
-          });
-          return changed ? next : prev;
-        });
-      });
-    }, []);
-
-    // Horizontal infinite scroll sentinel
-    useEffect(() => {
-      const root = scrollRef.current;
-      const sentinel = sentinelRef.current;
-      if (!root || !sentinel || !hasMore) return;
-      const observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((e) => e.isIntersecting)) {
-            void loadMore(false);
-          }
-        },
-        { root, rootMargin: "0px 160px 0px 0px", threshold: 0.01 }
-      );
-      observer.observe(sentinel);
-      return () => observer.disconnect();
-    }, [hasMore, items.length, loadMore]);
-
-    useHorizontalWheelScroll(scrollRef, count > 0);
-
-    const handleScroll = useCallback(() => {
-      const el = scrollRef.current;
-      if (!el || !hasMoreRef.current || loadingRef.current) return;
-      if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 160) {
-        void loadMore(false);
-      }
-    }, [loadMore]);
-
-    const normalizedSelected = selectedPubKey?.toLowerCase();
     const label =
       distance === 0
         ? "Origin"
@@ -166,8 +56,20 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
             : `Degree ${distance}`;
 
     return (
-      <div className="flex flex-col gap-1 py-2.5">
-        <div className="flex items-center justify-between gap-2 min-h-[22px] w-full overflow-hidden">
+      <HorizontalAvatarStrip
+        totalCount={count}
+        resetKey={`${pubKey}:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}:${graphVersion}`}
+        ready={ready}
+        fetchPage={fetchPage}
+        pageSize={PAGE_SIZE}
+        avatarSize={avatarSize}
+        selectedPubKey={selectedPubKey}
+        showDistancePillOn3Plus={false}
+        includeBioInTitle={false}
+        className="flex flex-col gap-1 py-2.5"
+        headerClassName="flex items-center justify-between gap-2 min-h-[22px] w-full overflow-hidden"
+        stripClassName="flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-1 px-0.5 min-h-[44px]"
+        headerLeft={
           <div className="flex items-center gap-2 shrink-0">
             <span
               className="inline-flex items-center justify-center min-w-[24px] h-6 px-1 rounded-full text-xs font-bold text-white shrink-0"
@@ -182,53 +84,8 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
               {count.toLocaleString()}
             </span>
           </div>
-          {hovered && <AvatarStripHoverPreview user={hovered} />}
-        </div>
-
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          onMouseLeave={() => setHovered(null)}
-          className="flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-1 px-0.5 min-h-[44px]"
-        >
-          {items.map((user) => {
-            const isActive =
-              normalizedSelected !== undefined && user.pubKey.toLowerCase() === normalizedSelected;
-            const resolved = resolveDisplayName(user.name, user.pubKey, user.nip05);
-            return (
-              <Link
-                key={user.pubKey}
-                to={`/${nip19.npubEncode(user.pubKey)}`}
-                title={
-                  user.distance < 1000 ? `${resolved.text} (${user.distance}°)` : resolved.text
-                }
-                onMouseEnter={() => setHovered(user)}
-                onFocus={() => setHovered(user)}
-                className={`relative shrink-0 cursor-pointer rounded-full transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
-                  isActive ? "ring-2 ring-violet-400 ring-offset-1 ring-offset-[#0d1220]" : ""
-                }`}
-              >
-                <Avatar
-                  width={avatarSize}
-                  pubKey={user.pubKey}
-                  name={user.name}
-                  nip05={user.nip05}
-                  picture={user.picture}
-                  distance={distance}
-                  followedByFriendsCount={user.followedByFriendsCount}
-                  showBadge={distance <= 2}
-                  showTooltip={false}
-                />
-              </Link>
-            );
-          })}
-          {hasMore && (
-            <div ref={sentinelRef} className="shrink-0 w-6 h-8 flex items-center justify-center">
-              {loading && <span className="loading loading-spinner loading-xs text-slate-400" />}
-            </div>
-          )}
-        </div>
-      </div>
+        }
+      />
     );
   }
 );

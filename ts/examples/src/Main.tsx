@@ -37,6 +37,7 @@ import {
 } from "./worker/graphClient";
 import type { GraphStatusSnapshot, ProfileSummary } from "./worker/protocol";
 import type { MobileSheetState } from "./cards/NetworkGraph";
+import type { FocusedPostRequest } from "./ui/UserPostsFeed";
 
 const NetworkGraph = lazy(() => import("./cards/NetworkGraph"));
 
@@ -129,6 +130,8 @@ const Main = () => {
   );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);
+  const [focusedPost, setFocusedPost] = useState<FocusedPostRequest | null>(null);
+  const focusPostSeqRef = useRef(0);
   const [menuPage, setMenuPage] = useState<MenuPage>("root");
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
@@ -367,6 +370,7 @@ const Main = () => {
   const onSelect = useCallback(
     (pubkey: string) => {
       const normalized = pubkey.toLowerCase();
+      setFocusedPost(null);
       navigate(`/${nip19.npubEncode(normalized)}`);
       if (selectedUser === normalized) {
         setPanelMode((prev) => {
@@ -376,6 +380,22 @@ const Main = () => {
       }
     },
     [navigate, selectedUser]
+  );
+
+  const handleFocusLivePost = useCallback(
+    (focus: { pubKey: string; eventId?: string; event?: NostrEvent }) => {
+      const normalized = focus.pubKey.toLowerCase();
+      setFocusedPost({
+        pubKey: normalized,
+        eventId: focus.eventId,
+        event: focus.event,
+        seq: ++focusPostSeqRef.current,
+      });
+      navigate(`/${nip19.npubEncode(normalized)}`);
+      setPanelMode("profile");
+      setSheetExpanded(true);
+    },
+    [navigate]
   );
 
   const onSelectFromSearch = useCallback(
@@ -404,6 +424,7 @@ const Main = () => {
   const resetToDefault = useCallback(() => {
     manualViewAsRef.current = false;
     setViewAs(homeRoot);
+    setFocusedPost(null);
     setPanelMode("none");
     setSheetExpanded(false);
     navigate("/");
@@ -582,7 +603,9 @@ const Main = () => {
   );
 
   const handlePostLiveNote = useCallback(
-    async (content: string): Promise<{ eventId: string; irisUrl: string } | null> => {
+    async (
+      content: string
+    ): Promise<{ eventId: string; irisUrl: string; event: NostrEvent } | null> => {
       if (!signedInAccount || !canWrite) return null;
       const trimmed = content.trim();
       if (!trimmed) return null;
@@ -604,12 +627,14 @@ const Main = () => {
       return {
         eventId: signed.id,
         irisUrl: `https://social.iris.to/${nevent}`,
+        event: signed,
       };
     },
     [signedInAccount, canWrite]
   );
 
   const closePanel = useCallback(() => {
+    setFocusedPost(null);
     setPanelMode("none");
     setSheetExpanded(false);
     if (paramSelectedUser) {
@@ -1129,6 +1154,7 @@ const Main = () => {
               : null
           }
           onPostLiveNote={handlePostLiveNote}
+          onFocusLivePost={handleFocusLivePost}
           onSelectUser={onSelect}
           onViewAsUser={handleViewAs}
           onResetToDefault={resetToDefault}
@@ -1213,6 +1239,7 @@ const Main = () => {
               ready={status.ready}
               embedded={true}
               scrollBodyRef={sheetBodyRef}
+              focusedPost={focusedPost}
               onClose={closePanel}
               viewAsSelectedUser={viewAsSelectedUser}
               onResetToDefault={resetToDefault}

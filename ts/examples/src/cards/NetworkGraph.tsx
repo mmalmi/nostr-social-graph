@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
+import type { NostrEvent } from "nostr-pubsub";
 import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
@@ -192,7 +193,10 @@ interface NetworkGraphProps {
   headerLeft?: React.ReactNode;
   headerRight?: React.ReactNode;
   liveComposerUser?: { pubKey: string; name?: string } | null;
-  onPostLiveNote?: (content: string) => Promise<{ eventId: string; irisUrl: string } | null>;
+  onPostLiveNote?: (
+    content: string
+  ) => Promise<{ eventId: string; irisUrl: string; event: NostrEvent } | null>;
+  onFocusLivePost?: (focus: { pubKey: string; eventId?: string; event?: NostrEvent }) => void;
   onSelectUser: (pubKey: string) => void;
   onViewAsUser: (pubKey: string) => void;
   onResetToDefault: () => void;
@@ -239,6 +243,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   headerRight,
   liveComposerUser = null,
   onPostLiveNote,
+  onFocusLivePost,
   onSelectUser,
   onViewAsUser,
   onResetToDefault,
@@ -332,6 +337,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   const onSelectRef = useRef(onSelectUser);
   onSelectRef.current = onSelectUser;
+  const onFocusLivePostRef = useRef(onFocusLivePost);
+  onFocusLivePostRef.current = onFocusLivePost;
   const onClickBackgroundRef = useRef(onClickBackground);
   onClickBackgroundRef.current = onClickBackground;
 
@@ -806,6 +813,35 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     []
   );
 
+  const handleFocusWhisperPost = useCallback((item: LiveWhisperItem) => {
+    const previewEvent = item.preview?.event;
+    const targetPubKey = (
+      previewEvent?.pubkey ??
+      (item.category === "reaction" || item.category === "repost" || item.category === "zap"
+        ? item.preview?.targetPubKey ?? item.dstPubKey ?? item.srcPubKey
+        : item.srcPubKey)
+    ).toLowerCase();
+    const fallbackIdx =
+      targetPubKey === item.dstPubKey?.toLowerCase() ? (item.dstIdx ?? -1) : item.srcIdx;
+
+    lastGraphClickPubKeyRef.current = targetPubKey;
+    rendererRef.current?.setSelectedPubKey(targetPubKey);
+    const currentIdx = graphDataRef.current?.pubKeys.indexOf(targetPubKey) ?? fallbackIdx;
+    if (currentIdx >= 0) {
+      rendererRef.current?.triggerTwinkle(currentIdx, [0.95, 0.98, 1.0], 1.0);
+    }
+
+    if (onFocusLivePostRef.current) {
+      onFocusLivePostRef.current({
+        pubKey: targetPubKey,
+        eventId: previewEvent?.id ?? item.preview?.eventId,
+        event: previewEvent,
+      });
+    } else {
+      onSelectRef.current(targetPubKey);
+    }
+  }, []);
+
   const flushPendingLive = useCallback(() => {
     const queued = pendingLiveRef.current;
     if (queued.length === 0) return;
@@ -898,7 +934,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           setLiveFeed((prev) =>
             prev.map((item) =>
               item.id === id
-                ? { ...item, preview: { ...item.preview, icon: "note", text, irisUrl: res.irisUrl } }
+                ? {
+                    ...item,
+                    preview: {
+                      ...item.preview,
+                      icon: "note",
+                      text,
+                      irisUrl: res.irisUrl,
+                      eventId: res.eventId,
+                      event: res.event,
+                    },
+                  }
                 : item
             )
           );
@@ -1199,17 +1245,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                                 }flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
                                 title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
                               >
-                          {item.preview?.irisUrl ? (
-                            <a
-                              href={item.preview.irisUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center shrink-0 hover:scale-110 transition-transform"
-                              title="Open post on social.iris.to"
-                              aria-label="Open post on social.iris.to"
+                          {item.preview?.event || item.preview?.eventId || item.preview?.irisUrl ? (
+                            <button
+                              type="button"
+                              data-testid="live-whisper-post-icon"
+                              onClick={() => handleFocusWhisperPost(item)}
+                              className="inline-flex items-center shrink-0 hover:scale-110 transition-transform cursor-pointer"
+                              title="Focus post in profile"
+                              aria-label="Focus post in profile"
                             >
                               <WhisperEventIcon category={item.category} preview={item.preview} />
-                            </a>
+                            </button>
                           ) : (
                             <WhisperEventIcon category={item.category} preview={item.preview} />
                           )}
@@ -1273,29 +1319,23 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                             </>
                           )}
                           {item.preview?.text ? (
-                            item.preview.irisUrl ? (
-                              <a
-                                href={item.preview.irisUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 hover:text-violet-200 hover:underline pl-0.5 transition-colors"
-                                title={`Open on social.iris.to: ${item.preview.text}`}
-                              >
-                                {item.preview.text}
-                              </a>
-                            ) : (
-                              <span className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 pl-0.5">
-                                {item.preview.text}
-                              </span>
-                            )
-                          ) : item.preview?.irisUrl ? (
-                            <a
-                              href={item.preview.irisUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-w-0 flex-1 h-4"
-                              title="Open post on social.iris.to"
-                              aria-label="Open post on social.iris.to"
+                            <button
+                              type="button"
+                              data-testid="live-whisper-post-btn"
+                              onClick={() => handleFocusWhisperPost(item)}
+                              className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 hover:text-violet-200 hover:underline pl-0.5 transition-colors cursor-pointer"
+                              title={`Focus post in profile: ${item.preview.text}`}
+                            >
+                              {item.preview.text}
+                            </button>
+                          ) : item.preview?.event || item.preview?.eventId || item.preview?.irisUrl ? (
+                            <button
+                              type="button"
+                              data-testid="live-whisper-post-btn"
+                              onClick={() => handleFocusWhisperPost(item)}
+                              className="min-w-0 flex-1 h-4 cursor-pointer"
+                              title="Focus post in profile"
+                              aria-label="Focus post in profile"
                             />
                           ) : null}
                                 </div>
