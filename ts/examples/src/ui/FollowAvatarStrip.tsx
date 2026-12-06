@@ -302,7 +302,7 @@ export const HorizontalAvatarStrip: React.FC<HorizontalAvatarStripProps> = React
     const normalizedSelected = selectedPubKey?.toLowerCase();
 
     return (
-      <div data-testid={testId} className={className}>
+      <div data-testid={testId} className={`select-none ${className}`}>
         <div className={headerClassName}>
           {headerLeft}
           {hovered && <AvatarStripHoverPreview user={hovered} />}

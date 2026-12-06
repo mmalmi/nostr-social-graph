@@ -81,18 +81,9 @@ export function encodeThreadRoutePath(event: {
 }): string {
   const id = event.id.trim().toLowerCase();
   try {
-    const nevent = nip19.neventEncode({
-      id,
-      ...(event.pubkey && HEX_64.test(event.pubkey) ? { author: event.pubkey.toLowerCase() } : {}),
-      ...(typeof event.kind === "number" ? { kind: event.kind } : {}),
-    });
-    return `/${nevent}`;
+    return `/${nip19.noteEncode(id)}`;
   } catch {
-    try {
-      return `/${nip19.noteEncode(id)}`;
-    } catch {
-      return `/${id}`;
-    }
+    return `/${id}`;
   }
 }
 

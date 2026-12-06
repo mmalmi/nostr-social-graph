@@ -29,6 +29,12 @@
     background-color: var(--app-bg);
     color: var(--app-fg);
   }
+
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
 }
 
 @layer components {
@@ -85,6 +91,8 @@
     background-color: rgba(30, 41, 59, 0.5);
     border: 1px solid var(--glass-border);
     color: #e2e8f0;
+    user-select: none;
+    -webkit-user-select: none;
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
@@ -100,6 +108,8 @@
     background-color: var(--glass-bg-accent);
     border: 1px solid var(--glass-border-accent);
     color: #ffffff;
+    user-select: none;
+    -webkit-user-select: none;
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;

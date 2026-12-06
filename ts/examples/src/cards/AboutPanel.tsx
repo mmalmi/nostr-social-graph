@@ -68,7 +68,7 @@ const LINKS = [
 ] as const;
 
 export const AboutPanel: React.FC = () => (
-  <div data-testid="about-panel" className="flex flex-col gap-4">
+  <div data-testid="about-panel" className="flex flex-col gap-4 select-none">
     <div className="flex items-center gap-3 px-0.5">
       <img
         src={`${import.meta.env.BASE_URL}icon-192.png`}
@@ -83,7 +83,7 @@ export const AboutPanel: React.FC = () => (
       </div>
     </div>
 
-    <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2.5 text-xs leading-relaxed text-slate-200/90">
+    <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2.5 text-xs leading-relaxed text-slate-200/90 select-text">
       <p>
         The social graph is Nostr&apos;s superpower: an open, portable web of trust built from
         public follow and mute lists — with no central moderators or opaque algorithms.

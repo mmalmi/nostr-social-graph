@@ -5461,7 +5461,7 @@ export class NetworkGraphRenderer {
       this.voidArrowAnimating = false;
     }
 
-    // 4. Luminous miniature icons floating directly on top of flying live sparkles
+    // 4. Crisp dark-core circle badges with colored border & outer glow on flying live sparkles
     if (this.cometHeadCount > 0 && this.spotlightIndex === -1) {
       const maxBadges = 28;
       let drawnBadges = 0;
@@ -5478,131 +5478,124 @@ export class NetworkGraphRenderer {
         if (!proj || proj[2] < -1 || proj[2] > 1) continue;
         const bx = proj[0];
         const by = proj[1];
-        if (bx < -20 || bx > this.width + 20 || by < -20 || by > this.height + 20) continue;
+        if (bx < -22 || bx > this.width + 22 || by < -22 || by > this.height + 22) continue;
         drawnBadges++;
 
         const r255 = Math.round(this.cometHeadColors[h * 3] * 255);
         const g255 = Math.round(this.cometHeadColors[h * 3 + 1] * 255);
         const b255 = Math.round(this.cometHeadColors[h * 3 + 2] * 255);
-        const glowColor = `rgb(${r255}, ${g255}, ${b255})`;
-        const rimColor = `rgba(${Math.round(r255 * 0.28)}, ${Math.round(g255 * 0.28)}, ${Math.round(b255 * 0.28)}, 0.58)`;
+        const badgeColor = `rgb(${r255}, ${g255}, ${b255})`;
 
         ctx.save();
         ctx.translate(bx, by);
-        ctx.globalAlpha = Math.min(1, alpha * 0.98);
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = 8;
+        ctx.globalAlpha = Math.min(1, alpha * 0.97);
 
-        const paintFilledShape = () => {
-          // Subtle color-tinted silhouette rim keeps the icon crisp over the bright star core
-          ctx.lineJoin = "round";
-          ctx.lineCap = "round";
-          ctx.strokeStyle = rimColor;
-          ctx.lineWidth = 1.65;
-          ctx.stroke();
-          ctx.fillStyle = "#ffffff";
-          ctx.fill();
-        };
+        // Dark-core circle badge with colored border & radiant outer glow
+        ctx.beginPath();
+        ctx.arc(0, 0, 8.4, 0, Math.PI * 2);
+        ctx.shadowColor = badgeColor;
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = "rgba(9, 12, 24, 0.88)";
+        ctx.fill();
+        ctx.strokeStyle = badgeColor;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // Keep inner glyph razor sharp inside the circle
+        ctx.shadowBlur = 0;
 
         const customImg = icon.emojiUrl ? this.avatarCache.getOrLoad(icon.emojiUrl, 900) : null;
         if (customImg) {
-          ctx.drawImage(customImg, -6, -6, 12, 12);
+          ctx.drawImage(customImg, -5.5, -5.5, 11, 11);
         } else if (icon.emoji) {
-          ctx.font = "11.5px ui-sans-serif, system-ui, -apple-system, Apple Color Emoji, Segoe UI Emoji, sans-serif";
+          ctx.font = "10.5px ui-sans-serif, system-ui, -apple-system, Apple Color Emoji, Segoe UI Emoji, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillStyle = "#ffffff";
           ctx.fillText(icon.emoji, 0, 0.6);
         } else if (icon.kind === "reaction") {
-          // Luminous filled heart floating directly on the sparkle
+          // Crisp filled heart
+          ctx.fillStyle = badgeColor;
           ctx.beginPath();
-          ctx.moveTo(0, 4.4);
-          ctx.bezierCurveTo(-5.1, 1.4, -5.2, -3.5, -2.3, -4.0);
-          ctx.bezierCurveTo(-0.85, -4.3, 0, -2.9, 0, -2.1);
-          ctx.bezierCurveTo(0, -2.9, 0.85, -4.3, 2.3, -4.0);
-          ctx.bezierCurveTo(5.2, -3.5, 5.1, 1.4, 0, 4.4);
+          ctx.moveTo(0, 4.1);
+          ctx.bezierCurveTo(-4.8, 1.3, -4.9, -3.3, -2.2, -3.8);
+          ctx.bezierCurveTo(-0.8, -4.1, 0, -2.8, 0, -2.1);
+          ctx.bezierCurveTo(0, -2.8, 0.8, -4.1, 2.2, -3.8);
+          ctx.bezierCurveTo(4.9, -3.3, 4.8, 1.3, 0, 4.1);
           ctx.closePath();
-          paintFilledShape();
+          ctx.fill();
         } else if (icon.kind === "reply" || icon.kind === "note") {
-          // Luminous filled speech bubble
+          // Crisp filled speech bubble
+          ctx.fillStyle = badgeColor;
           ctx.beginPath();
-          ctx.arc(0, -0.5, 4.3, 0, Math.PI * 2);
-          ctx.moveTo(-2.7, 2.2);
-          ctx.lineTo(-4.3, 4.8);
-          ctx.lineTo(-0.2, 3.4);
+          ctx.arc(0, -0.5, 4.1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(-2.6, 2.1);
+          ctx.lineTo(-4.0, 4.5);
+          ctx.lineTo(-0.3, 3.2);
           ctx.closePath();
-          paintFilledShape();
+          ctx.fill();
         } else if (icon.kind === "zap") {
-          // Luminous filled lightning bolt
+          // Crisp filled lightning bolt
+          ctx.fillStyle = badgeColor;
           ctx.beginPath();
-          ctx.moveTo(0.9, -5.2);
-          ctx.lineTo(-3.8, 0.5);
+          ctx.moveTo(0.8, -4.7);
+          ctx.lineTo(-3.4, 0.5);
           ctx.lineTo(-0.2, 0.5);
-          ctx.lineTo(-1.2, 5.2);
-          ctx.lineTo(3.8, -0.7);
+          ctx.lineTo(-1.1, 4.7);
+          ctx.lineTo(3.4, -0.7);
           ctx.lineTo(0.2, -0.7);
           ctx.closePath();
-          paintFilledShape();
+          ctx.fill();
         } else if (icon.kind === "repost") {
-          // Luminous repost arrows
+          // Crisp compact repost arrows
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.45;
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           ctx.beginPath();
-          ctx.moveTo(-3.8, -1.7);
-          ctx.lineTo(3.4, -1.7);
-          ctx.moveTo(1.7, -3.5);
-          ctx.lineTo(3.6, -1.7);
-          ctx.lineTo(1.7, 0.1);
-          ctx.moveTo(3.8, 1.9);
-          ctx.lineTo(-3.4, 1.9);
-          ctx.moveTo(-1.7, 0.1);
-          ctx.lineTo(-3.6, 1.9);
-          ctx.lineTo(-1.7, 3.7);
-          ctx.strokeStyle = rimColor;
-          ctx.lineWidth = 2.9;
-          ctx.stroke();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.55;
+          ctx.moveTo(-3.6, -1.6);
+          ctx.lineTo(3.2, -1.6);
+          ctx.moveTo(1.6, -3.3);
+          ctx.lineTo(3.4, -1.6);
+          ctx.lineTo(1.6, 0.1);
+          ctx.moveTo(3.6, 1.8);
+          ctx.lineTo(-3.2, 1.8);
+          ctx.moveTo(-1.6, 0.1);
+          ctx.lineTo(-3.4, 1.8);
+          ctx.lineTo(-1.6, 3.5);
           ctx.stroke();
         } else if (icon.kind === "follow") {
-          // Luminous plus
+          // Crisp plus
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.8;
           ctx.lineCap = "round";
           ctx.beginPath();
-          ctx.moveTo(0, -4.0);
-          ctx.lineTo(0, 4.0);
-          ctx.moveTo(-4.0, 0);
-          ctx.lineTo(4.0, 0);
-          ctx.strokeStyle = rimColor;
-          ctx.lineWidth = 3.2;
-          ctx.stroke();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.85;
+          ctx.moveTo(0, -3.6);
+          ctx.lineTo(0, 3.6);
+          ctx.moveTo(-3.6, 0);
+          ctx.lineTo(3.6, 0);
           ctx.stroke();
         } else if (icon.kind === "unfollow") {
-          // Luminous minus
+          // Crisp minus
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.9;
           ctx.lineCap = "round";
           ctx.beginPath();
-          ctx.moveTo(-4.2, 0);
-          ctx.lineTo(4.2, 0);
-          ctx.strokeStyle = rimColor;
-          ctx.lineWidth = 3.3;
-          ctx.stroke();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.95;
+          ctx.moveTo(-3.8, 0);
+          ctx.lineTo(3.8, 0);
           ctx.stroke();
         } else if (icon.kind === "mute") {
-          // Luminous X mark
+          // Crisp X mark
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.7;
           ctx.lineCap = "round";
           ctx.beginPath();
-          ctx.moveTo(-3.3, -3.3);
-          ctx.lineTo(3.3, 3.3);
-          ctx.moveTo(3.3, -3.3);
-          ctx.lineTo(-3.3, 3.3);
-          ctx.strokeStyle = rimColor;
-          ctx.lineWidth = 3.1;
-          ctx.stroke();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.75;
+          ctx.moveTo(-3.1, -3.1);
+          ctx.lineTo(3.1, 3.1);
+          ctx.moveTo(3.1, -3.1);
+          ctx.lineTo(-3.1, 3.1);
           ctx.stroke();
         }
 

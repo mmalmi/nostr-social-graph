@@ -214,9 +214,9 @@ const IRIS_SOCIAL_ORIGIN = "https://social.iris.to";
 
 /**
  * Build a direct https://social.iris.to/<bech32> link for a Nostr event:
- * - Notes / replies / media -> nevent1...
+ * - Notes / replies / media -> note1...
  * - Long-form articles / listings (30000..39999) -> naddr1...
- * - Reactions (7), reposts (6/16), zaps (9735) -> target post from #e (nevent1) or #a (naddr1)
+ * - Reactions (7), reposts (6/16), zaps (9735) -> target post from #e (note1) or #a (naddr1)
  */
 export function buildIrisEventUrl(
   ev: Pick<NostrEvent, "kind" | "tags"> & { id?: string; pubkey?: string }
@@ -261,7 +261,7 @@ export function buildIrisEventUrl(
     }
     if (targetEventId) {
       try {
-        return `${IRIS_SOCIAL_ORIGIN}/${nip19.neventEncode({ id: targetEventId })}`;
+        return `${IRIS_SOCIAL_ORIGIN}/${nip19.noteEncode(targetEventId)}`;
       } catch {
         return undefined;
       }
@@ -289,15 +289,7 @@ export function buildIrisEventUrl(
 
   if (typeof ev.id === "string" && HEX_64.test(ev.id)) {
     try {
-      const author =
-        typeof ev.pubkey === "string" && HEX_64.test(ev.pubkey)
-          ? ev.pubkey.toLowerCase()
-          : undefined;
-      return `${IRIS_SOCIAL_ORIGIN}/${nip19.neventEncode({
-        id: ev.id.toLowerCase(),
-        author,
-        kind,
-      })}`;
+      return `${IRIS_SOCIAL_ORIGIN}/${nip19.noteEncode(ev.id.toLowerCase())}`;
     } catch {
       return undefined;
     }

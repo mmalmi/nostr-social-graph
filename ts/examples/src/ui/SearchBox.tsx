@@ -138,7 +138,7 @@ function SearchBox({
   };
 
   return (
-    <div ref={containerRef} className="relative w-full pointer-events-auto">
+    <div ref={containerRef} className="relative w-full pointer-events-auto select-none">
       <div className="flex items-center gap-1.5 h-10 md:h-11 rounded-full border glass-control px-1.5 focus-within:border-violet-400/70 transition-colors">
         {onToggleMenu && (
           <button

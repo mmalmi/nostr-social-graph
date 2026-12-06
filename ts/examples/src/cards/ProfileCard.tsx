@@ -425,8 +425,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         title={embedded ? "Scroll to top" : undefined}
         className={
           embedded
-            ? "shrink-0 flex flex-row gap-2.5 justify-between items-center px-4 pt-1.5 md:pt-3.5 pb-3 border-b border-slate-700/55 cursor-pointer"
-            : "flex flex-row gap-2.5 justify-between items-start min-h-[48px]"
+            ? "shrink-0 flex flex-row gap-2.5 justify-between items-center px-4 pt-1.5 md:pt-3.5 pb-3 border-b border-slate-700/55 cursor-pointer select-none"
+            : "flex flex-row gap-2.5 justify-between items-start min-h-[48px] select-none"
         }
       >
         <div className="flex flex-row gap-2.5 items-center min-w-0">
@@ -560,7 +560,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       >
       {/* Primary actions row when signed in with write access: Follow/Unfollow + View as */}
       {showFollowButton && (
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 select-none">
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
@@ -669,7 +669,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       {displaySummary ? (
         <>
           {/* Compact relationship & distance badges */}
-          <div className="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px]">
+          <div className="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px] select-none">
             {displaySummary.distance < 1000 ? (
               <div className="px-2.5 py-0.5 rounded-full bg-slate-800/65 border border-slate-700/70 text-[11px] text-slate-200">
                 Distance: <b className="text-white">{displaySummary.distance}°</b>
@@ -731,7 +731,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           </div>
 
           {/* Infinite horizontal-scrollable Following & Known followers strips (with counts preserved) */}
-          <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-800/75">
+          <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-800/75 select-none">
             <FollowAvatarStrip
               testId="profile-following-strip"
               pubKey={displaySummary.pubKey}
@@ -785,7 +785,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/75">
+      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/75 select-none">
         <a
           href={`https://social.iris.to/${npub}`}
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-btn-primary text-xs font-medium"
@@ -977,7 +977,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             aria-label="Share profile"
             data-testid="profile-share-menu"
             style={{ top: shareMenuPos.top, left: shareMenuPos.left, minWidth: 148 }}
-            className="fixed z-50 rounded-2xl border glass-popover p-1.5 flex flex-col gap-0.5 text-slate-100"
+            className="fixed z-50 rounded-2xl border glass-popover p-1.5 flex flex-col gap-0.5 text-slate-100 select-none"
           >
             <button
               type="button"

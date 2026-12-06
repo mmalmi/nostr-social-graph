@@ -385,7 +385,7 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-sm select-none"
     >
       <div
         ref={dialogRef}
@@ -422,7 +422,7 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
             </h2>
             <div
               data-testid="zap-modal-address"
-              className="truncate text-[11px] text-slate-400"
+              className="truncate text-[11px] text-slate-400 select-text"
             >
               {loadingAddress
                 ? "Looking up Lightning address…"
@@ -479,7 +479,7 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
             <div className="w-full flex items-center gap-1.5 rounded-xl bg-slate-900/75 border border-slate-700/60 px-3 py-2">
               <code
                 data-testid="zap-modal-bolt11"
-                className="min-w-0 flex-1 truncate text-[11px] text-slate-300 font-mono"
+                className="min-w-0 flex-1 truncate text-[11px] text-slate-300 font-mono select-all"
               >
                 {activeInvoice.invoice}
               </code>

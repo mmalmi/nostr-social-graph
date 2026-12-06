@@ -2361,7 +2361,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         role="tablist"
         aria-label="Profile feeds"
         data-testid="profile-feed-tabs"
-        className="flex items-center gap-1 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5"
+        className="flex items-center gap-1 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 select-none"
       >
         {visibleTabs.map((tab) => {
           const active = activeTab === tab.id;
@@ -2398,7 +2398,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
           </div>
         </div>
       ) : visibleItems.length === 0 ? (
-        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 py-1">
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 py-1 select-none">
           <span>{emptyMessage}</span>
           {currentBucket.hasMore && (
             <button

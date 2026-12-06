@@ -129,8 +129,8 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
     <div
       className={
         embedded
-          ? "flex flex-col gap-4"
-          : "flex flex-col gap-4 p-5 rounded-2xl border glass-panel"
+          ? "flex flex-col gap-4 select-none"
+          : "flex flex-col gap-4 p-5 rounded-2xl border glass-panel select-none"
       }
     >
       <div className="flex flex-row justify-between items-center gap-2">

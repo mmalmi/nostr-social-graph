@@ -149,7 +149,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const showGraph = !section || section === "graph";
 
   return (
-    <div data-testid="settings-panel" className="flex flex-col gap-4">
+    <div data-testid="settings-panel" className="flex flex-col gap-4 select-none">
       {/* Account */}
       {showAccount && (
       <div className="flex flex-col gap-1.5">

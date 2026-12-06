@@ -216,11 +216,22 @@ export function parseNoteContent(
           pushText(raw);
         }
       } else {
+        let normalized = bech32;
+        if (lower.startsWith("nevent1")) {
+          try {
+            const decoded = nip19.decode(bech32);
+            if (decoded.type === "nevent" && decoded.data?.id && HEX_64.test(decoded.data.id)) {
+              normalized = nip19.noteEncode(decoded.data.id.toLowerCase());
+            }
+          } catch {
+            // preserve original if invalid
+          }
+        }
         segments.push({
           type: "event-ref",
-          bech32,
-          irisUrl: `https://social.iris.to/${bech32}`,
-          label: shortenBech32(bech32),
+          bech32: normalized,
+          irisUrl: `https://social.iris.to/${normalized}`,
+          label: shortenBech32(normalized),
         });
       }
     } else if (match[2]) {
@@ -499,14 +510,9 @@ export function formatRelativeNoteTime(
   }
 }
 
-export function buildIrisNoteUrl(event: { id: string; pubkey: string; kind: number }): string {
+export function buildIrisNoteUrl(event: { id: string; pubkey?: string; kind?: number }): string {
   try {
-    const nevent = nip19.neventEncode({
-      id: event.id,
-      author: event.pubkey,
-      kind: event.kind,
-    });
-    return `https://social.iris.to/${nevent}`;
+    return `https://social.iris.to/${nip19.noteEncode(event.id.trim().toLowerCase())}`;
   } catch {
     return `https://social.iris.to/${event.id}`;
   }

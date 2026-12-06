@@ -25,7 +25,7 @@ export const DistancePill: React.FC<{
     <span
       data-testid={testId}
       title={formatDistanceTooltip(distance, followedByFriendsCount)}
-      className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200 tabular-nums ${className}`}
+      className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200 tabular-nums select-none ${className}`}
     >
       <span
         className="inline-block w-1.5 h-1.5 rounded-full"
@@ -62,7 +62,7 @@ export const Badge: React.FC<{
 
   return (
     <span
-      className={`inline-flex items-center justify-center rounded-full aspect-square p-[2px] text-white ${badgeClass} ${className}`}
+      className={`inline-flex items-center justify-center rounded-full aspect-square p-[2px] text-white select-none ${badgeClass} ${className}`}
       title={tooltip}
     >
       <CheckMarkIcon size={size} />

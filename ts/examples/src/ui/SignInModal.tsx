@@ -294,12 +294,12 @@ export const SignInModal: React.FC<SignInModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 select-none"
       role="dialog"
       aria-modal="true"
       aria-label={
         mode === "create-profile"
-          ? "Join the fun"
+          ? "Join the party"
           : mode === "account"
             ? "Account"
             : "Sign in"
@@ -478,7 +478,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
         {mode === "create-profile" && (
           <div className="flex flex-col items-center gap-4 pt-1">
             <AppIcon />
-            <h2 className="text-xl font-bold tracking-tight">Join the fun</h2>
+            <h2 className="text-xl font-bold tracking-tight">Join the party</h2>
             <form
               onSubmit={(e) => void handleCreateProfile(e)}
               className="w-full flex flex-col gap-3"

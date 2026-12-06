@@ -1087,7 +1087,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
           localScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         }}
         title="Scroll to top"
-        className="shrink-0 flex items-center justify-between gap-2 px-3 pt-1.5 md:pt-3 pb-2.5 border-b border-slate-700/55 cursor-pointer"
+        className="shrink-0 flex items-center justify-between gap-2 px-3 pt-1.5 md:pt-3 pb-2.5 border-b border-slate-700/55 cursor-pointer select-none"
       >
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -1263,7 +1263,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
                 <button
                   type="button"
                   onClick={onRequireSignIn}
-                  className="text-xs font-medium text-violet-300 hover:text-violet-200 transition-colors cursor-pointer py-0.5"
+                  className="text-xs font-medium text-violet-300 hover:text-violet-200 transition-colors cursor-pointer py-0.5 select-none"
                 >
                   Sign in to reply
                 </button>
@@ -1293,9 +1293,9 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
                   );
                 })
               ) : loadingReplies ? (
-                <div className="text-[11px] text-slate-400 py-1">Loading replies…</div>
+                <div className="text-[11px] text-slate-400 py-1 select-none">Loading replies…</div>
               ) : (
-                <div className="text-[11px] text-slate-500 py-1">No replies from your social graph yet.</div>
+                <div className="text-[11px] text-slate-500 py-1 select-none">No replies from your social graph yet.</div>
               )}
             </div>
           </>

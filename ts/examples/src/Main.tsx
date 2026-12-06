@@ -911,14 +911,10 @@ const Main = () => {
       emitLocalPostedNote(signed);
       // Fire-and-forget relay publish: never wait for relays
       void publishSignedEvent(signed).catch(() => {});
-      const nevent = nip19.neventEncode({
-        id: signed.id,
-        author: signed.pubkey,
-        kind: 1,
-      });
+      const noteBech32 = nip19.noteEncode(signed.id);
       return {
         eventId: signed.id,
-        irisUrl: `https://social.iris.to/${nevent}`,
+        irisUrl: `https://social.iris.to/${noteBech32}`,
         event: signed,
       };
     },
@@ -1278,7 +1274,7 @@ const Main = () => {
           type="button"
           data-testid="topbar-sign-in"
           onClick={() => openSignInModal("create-profile")}
-          className="pointer-events-auto inline-flex items-center justify-center h-10 md:h-11 px-3.5 rounded-full text-xs font-semibold border glass-control-active hover:brightness-110 transition cursor-pointer whitespace-nowrap"
+          className="pointer-events-auto inline-flex items-center justify-center h-10 md:h-11 px-3.5 rounded-full text-xs font-semibold border glass-control-active hover:brightness-110 transition cursor-pointer whitespace-nowrap select-none"
         >
           Sign in
         </button>
@@ -1287,7 +1283,7 @@ const Main = () => {
           type="button"
           data-testid="topbar-account-btn"
           onClick={() => onSelect(signedInAccount.pubkey)}
-          className={`pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border transition-colors cursor-pointer text-left ${
+          className={`pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border transition-colors cursor-pointer text-left select-none ${
             panelMode === "card" && selectedUser === signedInAccount.pubkey
               ? "glass-control-active"
               : "glass-control glass-control-interactive"
@@ -1323,7 +1319,7 @@ const Main = () => {
 
       {viewingAsSignedIn && signedInAccount ? (
         <div
-          className={`pointer-events-auto inline-flex items-center h-10 md:h-11 rounded-full border overflow-hidden transition-colors ${
+          className={`pointer-events-auto inline-flex items-center h-10 md:h-11 rounded-full border overflow-hidden transition-colors select-none ${
             rootCardOpen ||
             panelMode === "root" ||
             (panelMode === "card" && selectedUser === signedInAccount.pubkey)
@@ -1401,7 +1397,7 @@ const Main = () => {
           data-testid="topbar-viewing-as-toggle"
           onClick={handleRootAvatarClick}
           aria-expanded={rootCardOpen || panelMode === "root"}
-          className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left ${
+          className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left select-none ${
             rootCardOpen || panelMode === "root"
               ? "glass-control-active"
               : "glass-control glass-control-interactive"
@@ -1457,7 +1453,7 @@ const Main = () => {
     <>
       <div
         data-sheet-handle="true"
-        className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80"
+        className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80 select-none"
       >
         <button
           type="button"
@@ -1618,7 +1614,7 @@ const Main = () => {
           {/* Mobile bottom-sheet grab handle (tap or drag up/down) */}
           <div
             data-sheet-handle="true"
-            className="md:hidden shrink-0 pt-3 pb-2 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none"
+            className="md:hidden shrink-0 pt-3 pb-2 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none"
             onClick={() => {
               if (suppressHandleClickRef.current) return;
               setSheetExpanded((v) => !v);
@@ -1710,7 +1706,7 @@ const Main = () => {
               {/* Side menu with subpage navigation */}
               <div
                 data-sheet-handle="true"
-                className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-700/55"
+                className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-700/55 select-none"
               >
                 {menuPage === "root" ? (
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1767,7 +1763,7 @@ const Main = () => {
               <div ref={sheetBodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-4">
                 {menuPage === "root" ? (
                   <>
-                    <nav aria-label="Menu sections" className="rounded-2xl glass-card divide-y divide-slate-800/75 overflow-hidden">
+                    <nav aria-label="Menu sections" className="rounded-2xl glass-card divide-y divide-slate-800/75 overflow-hidden select-none">
                       <button
                         type="button"
                         data-testid="menu-item-account"

@@ -72,11 +72,11 @@ describe("cardRouteStack", () => {
     });
 
     const threadPath = encodeThreadRoutePath({ id: eventId, pubkey: pubKey, kind: 1 });
+    expect(threadPath).toBe(`/${nip19.noteEncode(eventId)}`);
     expect(decodeCardRoute(threadPath.slice(1))).toEqual({
       kind: "thread",
       key: `thread:${eventId}`,
       eventId,
-      authorHint: pubKey,
     });
   });
 

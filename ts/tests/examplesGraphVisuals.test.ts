@@ -201,7 +201,7 @@ describe("live Nostr event preview extraction (iris-social kinds)", () => {
     const author = "3".repeat(64);
 
     const noteUrl = buildIrisEventUrl({ id: noteId, kind: 1, pubkey: author, tags: [] });
-    expect(noteUrl).toMatch(/^https:\/\/social\.iris\.to\/nevent1/);
+    expect(noteUrl).toMatch(/^https:\/\/social\.iris\.to\/note1/);
 
     const reactionUrl = buildIrisEventUrl({
       id: noteId,
@@ -209,7 +209,7 @@ describe("live Nostr event preview extraction (iris-social kinds)", () => {
       pubkey: author,
       tags: [["e", targetId]],
     });
-    expect(reactionUrl).toMatch(/^https:\/\/social\.iris\.to\/nevent1/);
+    expect(reactionUrl).toMatch(/^https:\/\/social\.iris\.to\/note1/);
     expect(reactionUrl).not.toBe(noteUrl);
 
     const articleUrl = buildIrisEventUrl({
