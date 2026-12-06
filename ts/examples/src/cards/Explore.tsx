@@ -22,6 +22,7 @@ const PAGE_SIZE = 24;
 
 interface DistanceAvatarRowProps {
   distance: number;
+  andAbove?: boolean;
   count: number;
   pubKey: string;
   selectedPubKey?: string;
@@ -34,6 +35,7 @@ interface DistanceAvatarRowProps {
 const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
   ({
     distance,
+    andAbove = false,
     count,
     pubKey,
     selectedPubKey,
@@ -68,7 +70,8 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
             distance,
             nextOffset,
             PAGE_SIZE,
-            shuffleSeed
+            shuffleSeed,
+            andAbove
           );
           if (myGen !== genRef.current) return;
           offsetRef.current = nextOffset + page.items.length;
@@ -84,7 +87,7 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
           }
         }
       },
-      [distance, shuffleSeed, ready]
+      [distance, andAbove, shuffleSeed, ready]
     );
 
     useEffect(() => {
@@ -160,19 +163,25 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
 
     const normalizedSelected = selectedPubKey?.toLowerCase();
     const label =
-      distance === 0 ? "Origin" : distance === 1 ? "Following" : `Degree ${distance}`;
+      distance === 0
+        ? "Origin"
+        : distance === 1
+          ? "Following"
+          : andAbove
+            ? `Degree ${distance}+`
+            : `Degree ${distance}`;
 
     return (
       <div className="flex flex-col gap-1 py-2.5">
         <div className="flex items-center justify-between gap-2 min-h-[22px]">
           <div className="flex items-center gap-2 shrink-0">
             <span
-              className="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold text-white shrink-0"
+              className="inline-flex items-center justify-center min-w-[24px] h-6 px-1 rounded-full text-xs font-bold text-white shrink-0"
               style={{
                 backgroundColor: DISTANCE_PALETTE_CSS[Math.min(distance, 5)],
               }}
             >
-              {distance}
+              {andAbove ? `${distance}+` : distance}
             </span>
             <span className="text-xs font-medium text-slate-300">{label}</span>
             <span className="text-xs font-semibold text-slate-100 tabular-nums">
@@ -323,8 +332,9 @@ const Explore: React.FC<ExploreProps> = ({
         <div className="divide-y divide-slate-800/80">
           {buckets.map((b) => (
             <DistanceAvatarRow
-              key={b.distance}
+              key={b.andAbove ? `${b.distance}+` : b.distance}
               distance={b.distance}
+              andAbove={b.andAbove}
               count={b.count}
               pubKey={pubKey}
               selectedPubKey={selectedPubKey}

@@ -1334,19 +1334,25 @@ export class CompactSocialGraph {
    * when `shuffleSeed !== 0` (and `distance > 0`), applies a deterministic seeded shuffle
    * so horizontal infinite scroll pages through every user at that distance without duplicates.
    */
-  getDistanceUserIds(distance: number, shuffleSeed = 0): Uint32Array {
+  getDistanceUserIds(distance: number, shuffleSeed = 0, andAbove = false): Uint32Array {
     if (distance < 0 || distance > this.maxDistance) return new Uint32Array(0);
-    const start = this.distanceOffsets[distance];
-    const end = this.distanceOffsets[distance + 1];
-    const visibleLen = this.visibleCountByDistance[distance] ?? 0;
-    if (visibleLen === 0 || end <= start) return new Uint32Array(0);
+    const maxD = andAbove ? this.maxDistance : distance;
+    let visibleLen = 0;
+    for (let d = distance; d <= maxD; d++) {
+      visibleLen += this.visibleCountByDistance[d] ?? 0;
+    }
+    if (visibleLen === 0) return new Uint32Array(0);
 
     const out = new Uint32Array(visibleLen);
     let n = 0;
-    for (let i = start; i < end; i++) {
-      const id = this.bfsOrder[i];
-      if (!this.isOvermutedById(id)) {
-        out[n++] = id;
+    for (let d = distance; d <= maxD; d++) {
+      const start = this.distanceOffsets[d];
+      const end = this.distanceOffsets[d + 1];
+      for (let i = start; i < end; i++) {
+        const id = this.bfsOrder[i];
+        if (!this.isOvermutedById(id)) {
+          out[n++] = id;
+        }
       }
     }
     const result = n === visibleLen ? out : out.subarray(0, n);
@@ -1354,7 +1360,7 @@ export class CompactSocialGraph {
 
     if (shuffleSeed !== 0 && distance > 0) {
       // Deterministic mulberry32 PRNG Fisher-Yates shuffle keyed by (shuffleSeed, distance).
-      let state = (shuffleSeed ^ Math.imul(distance + 1, 0x9e3779b1)) >>> 0;
+      let state = (shuffleSeed ^ Math.imul((andAbove ? distance + 100 : distance) + 1, 0x9e3779b1)) >>> 0;
       for (let i = result.length - 1; i > 0; i--) {
         state = (state + 0x6d2b79f5) >>> 0;
         let t = Math.imul(state ^ (state >>> 15), 1 | state);
@@ -1429,6 +1435,46 @@ export class CompactSocialGraph {
       }
     }
     return topIds;
+  }
+
+  /** Return all followed hex pubkeys for `pubKey` (without overmute filtering). */
+  getFollowingPubKeys(pubKey: string): string[] {
+    const id = this.idOf(pubKey);
+    if (id === -1) return [];
+    const out: string[] = [];
+    this.forEachFollowedId(id, (tid) => {
+      const pk = this.strOf(tid);
+      if (PUBKEY_HEX_RE.test(pk)) out.push(pk);
+    });
+    return out;
+  }
+
+  /** Top ranked nodes across the loaded graph by follower count or muter count. */
+  getTopRankedIds(ranking: "followed" | "muted", limit: number): Array<{ id: number; count: number }> {
+    if (limit <= 0) return [];
+    const total = this.totalNodeCount;
+    const topIds: number[] = [];
+    const topScores: number[] = [];
+    for (let id = 0; id < total; id++) {
+      if (ranking === "followed" && this.isOvermutedById(id)) continue;
+      const score =
+        ranking === "followed" ? this.followerCountById(id) : this.mutedByCountById(id);
+      if (score <= 0) continue;
+      if (topIds.length < limit) {
+        let pos = topIds.length;
+        while (pos > 0 && topScores[pos - 1] < score) pos--;
+        topIds.splice(pos, 0, id);
+        topScores.splice(pos, 0, score);
+      } else if (score > topScores[limit - 1]) {
+        let pos = limit - 1;
+        while (pos > 0 && topScores[pos - 1] < score) pos--;
+        topIds.splice(pos, 0, id);
+        topScores.splice(pos, 0, score);
+        topIds.length = limit;
+        topScores.length = limit;
+      }
+    }
+    return topIds.map((id, i) => ({ id, count: topScores[i] }));
   }
 
   /** Apply a live Nostr kind 3 (follow) or kind 10000 (mute) event cleanly via overlay. */
@@ -1723,8 +1769,7 @@ export class CompactSocialGraph {
     const focusGraphId = options.focusPubKey ? this.idOf(options.focusPubKey) : -1;
 
     const userCountByDistance: number[] = [];
-    const displayMaxDist = Math.min(this.maxDistance, 6);
-    for (let d = 0; d <= displayMaxDist; d++) {
+    for (let d = 0; d <= this.maxDistance; d++) {
       userCountByDistance.push(this.visibleCountByDistance[d] ?? 0);
     }
 
@@ -1863,6 +1908,26 @@ export class CompactSocialGraph {
       finalists.sort((a, b) => scores[b] - scores[a]);
       for (let i = 0; i < finalists.length && selectedIds.length < nodeLimit && i < want; i++) {
         addNode(candidates[finalists[i]]);
+      }
+    }
+
+    // For infinite follow distance (maxDistance >= 1000), also fill any remaining nodeLimit
+    // budget with top-followed non-overmuted nodes outside the root's reachable component.
+    if (options.maxDistance >= 1000 && selectedIds.length < nodeLimit) {
+      const rem = nodeLimit - selectedIds.length;
+      const unreachable: number[] = [];
+      const total = this.totalNodeCount;
+      for (let id = 0; id < total; id++) {
+        if (this.distances[id] !== -1 || selectedMap.has(id) || this.isOvermutedById(id)) continue;
+        if (this.followerCountById(id) > 0 || this.followingCountById(id) > 0) {
+          unreachable.push(id);
+        }
+      }
+      if (unreachable.length > rem) {
+        unreachable.sort((a, b) => this.followerCountById(b) - this.followerCountById(a));
+      }
+      for (let i = 0; i < unreachable.length && selectedIds.length < nodeLimit; i++) {
+        addNode(unreachable[i]);
       }
     }
 

@@ -14,6 +14,11 @@ import { warmupVerifier } from "nostr-pubsub/verify";
 import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { ProfileEntry } from "../worker/protocol";
+import { DEFAULT_GRAPH_RELAYS, settingsStore } from "./settings";
+import {
+  publishLiveNetworkStatus,
+  type RelayConnectionState,
+} from "./liveNetworkStatus";
 
 export type LiveStreamMode = "live" | "all" | "p2p" | "off";
 export type LiveEventCategory = "note" | "zap" | "reaction" | "repost" | "other";
@@ -66,13 +71,7 @@ export interface LiveActivityCallbacks {
 }
 
 // High-signal public relays + Iris discovery relay for nostr-pubsub.
-export const LIVE_NOSTR_RELAYS = [
-  "wss://relay.snort.social",
-  "wss://relay.primal.net",
-  "wss://relay.ditto.pub",
-  "wss://relay.damus.io",
-  "wss://temp.iris.to",
-] as const;
+export const LIVE_NOSTR_RELAYS = DEFAULT_GRAPH_RELAYS;
 
 const P2P_DISCOVERY_RELAYS = [
   "wss://temp.iris.to",
@@ -685,9 +684,27 @@ export class LiveNostrActivityStream {
   private p2pMatched = 0;
   private generation = 0;
   private destroyed = false;
+  private activeRelays: string[] = [];
+  private activeP2PEnabled = true;
+  private unsubscribeSettings: (() => void) | null = null;
 
   constructor(callbacks: LiveActivityCallbacks) {
     this.callbacks = callbacks;
+    this.activeRelays = settingsStore.getActiveRelays();
+    this.activeP2PEnabled = settingsStore.getState().enableP2P;
+    this.unsubscribeSettings = settingsStore.subscribe(() => {
+      const nextRelays = settingsStore.getActiveRelays();
+      const nextP2P = settingsStore.getState().enableP2P;
+      const relaysChanged = nextRelays.join(",") !== this.activeRelays.join(",");
+      const p2pChanged = nextP2P !== this.activeP2PEnabled;
+      this.activeRelays = nextRelays;
+      this.activeP2PEnabled = nextP2P;
+      if (!this.destroyed && this.mode !== "off" && (relaysChanged || p2pChanged)) {
+        void this.restart();
+      } else if (!this.destroyed) {
+        this.emitStats();
+      }
+    });
     void warmupVerifier().catch(() => {});
   }
 
@@ -726,7 +743,9 @@ export class LiveNostrActivityStream {
     }
 
     const useRelays = this.mode === "live" || this.mode === "all";
-    const relays = useRelays ? [...LIVE_NOSTR_RELAYS] : [];
+    this.activeRelays = settingsStore.getActiveRelays();
+    this.activeP2PEnabled = settingsStore.getState().enableP2P;
+    const relays = useRelays ? [...this.activeRelays] : [];
 
     // Graph-aware pre-parse + pre-verification filters: drop out-of-graph relay frames
     // before JSON.parse, and confirm exact parsed tags before hashing or Schnorr verification;
@@ -769,8 +788,10 @@ export class LiveNostrActivityStream {
     this.statsTimer = setInterval(() => this.emitStats(), 1500);
     this.emitStats();
 
-    // Start P2P nostr-pubsub mesh (FIPS/WebRTC) in background alongside relays
-    void this.startP2P(runtime, gen);
+    // Start P2P nostr-pubsub mesh (FIPS/WebRTC) in background alongside relays when enabled
+    if (this.activeP2PEnabled) {
+      void this.startP2P(runtime, gen);
+    }
   }
 
   private async startP2P(runtime: NostrRuntime, gen: number): Promise<void> {
@@ -991,13 +1012,27 @@ export class LiveNostrActivityStream {
     if (this.destroyed) return;
     let connectedRelays = 0;
     const relayStats = this.runtime?.getRelayStats() ?? [];
+    const relayStates: Record<string, RelayConnectionState> = {};
+    const useRelays = this.mode === "live" || this.mode === "all";
     for (let i = 0; i < relayStats.length; i++) {
-      if (relayStats[i].connected) connectedRelays++;
+      const r = relayStats[i];
+      if (r.connected) {
+        connectedRelays++;
+        relayStates[r.url] = "connected";
+      } else {
+        relayStates[r.url] = useRelays ? "connecting" : "disconnected";
+      }
     }
+    publishLiveNetworkStatus({
+      active: this.mode !== "off",
+      p2pEnabled: this.activeP2PEnabled,
+      peerCount: this.p2pPeerCount,
+      relayStates,
+    });
     this.callbacks.onStats?.({
       mode: this.mode,
       connectedRelays,
-      totalRelays: this.mode === "live" || this.mode === "all" ? LIVE_NOSTR_RELAYS.length : 0,
+      totalRelays: useRelays ? this.activeRelays.length : 0,
       peerCount: this.p2pPeerCount,
       totalMatched: this.totalMatched,
       p2pMatched: this.p2pMatched,
@@ -1034,6 +1069,14 @@ export class LiveNostrActivityStream {
   destroy(): void {
     this.destroyed = true;
     this.generation++;
+    this.unsubscribeSettings?.();
+    this.unsubscribeSettings = null;
+    publishLiveNetworkStatus({
+      active: false,
+      p2pEnabled: settingsStore.getState().enableP2P,
+      peerCount: 0,
+      relayStates: {},
+    });
     void this.teardown();
   }
 }

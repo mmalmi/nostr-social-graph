@@ -1,0 +1,473 @@
+import React, { useCallback, useState } from "react";
+import { Link } from "react-router-dom";
+import * as nip19 from "nostr-tools/nip19";
+import {
+  accountMethodLabel,
+  canWriteAccount,
+  type AuthSnapshot,
+  type GraphAccount,
+} from "../utils/auth";
+import { useLiveNetworkStatus } from "../utils/liveNetworkStatus";
+import { settingsStore, useAppSettings } from "../utils/settings";
+import { graphClient } from "../worker/graphClient";
+import type { GraphStatusSnapshot, TopProfileItem, TopProfileRanking } from "../worker/protocol";
+import { Avatar } from "../ui/Avatar";
+import { UserName } from "../ui/UserName";
+
+interface SettingsPanelProps {
+  auth: AuthSnapshot;
+  status: GraphStatusSnapshot;
+  viewAsPubKey: string;
+  signedInHasFollows: boolean;
+  onOpenSignIn: (mode?: "sign-in" | "create-profile" | "account") => void;
+  onSignOut: (account: GraphAccount) => void;
+  onViewAsMe: () => void;
+  onResetToDefault: () => void;
+  isDefaultRoot: boolean;
+}
+
+const SECTION_BOX =
+  "rounded-2xl bg-slate-900/55 border border-slate-700/60 divide-y divide-slate-800/80 overflow-hidden";
+
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({
+  auth,
+  status,
+  viewAsPubKey,
+  signedInHasFollows,
+  onOpenSignIn,
+  onSignOut,
+  onViewAsMe,
+  onResetToDefault,
+  isDefaultRoot,
+}) => {
+  const settings = useAppSettings();
+  const liveNet = useLiveNetworkStatus();
+
+  const [newRelay, setNewRelay] = useState("");
+  const [relayError, setRelayError] = useState<string | null>(null);
+  const [recalcBusy, setRecalcBusy] = useState(false);
+  const [cacheMessage, setCacheMessage] = useState<string | null>(null);
+  const [topProfiles, setTopProfiles] = useState<
+    Partial<Record<TopProfileRanking, TopProfileItem[]>>
+  >({});
+  const [loadingRanking, setLoadingRanking] = useState<Partial<Record<TopProfileRanking, boolean>>>(
+    {}
+  );
+
+  const activeAccount = auth.activeAccount;
+  const writable = canWriteAccount(activeAccount, auth.extensionPending);
+  const disabledSet = new Set(settings.disabledRelays);
+
+  const handleAddRelay = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const added = settingsStore.addRelay(newRelay);
+    if (!added) {
+      setRelayError("Enter a valid wss:// relay address.");
+      return;
+    }
+    setRelayError(null);
+    setNewRelay("");
+  };
+
+  const handleRecalculate = async () => {
+    if (recalcBusy || !status.ready) return;
+    setRecalcBusy(true);
+    try {
+      await graphClient.recalculateDistances();
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
+
+  const handleClearCache = async () => {
+    await graphClient.clearCache();
+    setCacheMessage("Browser graph cache cleared");
+    setTimeout(() => setCacheMessage(null), 2500);
+  };
+
+  const loadRanking = useCallback(
+    async (ranking: TopProfileRanking) => {
+      if (!status.ready || topProfiles[ranking] || loadingRanking[ranking]) return;
+      setLoadingRanking((prev) => ({ ...prev, [ranking]: true }));
+      try {
+        const items = await graphClient.getTopProfiles(ranking, 15);
+        setTopProfiles((prev) => ({ ...prev, [ranking]: items }));
+      } catch {
+        // Ignore transient worker errors
+      } finally {
+        setLoadingRanking((prev) => ({ ...prev, [ranking]: false }));
+      }
+    },
+    [status.ready, topProfiles, loadingRanking]
+  );
+
+  const p2pLabel = !settings.enableP2P
+    ? "Disabled"
+    : !liveNet.active
+      ? "Paused (open Live to connect)"
+      : liveNet.peerCount > 0
+        ? `${liveNet.peerCount} connected ${liveNet.peerCount === 1 ? "peer" : "peers"}`
+        : "Connecting to peers…";
+
+  return (
+    <div data-testid="settings-panel" className="flex flex-col gap-4">
+      {/* Account */}
+      <div className="flex flex-col gap-1.5">
+        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Account
+        </div>
+        <div className={SECTION_BOX}>
+          {activeAccount ? (
+            <>
+              <div className="p-3 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Avatar
+                    width={36}
+                    pubKey={activeAccount.pubkey}
+                    name={activeAccount.name}
+                    showBadge={false}
+                    showTooltip={false}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm truncate">
+                      <UserName
+                        pubKey={activeAccount.pubkey}
+                        name={activeAccount.name}
+                        realClassName="font-semibold text-slate-100"
+                        placeholderClassName="italic text-slate-300"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                      <span>{accountMethodLabel(activeAccount.method)}</span>
+                      <span>·</span>
+                      <span className={writable ? "text-emerald-300" : "text-slate-400"}>
+                        {writable ? "Can follow" : "Read-only"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenSignIn("account")}
+                  className="px-2.5 py-1 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer shrink-0"
+                >
+                  Manage
+                </button>
+              </div>
+              {viewAsPubKey.toLowerCase() !== activeAccount.pubkey && (
+                <div className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-950/35">
+                  <span className="text-[11px] text-slate-400">
+                    {signedInHasFollows
+                      ? "Viewing another perspective"
+                      : "No follows yet — using default graph"}
+                  </span>
+                  {signedInHasFollows ? (
+                    <button
+                      type="button"
+                      onClick={onViewAsMe}
+                      className="px-2.5 py-1 rounded-full bg-violet-500/25 hover:bg-violet-500/35 border border-violet-400/50 text-[11px] font-semibold text-violet-100 cursor-pointer shrink-0"
+                    >
+                      View as me
+                    </button>
+                  ) : !isDefaultRoot ? (
+                    <button
+                      type="button"
+                      onClick={onResetToDefault}
+                      className="px-2.5 py-1 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-[11px] font-medium text-slate-200 cursor-pointer shrink-0"
+                    >
+                      Default view
+                    </button>
+                  ) : null}
+                </div>
+              )}
+              <div className="px-3 py-2 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenSignIn("sign-in")}
+                  className="text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+                >
+                  Switch or add profile
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-sign-out"
+                  onClick={() => onSignOut(activeAccount)}
+                  className="text-xs font-semibold text-rose-400 hover:text-rose-300 transition-colors cursor-pointer"
+                >
+                  Sign out
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="p-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">Not signed in</div>
+                <div className="text-[11px] text-slate-400">
+                  Sign in with Nostr to follow users from the graph.
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-sign-in"
+                onClick={() => onOpenSignIn("sign-in")}
+                className="px-3.5 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/60 text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
+              >
+                Sign in
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Network & Relays (inspired by iris-social) */}
+      <div className="flex flex-col gap-1.5">
+        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Network &amp; Relays
+        </div>
+        <div className={SECTION_BOX}>
+          <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    settings.enableP2P && liveNet.peerCount > 0
+                      ? "bg-emerald-400"
+                      : settings.enableP2P && liveNet.active
+                        ? "bg-amber-400"
+                        : "bg-slate-500"
+                  }`}
+                />
+                <span>Peer network (FIPS P2P)</span>
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">{p2pLabel}</span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-p2p-toggle"
+              checked={settings.enableP2P}
+              onChange={(e) => settingsStore.update({ enableP2P: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-100">
+                Keep profiles up to date
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">
+                Fetch missing names and avatars from relays.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-refresh-profiles-toggle"
+              checked={settings.refreshProfiles}
+              onChange={(e) => settingsStore.update({ refreshProfiles: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <div className="divide-y divide-slate-800/70">
+            {settings.relays.map((url) => {
+              const disabled = disabledSet.has(url);
+              const liveState = liveNet.relayStates[url];
+              const stateLabel = disabled
+                ? "Disabled"
+                : liveState === "connected"
+                  ? "Connected"
+                  : liveState === "connecting"
+                    ? "Connecting"
+                    : liveNet.active
+                      ? "Disconnected"
+                      : "Ready";
+              const dotColor = disabled
+                ? "bg-slate-600"
+                : stateLabel === "Connected"
+                  ? "bg-emerald-400"
+                  : stateLabel === "Connecting"
+                    ? "bg-amber-400"
+                    : "bg-slate-500";
+              return (
+                <div
+                  key={url}
+                  data-testid="settings-relay-row"
+                  data-url={url}
+                  className="px-3 py-2 flex items-center gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs text-slate-100 truncate" title={url}>
+                      {url.replace(/^wss?:\/\//, "")}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                      <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
+                      <span>{stateLabel}</span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={!disabled}
+                    aria-label={`Enable relay ${url}`}
+                    onChange={() => settingsStore.toggleRelay(url)}
+                    className="h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Remove relay ${url}`}
+                    title={`Remove ${url}`}
+                    onClick={() => settingsStore.removeRelay(url)}
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-full text-slate-400 hover:text-rose-300 hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
+                      <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+                    </svg>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <form onSubmit={handleAddRelay} className="p-2.5 flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                data-testid="settings-relay-input"
+                aria-label="New relay address"
+                value={newRelay}
+                onChange={(e) => {
+                  setNewRelay(e.target.value);
+                  setRelayError(null);
+                }}
+                placeholder="wss://relay.example"
+                className="min-w-0 flex-1 rounded-full bg-slate-950/75 border border-slate-700/70 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400/70"
+              />
+              <button
+                type="submit"
+                data-testid="settings-relay-add"
+                className="px-3 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/55 text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
+              >
+                Add
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  settingsStore.resetRelays();
+                  setRelayError(null);
+                }}
+                className="px-2.5 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/70 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                Reset
+              </button>
+            </div>
+            {relayError && <div className="text-[11px] text-rose-300 px-1">{relayError}</div>}
+          </form>
+        </div>
+      </div>
+
+      {/* Social Graph (inspired by iris-social SocialGraphSettingsSection) */}
+      <div className="flex flex-col gap-1.5">
+        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Social Graph
+        </div>
+        <div className={SECTION_BOX}>
+          <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-100">
+                Update social graph from relays
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">
+                Check relays for fresh follow &amp; mute lists when browsing profiles.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-graph-updates-toggle"
+              checked={settings.relayGraphUpdates}
+              onChange={(e) => settingsStore.update({ relayGraphUpdates: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <div className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={!status.ready || recalcBusy}
+              onClick={() => void handleRecalculate()}
+              className="px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-xs font-medium text-slate-200 hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {recalcBusy ? "Recalculating…" : "Recalculate follow distances"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearCache()}
+              className="px-3 py-1.5 rounded-full bg-slate-800/60 hover:bg-slate-700/80 border border-slate-700/60 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+            >
+              Clear cache
+            </button>
+            {cacheMessage && (
+              <span className="w-full text-[11px] text-emerald-300">{cacheMessage}</span>
+            )}
+          </div>
+
+          {(
+            [
+              { key: "followed", label: "Most followed profiles" },
+              { key: "muted", label: "Most muted profiles" },
+            ] as const
+          ).map((group) => (
+            <details
+              key={group.key}
+              className="px-3 py-2"
+              onToggle={(e) => {
+                if (e.currentTarget.open) void loadRanking(group.key);
+              }}
+            >
+              <summary className="text-xs font-medium text-slate-200 hover:text-white cursor-pointer select-none list-none flex items-center justify-between gap-2">
+                <span>{group.label}</span>
+                <span className="text-slate-400 text-[11px]">▾</span>
+              </summary>
+              <div className="mt-2.5 flex flex-col gap-1.5">
+                {loadingRanking[group.key] ? (
+                  <div className="text-[11px] text-slate-400 py-1">Loading profiles…</div>
+                ) : (topProfiles[group.key]?.length ?? 0) === 0 ? (
+                  <div className="text-[11px] text-slate-400 py-1">No profiles yet.</div>
+                ) : (
+                  topProfiles[group.key]!.map((entry) => (
+                    <Link
+                      key={entry.pubKey}
+                      to={`/${nip19.npubEncode(entry.pubKey)}`}
+                      className="flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Avatar
+                          width={26}
+                          pubKey={entry.pubKey}
+                          name={entry.name}
+                          nip05={entry.nip05}
+                          picture={entry.picture}
+                          distance={entry.distance}
+                          showBadge={entry.distance <= 2}
+                          showTooltip={false}
+                        />
+                        <UserName
+                          pubKey={entry.pubKey}
+                          name={entry.name}
+                          nip05={entry.nip05}
+                          className="text-xs truncate"
+                        />
+                      </span>
+                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                        {entry.count.toLocaleString()}
+                      </span>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </details>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -11,6 +11,8 @@ import type {
   RelationKind,
   RelationsPage,
   SearchHit,
+  TopProfileItem,
+  TopProfileRanking,
   VisualGraphPayload,
   VisualSubgraphOptions,
   WorkerResponse,
@@ -207,9 +209,10 @@ class GraphWorkerClient {
     distance: number,
     offset = 0,
     limit = 24,
-    shuffleSeed = 0
+    shuffleSeed = 0,
+    andAbove = false
   ): Promise<RelationsPage> {
-    return this.call({ type: "getDistanceUsersPage", distance, offset, limit, shuffleSeed });
+    return this.call({ type: "getDistanceUsersPage", distance, andAbove, offset, limit, shuffleSeed });
   }
 
   getExploreSummary(sampleCount = 4, reshuffle = false): Promise<ExploreBucket[]> {
@@ -266,6 +269,22 @@ class GraphWorkerClient {
     this.liveProfiles.set(pk, merged);
     for (const fn of this.profileListeners) fn(merged);
     return this.call({ type: "upsertProfile", profile: merged });
+  }
+
+  getTopProfiles(ranking: TopProfileRanking, limit = 15): Promise<TopProfileItem[]> {
+    return this.call({ type: "getTopProfiles", ranking, limit });
+  }
+
+  getFollowingPubKeys(pubKey: string): Promise<string[]> {
+    return this.call({ type: "getFollowingPubKeys", pubKey: pubKey.toLowerCase() });
+  }
+
+  recalculateDistances(): Promise<GraphStatusSnapshot> {
+    return this.call({ type: "recalculateDistances" });
+  }
+
+  clearCache(): Promise<boolean> {
+    return this.call({ type: "clearCache" });
   }
 
   cancelDownload(): Promise<boolean> {

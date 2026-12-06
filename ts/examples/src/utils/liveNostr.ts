@@ -1,12 +1,8 @@
 import type { NostrEvent, NostrRuntime, RuntimeSubscription } from "nostr-pubsub";
 import type { NostrListEvent, ProfileEntry } from "../worker/protocol";
+import { DEFAULT_GRAPH_RELAYS, settingsStore } from "./settings";
 
-export const LIVE_USER_RELAYS = [
-  "wss://relay.damus.io",
-  "wss://relay.primal.net",
-  "wss://nos.lol",
-  "wss://temp.iris.to",
-] as const;
+export const LIVE_USER_RELAYS = DEFAULT_GRAPH_RELAYS;
 
 const DEFAULT_TIMEOUT_MS = 4500;
 const IDLE_RUNTIME_CLOSE_MS = 30_000;
@@ -50,9 +46,18 @@ const requestedProfileKeys = new Set<string>();
 const pendingProfileCallbacks = new Map<string, Set<(profile: ProfileEntry) => void>>();
 let batchFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let sharedRuntime: NostrRuntime | null = null;
+let sharedRelaysKey = "";
 let activeSharedSubs = 0;
 let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
 let runtimeGeneration = 0;
+
+settingsStore.subscribe(() => {
+  const nextKey = settingsStore.getActiveRelays().join(",");
+  if (sharedRuntime && nextKey !== sharedRelaysKey) {
+    sharedRelaysKey = nextKey;
+    sharedRuntime.setRelays(settingsStore.getActiveRelays());
+  }
+});
 
 export function parseKind0Profile(pubKey: string, content: string): ProfileEntry | null {
   if (typeof content !== "string" || content.length === 0 || content.length > MAX_PROFILE_CONTENT_BYTES) {
@@ -145,12 +150,18 @@ async function acquireLiveRuntime(options?: {
     clearTimeout(idleCloseTimer);
     idleCloseTimer = null;
   }
+  const activeRelays = settingsStore.getActiveRelays();
+  const nextRelaysKey = activeRelays.join(",");
   if (!sharedRuntime) {
+    sharedRelaysKey = nextRelaysKey;
     sharedRuntime = new RuntimeCtor({
-      relays: [...LIVE_USER_RELAYS],
+      relays: activeRelays,
       historyTimeoutMs: DEFAULT_TIMEOUT_MS,
       onError: () => {},
     });
+  } else if (sharedRelaysKey !== nextRelaysKey) {
+    sharedRelaysKey = nextRelaysKey;
+    sharedRuntime.setRelays(activeRelays);
   }
   const runtime = sharedRuntime;
   const gen = runtimeGeneration;
@@ -177,6 +188,9 @@ function runProfileBatchLookup(
   const authors = Array.from(entries.keys());
   if (authors.length === 0) return () => {};
   if (typeof WebSocket === "undefined" && !options?.websocketImplementation) {
+    return () => {};
+  }
+  if (!options?.force && !settingsStore.getState().refreshProfiles) {
     return () => {};
   }
 
@@ -273,6 +287,9 @@ export function requestMissingProfiles(
   options?: RequestProfilesOptions
 ): () => void {
   if (typeof WebSocket === "undefined" && !options?.websocketImplementation) {
+    return () => {};
+  }
+  if (!options?.force && !settingsStore.getState().refreshProfiles) {
     return () => {};
   }
 
@@ -439,4 +456,123 @@ export function fetchUserLiveFromRelays(
   return () => {
     finish(false);
   };
+}
+
+/**
+ * Fetch the newest cryptographically verified kind 3 contact list event for `pubKey`
+ * (including full tags & content) so Follow / Unfollow preserves relay hints, petnames,
+ * and non-`p` tags without risking data loss.
+ */
+export function fetchLatestContactsEvent(
+  pubKey: string,
+  options?: { relays?: readonly string[]; timeoutMs?: number; websocketImplementation?: typeof WebSocket }
+): Promise<NostrEvent | null> {
+  const pk = pubKey.trim().toLowerCase();
+  if (!HEX_64.test(pk)) return Promise.resolve(null);
+  if (typeof WebSocket === "undefined" && !options?.websocketImplementation) {
+    return Promise.resolve(null);
+  }
+
+  return new Promise<NostrEvent | null>((resolve) => {
+    let settled = false;
+    let best: NostrEvent | null = null;
+    let sub: RuntimeSubscription | null = null;
+    let releaseRuntime: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      const activeSub = sub;
+      sub = null;
+      activeSub?.close();
+      const release = releaseRuntime;
+      releaseRuntime = null;
+      release?.();
+      resolve(best);
+    };
+
+    void (async () => {
+      try {
+        const timeoutMs = options?.timeoutMs ?? 5_000;
+        const { runtime, release } = await acquireLiveRuntime(options);
+        if (settled) {
+          release();
+          return;
+        }
+        releaseRuntime = release;
+        timer = setTimeout(finish, timeoutMs + 250);
+
+        const nextSub = runtime.subscribe(
+          [{ kinds: [3], authors: [pk], limit: 4 }],
+          {
+            onEvent: (ev: NostrEvent) => {
+              if (settled || ev.kind !== 3 || ev.pubkey.toLowerCase() !== pk) return;
+              if (!best || ev.created_at > best.created_at) {
+                best = {
+                  ...ev,
+                  tags: Array.isArray(ev.tags) ? ev.tags.map((t) => [...t]) : [],
+                };
+              }
+            },
+            onEose: () => finish(),
+            onError: () => {},
+          },
+          { cache: "network-only", deadline: Date.now() + timeoutMs }
+        );
+        if (settled) {
+          nextSub.close();
+        } else {
+          sub = nextSub;
+        }
+      } catch {
+        finish();
+      }
+    })();
+  });
+}
+
+export interface PublishSignedEventResult {
+  accepted: boolean;
+  acceptedRelays: string[];
+  failedRelays: string[];
+}
+
+/**
+ * Publish a signed Nostr event (e.g. kind 3 follow list or kind 0 profile) to active relays
+ * via `NostrRuntime`.
+ */
+export async function publishSignedEvent(
+  event: NostrEvent,
+  options?: { relays?: readonly string[]; timeoutMs?: number; websocketImplementation?: typeof WebSocket }
+): Promise<PublishSignedEventResult> {
+  const relays = [...(options?.relays ?? settingsStore.getActiveRelays())];
+  if (relays.length === 0) {
+    throw new Error("No relays are enabled in Settings. Enable at least one relay to publish.");
+  }
+  const { runtime, release } = await acquireLiveRuntime({
+    relays,
+    timeoutMs: options?.timeoutMs ?? 6_000,
+    websocketImplementation: options?.websocketImplementation,
+  });
+  try {
+    const res = await runtime.publish(event, { relays, requireAck: true });
+    const acceptedRelays: string[] = [];
+    const failedRelays: string[] = [];
+    for (const src of res.sources) {
+      if (src.accepted) acceptedRelays.push(src.id);
+      else failedRelays.push(src.id);
+    }
+    return {
+      accepted: res.accepted || acceptedRelays.length > 0,
+      acceptedRelays,
+      failedRelays,
+    };
+  } finally {
+    release();
+  }
 }

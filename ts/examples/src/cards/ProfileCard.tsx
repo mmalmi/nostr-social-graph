@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
@@ -6,27 +6,17 @@ import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
-
-const ABOUT_PREVIEW_CHARS = 160;
-
-function abbreviateAbout(raw: string, maxChars = ABOUT_PREVIEW_CHARS): {
-  preview: string;
-  truncated: boolean;
-} {
-  const normalized = raw.replace(/\s+/g, " ").trim();
-  const chars = Array.from(normalized);
-  if (chars.length <= maxChars) {
-    return { preview: normalized, truncated: false };
-  }
-  return {
-    preview: `${chars.slice(0, maxChars - 1).join("").trimEnd()}…`,
-    truncated: true,
-  };
-}
+import { settingsStore } from "../utils/settings";
 
 interface ProfileCardProps {
   pubKey: string;
   currentUser: string;
+  signedInPubKey?: string | null;
+  canWrite?: boolean;
+  isSignedInFollowing?: boolean;
+  followBusy?: boolean;
+  followError?: string | null;
+  onToggleFollow?: (targetPubKey: string, shouldFollow: boolean) => void;
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
@@ -39,6 +29,12 @@ interface ProfileCardProps {
 const ProfileCard: React.FC<ProfileCardProps> = ({
   pubKey,
   currentUser,
+  signedInPubKey = null,
+  canWrite = false,
+  isSignedInFollowing = false,
+  followBusy = false,
+  followError = null,
+  onToggleFollow,
   isDefaultRoot,
   graphVersion,
   ready,
@@ -52,6 +48,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [summary, setSummary] = useState<ProfileSummary | null>(() => cachedSummary ?? null);
   const [copied, setCopied] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
+  const [aboutOverflows, setAboutOverflows] = useState(false);
+  const aboutRef = useRef<HTMLDivElement | null>(null);
 
   // Use synchronous cached summary when switching between users so the card never flashes empty
   // or triggers redundant missing-profile lookups during the ~2ms worker round-trip.
@@ -119,6 +117,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   // Live kind 0 & kind 3 refresh from Nostr relays; force lookup if we don't have their follow list yet
   useEffect(() => {
     if (!ready || !summaryMatchesUser) return;
+    if (!settingsStore.getState().relayGraphUpdates && !missingFollows) return;
     let cancelled = false;
     const stop = fetchUserLiveFromRelays(
       normalizedPubKey,
@@ -155,13 +154,38 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     }
   }, [displaySummary?.profile.website]);
 
-  const aboutInfo = useMemo(() => {
+  const aboutRaw = useMemo(() => {
     const raw = displaySummary?.profile.about?.trim();
-    if (!raw) return null;
-    return abbreviateAbout(raw);
+    return raw ? raw : "";
   }, [displaySummary?.profile.about]);
 
+  const aboutCollapsed = useMemo(
+    () => (aboutRaw ? aboutRaw.replace(/\s+/g, " ") : ""),
+    [aboutRaw]
+  );
+
+  useLayoutEffect(() => {
+    if (aboutExpanded) return;
+    const el = aboutRef.current;
+    if (!el || !aboutCollapsed) {
+      setAboutOverflows(false);
+      return;
+    }
+    setAboutOverflows(el.scrollHeight > el.clientHeight + 1 || aboutRaw.includes("\n"));
+  }, [aboutCollapsed, aboutRaw, aboutExpanded]);
+
   const hasFollows = displaySummary !== null && displaySummary.followingCount > 0;
+  const normalizedCurrentUser = currentUser.toLowerCase();
+  const normalizedSignedIn = signedInPubKey?.toLowerCase() ?? null;
+  const showFollowButton = Boolean(
+    normalizedSignedIn && canWrite && onToggleFollow && cardPubKey !== normalizedSignedIn
+  );
+  const viewingAsSignedIn = !normalizedSignedIn || normalizedCurrentUser === normalizedSignedIn;
+  const [followHovered, setFollowHovered] = useState(false);
+
+  useEffect(() => {
+    setFollowHovered(false);
+  }, [normalizedPubKey, isSignedInFollowing]);
 
   const copyNpub = async () => {
     try {
@@ -211,13 +235,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {cardPubKey !== currentUser.toLowerCase() ? (
+          {!showFollowButton && cardPubKey !== normalizedCurrentUser ? (
             <button
               type="button"
               disabled={!hasFollows}
               className={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
                 hasFollows
-                  ? "bg-violet-500/32 hover:bg-violet-500/45 border-violet-400/60 text-white cursor-pointer"
+                  ? "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white cursor-pointer"
                   : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
               }`}
               onClick={viewAsSelectedUser}
@@ -229,7 +253,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             >
               View as
             </button>
-          ) : !isDefaultRoot ? (
+          ) : !showFollowButton && !isDefaultRoot ? (
             <button
               type="button"
               className="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
@@ -254,41 +278,121 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       </div>
 
-      {/* Abbreviated profile description */}
-      {aboutInfo && (
-        <div className="text-xs leading-relaxed text-slate-300/90 break-words [overflow-wrap:anywhere]">
-          {aboutExpanded ? (
-            <span className="whitespace-pre-wrap">
-              {displaySummary?.profile.about?.slice(0, 1500)}
-              {(displaySummary?.profile.about?.length ?? 0) > 1500 && "…"}
-            </span>
-          ) : (
-            <span>{aboutInfo.preview}</span>
-          )}
-          {aboutInfo.truncated && (
+      {/* Primary actions row when signed in with write access: Follow/Unfollow + View as */}
+      {showFollowButton && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setAboutExpanded((v) => !v)}
-              className="ml-1.5 text-violet-300 hover:text-violet-200 font-medium cursor-pointer"
+              data-testid="profile-follow-btn"
+              disabled={followBusy}
+              onMouseEnter={() => setFollowHovered(true)}
+              onMouseLeave={() => setFollowHovered(false)}
+              onClick={() => onToggleFollow?.(cardPubKey, !isSignedInFollowing)}
+              className={`inline-flex items-center justify-center gap-1.5 min-w-[92px] px-3.5 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors disabled:opacity-60 cursor-pointer ${
+                isSignedInFollowing
+                  ? followHovered
+                    ? "bg-rose-500/25 border-rose-400/60 text-rose-100"
+                    : "bg-slate-800/75 border-slate-500/70 text-slate-100"
+                  : "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white"
+              }`}
             >
-              {aboutExpanded ? "less" : "more"}
+              {followBusy ? (
+                <span className="loading loading-spinner loading-xs" />
+              ) : isSignedInFollowing ? (
+                followHovered ? (
+                  "Unfollow"
+                ) : (
+                  "Following"
+                )
+              ) : (
+                "Follow"
+              )}
             </button>
+
+            {cardPubKey !== normalizedCurrentUser ? (
+              <button
+                type="button"
+                disabled={!hasFollows}
+                className={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
+                  hasFollows
+                    ? "bg-slate-800/70 hover:bg-slate-700/80 border-slate-600/65 text-slate-100 cursor-pointer"
+                    : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
+                }`}
+                onClick={viewAsSelectedUser}
+                title={
+                  hasFollows
+                    ? "View graph from this user's perspective"
+                    : "No follow list found for this user"
+                }
+              >
+                View as
+              </button>
+            ) : !isDefaultRoot ? (
+              <button
+                type="button"
+                className="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
+                onClick={onResetToDefault}
+              >
+                Reset view
+              </button>
+            ) : null}
+          </div>
+          {followError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-500/15 border border-rose-400/40 px-2.5 py-1.5 text-[11px] text-rose-200"
+            >
+              {followError}
+            </div>
           )}
         </div>
       )}
 
-      {website && (
-        <div className="text-xs break-all -mt-1">
-          <a
-            className="link link-hover text-violet-300"
-            href={website}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {website.replace(/^https?:\/\//, "").replace(/\/$/, "")}
-          </a>
+      {/* Constant-height profile bio & website slot to eliminate layout shift across users */}
+      <div data-testid="profile-about-box" className="flex flex-col gap-1">
+        <div
+          ref={aboutRef}
+          className={`text-xs leading-[19px] text-slate-300/90 break-words [overflow-wrap:anywhere] ${
+            aboutExpanded
+              ? "min-h-[57px] max-h-[240px] overflow-y-auto whitespace-pre-wrap pr-0.5"
+              : "h-[57px] overflow-hidden line-clamp-3"
+          }`}
+        >
+          {aboutExpanded ? (
+            <>
+              {aboutRaw.slice(0, 1500)}
+              {aboutRaw.length > 1500 && "…"}
+            </>
+          ) : (
+            aboutCollapsed
+          )}
         </div>
-      )}
+        <div className="h-[18px] flex items-center justify-between gap-2 text-xs">
+          <div className="min-w-0 truncate">
+            {website && (
+              <a
+                className="link link-hover text-violet-300"
+                href={website}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {website.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+              </a>
+            )}
+          </div>
+          {(aboutOverflows || aboutExpanded) && (
+            <button
+              type="button"
+              data-testid="profile-about-toggle"
+              onClick={() => setAboutExpanded((v) => !v)}
+              className="shrink-0 text-[11px] font-medium text-violet-300 hover:text-violet-200 transition-colors cursor-pointer"
+            >
+              {aboutExpanded ? "Show less" : "Show more"}
+            </button>
+          )}
+        </div>
+      </div>
 
       {displaySummary ? (
         <>
@@ -303,17 +407,25 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
                 Outside follow graph
               </div>
             )}
-            {displaySummary.pubKey !== currentUser.toLowerCase() &&
+            {!viewingAsSignedIn && normalizedSignedIn && cardPubKey !== normalizedSignedIn && isSignedInFollowing && (
+              <div className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200">
+                → You follow
+              </div>
+            )}
+            {viewingAsSignedIn &&
+            displaySummary.pubKey !== normalizedCurrentUser &&
             displaySummary.isFollowedByRoot &&
             displaySummary.isFollowingRoot ? (
               <div className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[11px] font-medium text-emerald-200">
                 ↔ Mutual follow
               </div>
-            ) : displaySummary.pubKey !== currentUser.toLowerCase() && displaySummary.isFollowedByRoot ? (
+            ) : viewingAsSignedIn &&
+              displaySummary.pubKey !== normalizedCurrentUser &&
+              displaySummary.isFollowedByRoot ? (
               <div className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200">
                 → You follow
               </div>
-            ) : displaySummary.isFollowingRoot ? (
+            ) : viewingAsSignedIn && displaySummary.isFollowingRoot ? (
               <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] font-medium text-amber-200">
                 ← Follows you
               </div>
@@ -373,7 +485,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/75">
         <a
           href={`https://social.iris.to/${npub}`}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-500/20 hover:bg-violet-500/32 border border-violet-400/40 text-xs font-medium text-violet-200 transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-xs font-medium text-violet-200 transition-colors"
           target="_blank"
           rel="noopener noreferrer"
         >

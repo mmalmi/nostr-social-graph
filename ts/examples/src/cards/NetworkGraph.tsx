@@ -208,6 +208,8 @@ function formatCompact(n: number): string {
   return String(n);
 }
 
+const INFINITE_DEGREE = 1000;
+
 const DIRECTION_OPTIONS: readonly { value: GraphDirection; label: string }[] = [
   { value: "outbound", label: "Follows" },
   { value: "mutual", label: "Mutual" },
@@ -730,15 +732,28 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     }
     return out.length > 0 ? out : [1, 2, 3, 4];
   })();
-  const effectiveDegree = availableDegrees.includes(showDistance)
-    ? showDistance
-    : availableDegrees[availableDegrees.length - 1];
+  const effectiveDegree =
+    showDistance === INFINITE_DEGREE || availableDegrees.includes(showDistance)
+      ? showDistance
+      : availableDegrees[availableDegrees.length - 1];
 
-  const degreeOptions = availableDegrees.map((d) => ({
-    value: d,
-    label: `${d}°`,
-    meta: meta.userCountByDistance[d] ? formatCompact(meta.userCountByDistance[d]) : undefined,
-  }));
+  const totalReachableCount = meta.userCountByDistance.reduce(
+    (sum, count, idx) => (idx >= 1 ? sum + (count ?? 0) : sum),
+    0
+  );
+
+  const degreeOptions = [
+    ...availableDegrees.map((d) => ({
+      value: d,
+      label: `${d}°`,
+      meta: meta.userCountByDistance[d] ? formatCompact(meta.userCountByDistance[d]) : undefined,
+    })),
+    {
+      value: INFINITE_DEGREE,
+      label: "∞",
+      meta: totalReachableCount > 0 ? formatCompact(totalReachableCount) : undefined,
+    },
+  ];
 
   const nodeLimitOptions = NODE_LIMIT_OPTIONS.map((opt) => ({
     value: opt,

@@ -1,15 +1,32 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter as Router, Route, Routes, useParams, useNavigate } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
+import type { NostrEvent } from "nostr-pubsub";
 import SearchBox from "./ui/SearchBox";
 import ProfileCard from "./cards/ProfileCard";
 import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
+import { SettingsPanel } from "./cards/SettingsPanel";
 import { Avatar } from "./ui/Avatar";
 import { UserName } from "./ui/UserName";
+import { SignInModal, type SignInModalMode } from "./ui/SignInModal";
 import useLocalStorage from "./hooks/useLocalStorage";
 import { resolveDisplayName } from "./utils/coolName";
-import { fetchUserLiveFromRelays } from "./utils/liveNostr";
+import {
+  authStore,
+  buildUpdatedContactsDraft,
+  canWriteAccount,
+  resolvePostSignInViewAs,
+  signAccountEvent,
+  useAuth,
+  type GraphAccount,
+} from "./utils/auth";
+import {
+  fetchLatestContactsEvent,
+  fetchUserLiveFromRelays,
+  publishSignedEvent,
+} from "./utils/liveNostr";
+import { settingsStore } from "./utils/settings";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
   LOCALSTORAGE_PUBLICKEY,
@@ -36,20 +53,44 @@ function decodeRouteUser(param?: string): string | null {
 }
 
 type PanelMode = "none" | "profile" | "menu" | "root";
-type MenuTab = "explore" | "data";
+type MenuTab = "settings" | "data" | "explore";
+
+function extractFollowedSetFromEvent(event: NostrEvent | null): Set<string> {
+  const out = new Set<string>();
+  if (!event || !Array.isArray(event.tags)) return out;
+  for (const tag of event.tags) {
+    if (tag[0] === "p" && typeof tag[1] === "string" && HEX_64.test(tag[1])) {
+      out.add(tag[1].toLowerCase());
+    }
+  }
+  return out;
+}
 
 const Main = () => {
   const { selectedUser: paramSelectedUser } = useParams();
   const navigate = useNavigate();
+  const auth = useAuth();
+  const signedInAccount = auth.activeAccount;
+  const signedInPubKey = signedInAccount?.pubkey ?? null;
+  const canWrite = canWriteAccount(signedInAccount, auth.extensionPending);
+
   const [viewAs, setViewAs] = useLocalStorage(LOCALSTORAGE_PUBLICKEY, DEFAULT_SOCIAL_GRAPH_ROOT);
   const [status, setStatus] = useState<GraphStatusSnapshot>(() => graphClient.getStatus());
   const [rootProfile, setRootProfile] = useState<ProfileSummary | null>(null);
+  const [signInModalOpen, setSignInModalOpen] = useState(false);
+  const [signInModalMode, setSignInModalMode] = useState<SignInModalMode | undefined>(undefined);
+  const [viewerContactsEvent, setViewerContactsEvent] = useState<NostrEvent | null>(null);
+  const [viewerFollowedSet, setViewerFollowedSet] = useState<Set<string>>(() => new Set());
+  const [followBusyPubKey, setFollowBusyPubKey] = useState<string | null>(null);
+  const [followError, setFollowError] = useState<string | null>(null);
   const manualViewAsRef = useRef(false);
+  const viewAsRef = useRef(DEFAULT_SOCIAL_GRAPH_ROOT);
 
   const normalizedViewAs = useMemo(
     () => (typeof viewAs === "string" && HEX_64.test(viewAs) ? viewAs.toLowerCase() : DEFAULT_SOCIAL_GRAPH_ROOT),
     [viewAs]
   );
+  viewAsRef.current = normalizedViewAs;
 
   const isDefaultRoot = normalizedViewAs === DEFAULT_SOCIAL_GRAPH_ROOT;
 
@@ -65,7 +106,7 @@ const Main = () => {
   );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);
-  const [menuTab, setMenuTab] = useState<MenuTab>("data");
+  const [menuTab, setMenuTab] = useState<MenuTab>("settings");
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const [sheetDragging, setSheetDragging] = useState(false);
@@ -145,9 +186,97 @@ const Main = () => {
     });
   }, [normalizedViewAs]);
 
+  // Clear follow error whenever switching inspected user or account
+  useEffect(() => {
+    setFollowError(null);
+  }, [selectedUser, signedInPubKey]);
+
+  // Hydrate signed-in user's contacts (from local graph + live relays) and apply viewAs rule:
+  // if signed-in user has follows, switch viewAs to them unless manually viewing another user;
+  // if signed-in user has 0 follows, keep the default "View as" root so the graph stays populated.
+  useEffect(() => {
+    if (!signedInPubKey) {
+      setViewerContactsEvent(null);
+      setViewerFollowedSet(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    setViewerContactsEvent(null);
+
+    const hydrateLocal = async () => {
+      if (!status.ready) return;
+      try {
+        const localFollows = await graphClient.getFollowingPubKeys(signedInPubKey);
+        if (cancelled) return;
+        setViewerFollowedSet((prev) => (prev.size > 0 ? prev : new Set(localFollows)));
+        const nextView = resolvePostSignInViewAs({
+          signedInPubkey: signedInPubKey,
+          signedInFollowCount: localFollows.length,
+          currentViewAs: viewAsRef.current,
+          defaultRoot: DEFAULT_SOCIAL_GRAPH_ROOT,
+          manualViewAs: manualViewAsRef.current,
+        });
+        if (nextView !== viewAsRef.current) {
+          setViewAs(nextView);
+        }
+      } catch {
+        // Ignore transient worker errors
+      }
+    };
+    void hydrateLocal();
+
+    const stopLiveUser = fetchUserLiveFromRelays(
+      signedInPubKey,
+      {
+        onProfile: (liveProfile) => {
+          void graphClient.upsertProfile(liveProfile);
+        },
+        onListEvent: (event) => {
+          void graphClient.applyEvents([event]);
+        },
+      },
+      { force: true }
+    );
+
+    void fetchLatestContactsEvent(signedInPubKey, { timeoutMs: 5_000 }).then(async (ev) => {
+      if (cancelled || !ev) return;
+      setViewerContactsEvent(ev);
+      const followed = extractFollowedSetFromEvent(ev);
+      setViewerFollowedSet(followed);
+      if (status.ready) {
+        await graphClient.applyEvents([
+          {
+            kind: 3,
+            pubkey: ev.pubkey.toLowerCase(),
+            created_at: ev.created_at,
+            tags: ev.tags,
+          },
+        ]);
+      }
+      if (cancelled) return;
+      const nextView = resolvePostSignInViewAs({
+        signedInPubkey: signedInPubKey,
+        signedInFollowCount: followed.size,
+        currentViewAs: viewAsRef.current,
+        defaultRoot: DEFAULT_SOCIAL_GRAPH_ROOT,
+        manualViewAs: manualViewAsRef.current,
+      });
+      if (nextView !== viewAsRef.current) {
+        setViewAs(nextView);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      stopLiveUser();
+    };
+  }, [signedInPubKey, status.ready, setViewAs]);
+
   // Always refresh the active "View as" root's recent kind 0 & kind 3 follow list from Nostr relays
   useEffect(() => {
     if (!status.ready) return;
+    if (!settingsStore.getState().relayGraphUpdates) return;
     return fetchUserLiveFromRelays(
       normalizedViewAs,
       {
@@ -203,6 +332,97 @@ const Main = () => {
     setSheetExpanded(false);
     navigate("/");
   }, [setViewAs, navigate]);
+
+  const openSignInModal = useCallback((mode?: SignInModalMode) => {
+    setSignInModalMode(mode);
+    setSignInModalOpen(true);
+  }, []);
+
+  const handleSignedIn = useCallback((_account: GraphAccount) => {
+    manualViewAsRef.current = false;
+    setFollowError(null);
+  }, []);
+
+  const handleSignedOutCleanup = useCallback(
+    (pubkey: string) => {
+      if (viewAsRef.current === pubkey.toLowerCase()) {
+        manualViewAsRef.current = false;
+        setViewAs(DEFAULT_SOCIAL_GRAPH_ROOT);
+      }
+      setFollowError(null);
+    },
+    [setViewAs]
+  );
+
+  const handleSignOutPrompt = useCallback(
+    (account: GraphAccount) => {
+      const msg = account.nsec
+        ? "Sign out of this profile on this device? Make sure you have backed up your secret key (nsec) first."
+        : "Sign out of this profile on this device?";
+      if (!window.confirm(msg)) return;
+      authStore.signOut(account.pubkey);
+      handleSignedOutCleanup(account.pubkey);
+    },
+    [handleSignedOutCleanup]
+  );
+
+  const handleViewAsMe = useCallback(() => {
+    if (!signedInPubKey) return;
+    manualViewAsRef.current = true;
+    setViewAs(signedInPubKey);
+  }, [signedInPubKey, setViewAs]);
+
+  const handleToggleFollow = useCallback(
+    async (targetPubKey: string, shouldFollow: boolean) => {
+      if (!signedInAccount || !canWrite) return;
+      const target = targetPubKey.toLowerCase();
+      if (target === signedInAccount.pubkey || followBusyPubKey) return;
+
+      setFollowBusyPubKey(target);
+      setFollowError(null);
+      try {
+        let baseEvent = viewerContactsEvent;
+        if (!baseEvent) {
+          baseEvent = await fetchLatestContactsEvent(signedInAccount.pubkey, { timeoutMs: 4_500 });
+          if (baseEvent) {
+            setViewerContactsEvent(baseEvent);
+          }
+        }
+        if (!baseEvent) {
+          // Safety guard: never overwrite an existing user's contact list if relays couldn't return it.
+          const graphFollows = await graphClient.getFollowingPubKeys(signedInAccount.pubkey);
+          if (graphFollows.length > 0) {
+            throw new Error(
+              "Couldn't load your latest follow list from relays. Check Relays in Settings and try again so existing follows aren't overwritten."
+            );
+          }
+        }
+
+        const draft = buildUpdatedContactsDraft(baseEvent, target, shouldFollow);
+        const signed = await signAccountEvent(signedInAccount, draft);
+        const published = await publishSignedEvent(signed);
+        if (!published.accepted) {
+          throw new Error("No relay accepted the follow update. Check your relays in Settings.");
+        }
+
+        setViewerContactsEvent(signed);
+        setViewerFollowedSet(extractFollowedSetFromEvent(signed));
+        await graphClient.applyEvents([
+          {
+            kind: 3,
+            pubkey: signed.pubkey.toLowerCase(),
+            created_at: signed.created_at,
+            tags: signed.tags,
+          },
+        ]);
+      } catch (err) {
+        setFollowError(err instanceof Error ? err.message : "Could not update follow list.");
+      } finally {
+        setFollowBusyPubKey(null);
+      }
+    },
+    [signedInAccount, canWrite, followBusyPubKey, viewerContactsEvent]
+  );
 
   const closePanel = useCallback(() => {
     setPanelMode("none");
@@ -422,19 +642,74 @@ const Main = () => {
     />
   );
 
+  const signedInHasFollows = viewerFollowedSet.size > 0;
+  const viewingAsSignedIn = Boolean(signedInPubKey && normalizedViewAs === signedInPubKey);
+
   const headerRight = (
     <>
+      {!signedInAccount ? (
+        <button
+          type="button"
+          data-testid="topbar-sign-in"
+          onClick={() => openSignInModal("sign-in")}
+          className="pointer-events-auto inline-flex items-center justify-center h-10 md:h-11 px-3.5 rounded-full text-xs font-semibold border border-violet-400/55 bg-violet-500/20 hover:bg-violet-500/30 text-violet-100 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer whitespace-nowrap"
+        >
+          Sign in
+        </button>
+      ) : !viewingAsSignedIn ? (
+        <button
+          type="button"
+          data-testid="topbar-account-btn"
+          onClick={() => openSignInModal("account")}
+          className="pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border border-violet-400/50 bg-violet-500/15 hover:bg-violet-500/25 shadow-xl backdrop-blur-xl transition-colors cursor-pointer text-left"
+          title="Signed-in account — manage or sign out"
+          aria-label="Manage signed-in account"
+        >
+          <Avatar
+            width={28}
+            pubKey={signedInAccount.pubkey}
+            name={signedInAccount.name}
+            showBadge={false}
+            showTooltip={false}
+          />
+          <span className="hidden lg:flex flex-col min-w-0 leading-none">
+            <span
+              className={`text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
+                canWrite ? "text-emerald-300/95" : "text-violet-300/90"
+              }`}
+            >
+              {canWrite ? "Signed in" : "Read-only"}
+            </span>
+            <UserName
+              pubKey={signedInAccount.pubkey}
+              name={signedInAccount.name}
+              className="text-xs max-w-[96px] truncate leading-tight"
+              realClassName="font-semibold text-slate-100"
+              placeholderClassName="italic font-normal text-violet-200/80"
+            />
+          </span>
+        </button>
+      ) : null}
+
       <button
         type="button"
         onClick={handleRootAvatarClick}
         aria-expanded={rootCardOpen || panelMode === "root"}
-        className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer ${
+        className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left ${
           rootCardOpen || panelMode === "root"
-            ? "bg-violet-500/24 border-violet-400/60"
-            : "bg-[#0e1322]/74 border-slate-600/55 hover:bg-slate-800/75 hover:border-slate-500/70"
+            ? "bg-violet-500/20 border-violet-400/60"
+            : "bg-transparent border-slate-600/55 hover:bg-slate-800/75 hover:border-slate-500/70"
         }`}
-        title={`Viewing as ${rootResolvedName.text} — click to toggle follow distance list`}
-        aria-label={`Viewing as ${rootResolvedName.text}`}
+        title={
+          viewingAsSignedIn && canWrite
+            ? `Signed in as ${rootResolvedName.text} — click to toggle follow distance list`
+            : `Viewing as ${rootResolvedName.text} — click to toggle follow distance list`
+        }
+        aria-label={
+          viewingAsSignedIn && canWrite
+            ? `Signed in as ${rootResolvedName.text}`
+            : `Viewing as ${rootResolvedName.text}`
+        }
       >
         <Avatar
           width={30}
@@ -447,15 +722,24 @@ const Main = () => {
           showTooltip={false}
           lookupIfMissing={rootProfile !== null}
         />
-        <UserName
-          pubKey={normalizedViewAs}
-          name={rootProfile?.profile.name}
-          nip05={rootProfile?.profile.nip05}
-          className="hidden md:inline text-xs max-w-[120px] truncate"
-          realClassName="font-medium text-slate-100"
-          placeholderClassName="italic font-normal text-slate-300"
-          lookupIfMissing={rootProfile !== null}
-        />
+        <span className="hidden md:flex flex-col min-w-0 leading-none">
+          <span
+            className={`text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
+              viewingAsSignedIn && canWrite ? "text-emerald-300/95" : "text-violet-300/90"
+            }`}
+          >
+            {viewingAsSignedIn && canWrite ? "Signed in" : "Viewing as"}
+          </span>
+          <UserName
+            pubKey={normalizedViewAs}
+            name={rootProfile?.profile.name}
+            nip05={rootProfile?.profile.nip05}
+            className="text-xs max-w-[116px] truncate leading-tight"
+            realClassName="font-semibold text-slate-100"
+            placeholderClassName="italic font-normal text-slate-300"
+            lookupIfMissing={rootProfile !== null}
+          />
+        </span>
         <svg
           viewBox="0 0 20 20"
           fill="currentColor"
@@ -498,8 +782,12 @@ const Main = () => {
             lookupIfMissing={rootProfile !== null}
           />
           <div className="min-w-0">
-            <div className="text-[10px] uppercase tracking-wider font-semibold text-violet-300/90 leading-none mb-0.5">
-              Viewing as
+            <div
+              className={`text-[10px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
+                viewingAsSignedIn && canWrite ? "text-emerald-300/95" : "text-violet-300/90"
+              }`}
+            >
+              {viewingAsSignedIn && canWrite ? "Signed in" : "Viewing as"}
             </div>
             <div className="text-sm truncate group-hover:underline">
               <UserName
@@ -536,6 +824,54 @@ const Main = () => {
           </button>
         </div>
       </div>
+
+      {signedInAccount && (
+        <div className="shrink-0 px-4 py-2 border-b border-slate-800/80 bg-slate-900/45 flex items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => openSignInModal("account")}
+            className="flex items-center gap-2 min-w-0 text-left hover:text-white transition-colors cursor-pointer"
+          >
+            <Avatar
+              width={22}
+              pubKey={signedInAccount.pubkey}
+              name={signedInAccount.name}
+              showBadge={false}
+              showTooltip={false}
+            />
+            <span className="truncate text-[11px] text-slate-300">
+              {viewingAsSignedIn ? "Signed in" : "Signed in as "}
+              {!viewingAsSignedIn && (
+                <UserName
+                  pubKey={signedInAccount.pubkey}
+                  name={signedInAccount.name}
+                  realClassName="font-medium text-slate-100"
+                  placeholderClassName="italic text-slate-300"
+                />
+              )}
+            </span>
+          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {!viewingAsSignedIn && signedInHasFollows && (
+              <button
+                type="button"
+                onClick={handleViewAsMe}
+                className="text-[11px] font-semibold text-violet-300 hover:text-violet-200 cursor-pointer"
+              >
+                View as me
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleSignOutPrompt(signedInAccount)}
+              className="text-[11px] font-medium text-rose-400 hover:text-rose-300 cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         ref={panelMode === "root" ? sheetBodyRef : undefined}
         className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4"
@@ -595,7 +931,7 @@ const Main = () => {
                 : "Explore and dataset menu"
           }
           style={sheetDragY !== 0 ? { transform: `translateY(${Math.round(sheetDragY)}px)` } : undefined}
-          className={`fixed z-30 flex flex-col bg-[#0d1220]/84 border-slate-600/55 backdrop-blur-2xl overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
+          className={`fixed z-30 flex flex-col bg-[#0d1220]/85 border-slate-600/55 backdrop-blur-2xl overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
             sheetDragging
               ? "transition-none select-none"
               : "transition-[transform,max-height] duration-200 ease-out"
@@ -635,6 +971,12 @@ const Main = () => {
               <ProfileCard
                 pubKey={activeProfilePubKey}
                 currentUser={normalizedViewAs}
+                signedInPubKey={signedInPubKey}
+                canWrite={canWrite}
+                isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
+                followBusy={followBusyPubKey === activeProfilePubKey.toLowerCase()}
+                followError={followError}
+                onToggleFollow={(pk, shouldFollow) => void handleToggleFollow(pk, shouldFollow)}
                 isDefaultRoot={isDefaultRoot}
                 graphVersion={status.version}
                 ready={status.ready}
@@ -648,36 +990,50 @@ const Main = () => {
             renderViewingAsCardContent(closePanel)
           ) : (
             <>
-              {/* Menu overlay header with Explore / Data & Stats tabs */}
+              {/* Menu overlay header with Settings / Data / Explore tabs */}
               <div
                 data-sheet-handle="true"
                 className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80"
               >
-                <div className="flex items-center gap-1 p-0.5 rounded-full bg-slate-900/65 border border-slate-700/60 backdrop-blur-md">
+                <div className="flex items-center gap-0.5 p-0.5 rounded-full bg-slate-900/75 border border-slate-700/60 backdrop-blur-md">
                   <button
                     type="button"
+                    data-testid="menu-tab-settings"
+                    onClick={() => setMenuTab("settings")}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                      menuTab === "settings"
+                        ? "bg-violet-500/30 border-violet-400/55 text-white"
+                        : "border-transparent text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    Settings
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="menu-tab-data"
+                    onClick={() => setMenuTab("data")}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      menuTab === "data"
+                        ? "bg-violet-500/30 border-violet-400/55 text-white"
+                        : "border-transparent text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <span>Data</span>
+                    {status.loading && (
+                      <span className="loading loading-spinner loading-xs" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="menu-tab-explore"
                     onClick={() => setMenuTab("explore")}
-                    className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                       menuTab === "explore"
-                        ? "bg-violet-500/32 border-violet-400/55 text-white"
+                        ? "bg-violet-500/30 border-violet-400/55 text-white"
                         : "border-transparent text-slate-300 hover:text-white"
                     }`}
                   >
                     Explore
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMenuTab("data")}
-                    className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1.5 ${
-                      menuTab === "data"
-                        ? "bg-violet-500/32 border-violet-400/55 text-white"
-                        : "border-transparent text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    <span>Data &amp; Stats</span>
-                    {status.loading && (
-                      <span className="loading loading-spinner loading-xs" />
-                    )}
                   </button>
                 </div>
                 <button
@@ -694,7 +1050,19 @@ const Main = () => {
               </div>
 
               <div ref={sheetBodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-4">
-                {menuTab === "explore" ? (
+                {menuTab === "settings" ? (
+                  <SettingsPanel
+                    auth={auth}
+                    status={status}
+                    viewAsPubKey={normalizedViewAs}
+                    signedInHasFollows={signedInHasFollows}
+                    onOpenSignIn={openSignInModal}
+                    onSignOut={handleSignOutPrompt}
+                    onViewAsMe={handleViewAsMe}
+                    onResetToDefault={resetToDefault}
+                    isDefaultRoot={isDefaultRoot}
+                  />
+                ) : menuTab === "explore" ? (
                   <Explore
                     pubKey={normalizedViewAs}
                     selectedPubKey={selectedUser ?? undefined}
@@ -751,11 +1119,19 @@ const Main = () => {
       {rootCardOpen && (
         <aside
           aria-label="Viewing as follow distances"
-          className="hidden md:flex fixed z-30 right-4 top-[4.75rem] w-[332px] max-h-[calc(100dvh-16rem)] flex-col rounded-2xl bg-[#0d1220]/84 border border-slate-600/55 shadow-2xl backdrop-blur-2xl overflow-hidden"
+          className="hidden md:flex fixed z-30 right-4 top-[4.75rem] w-[332px] max-h-[calc(100dvh-16rem)] flex-col rounded-2xl bg-[#0d1220]/85 border border-slate-600/55 shadow-2xl backdrop-blur-2xl overflow-hidden"
         >
           {renderViewingAsCardContent(() => setRootCardOpen(false))}
         </aside>
       )}
+
+      <SignInModal
+        open={signInModalOpen}
+        initialMode={signInModalMode}
+        onClose={() => setSignInModalOpen(false)}
+        onSignedIn={handleSignedIn}
+        onSignedOut={handleSignedOutCleanup}
+      />
     </div>
   );
 };

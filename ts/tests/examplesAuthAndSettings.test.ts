@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest";
+import * as nip19 from "nostr-tools/nip19";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import {
+  buildUpdatedContactsDraft,
+  canWriteAccount,
+  parseAccountInput,
+  resolvePostSignInViewAs,
+} from "../examples/src/utils/auth";
+import {
+  DEFAULT_GRAPH_RELAYS,
+  normalizeAppSettings,
+  normalizeRelayUrl,
+  settingsStore,
+} from "../examples/src/utils/settings";
+import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
+
+const pk = (n: number) => n.toString(16).padStart(64, "0");
+
+describe("examples auth & safe follow-list builder", () => {
+  it("parses nsec, npub, nprofile, hex, and bunker:// inputs accurately", () => {
+    const sk = generateSecretKey();
+    const pub = getPublicKey(sk).toLowerCase();
+    const nsec = nip19.nsecEncode(sk);
+    const npub = nip19.npubEncode(pub);
+    const nprofile = nip19.nprofileEncode({ pubkey: pub, relays: ["wss://temp.iris.to"] });
+
+    const fromNsec = parseAccountInput(nsec);
+    expect(fromNsec.kind).toBe("account");
+    if (fromNsec.kind === "account") {
+      expect(fromNsec.account.pubkey).toBe(pub);
+      expect(fromNsec.account.method).toBe("nsec");
+      expect(canWriteAccount(fromNsec.account)).toBe(true);
+    }
+
+    const fromNpub = parseAccountInput(`nostr:${npub}`);
+    expect(fromNpub.kind).toBe("account");
+    if (fromNpub.kind === "account") {
+      expect(fromNpub.account.pubkey).toBe(pub);
+      expect(fromNpub.account.method).toBe("npub");
+      expect(canWriteAccount(fromNpub.account)).toBe(false);
+    }
+
+    const fromNprofile = parseAccountInput(nprofile);
+    expect(fromNprofile.kind).toBe("account");
+    if (fromNprofile.kind === "account") {
+      expect(fromNprofile.account.pubkey).toBe(pub);
+      expect(fromNprofile.account.method).toBe("npub");
+    }
+
+    const fromHex = parseAccountInput(pub.toUpperCase());
+    expect(fromHex.kind).toBe("account");
+    if (fromHex.kind === "account") {
+      expect(fromHex.account.pubkey).toBe(pub);
+      expect(fromHex.account.method).toBe("npub");
+    }
+
+    const fromBunker = parseAccountInput(`bunker://${pub}?relay=wss%3A%2F%2Ftemp.iris.to`);
+    expect(fromBunker.kind).toBe("bunker");
+
+    expect(parseAccountInput("not-a-valid-key").kind).toBe("invalid");
+  });
+
+  it("preserves relay hints, petnames, non-p tags, content, and monotonic created_at on follow/unfollow", () => {
+    const alice = pk(1);
+    const bob = pk(2);
+    const carol = pk(3);
+
+    const baseEvent = {
+      created_at: 2_000_000_000,
+      content: JSON.stringify({ "wss://relay.damus.io": { read: true, write: true } }),
+      tags: [
+        ["t", "nostr"],
+        ["p", alice.toUpperCase(), "wss://relay.primal.net", "Alice"],
+        ["p", bob, "wss://nos.lol"],
+      ],
+    };
+
+    const followed = buildUpdatedContactsDraft(baseEvent, carol, true, 1_900_000_000);
+    expect(followed.kind).toBe(3);
+    expect(followed.created_at).toBe(2_000_000_001);
+    expect(followed.content).toBe(baseEvent.content);
+    expect(followed.tags).toEqual([
+      ["t", "nostr"],
+      ["p", alice, "wss://relay.primal.net", "Alice"],
+      ["p", bob, "wss://nos.lol"],
+      ["p", carol],
+    ]);
+
+    // Following an already-followed user does not duplicate the p tag
+    const deduped = buildUpdatedContactsDraft(followed, alice, true, 2_000_000_010);
+    expect(deduped.tags.filter((t) => t[0] === "p" && t[1] === alice)).toHaveLength(1);
+
+    // Unfollowing removes only the target while keeping all other tags intact
+    const unfollowed = buildUpdatedContactsDraft(followed, bob, false, 2_000_000_020);
+    expect(unfollowed.tags).toEqual([
+      ["t", "nostr"],
+      ["p", alice, "wss://relay.primal.net", "Alice"],
+      ["p", carol],
+    ]);
+
+    // Brand-new account with null baseEvent starts cleanly with the followed pubkey
+    const fresh = buildUpdatedContactsDraft(null, carol, true, 1_700_000_000);
+    expect(fresh).toEqual({
+      kind: 3,
+      created_at: 1_700_000_000,
+      tags: [["p", carol]],
+      content: "",
+    });
+  });
+
+  it("keeps default View as root when signed-in user has 0 follows and switches when they have follows", () => {
+    const defaultRoot = pk(1);
+    const newUser = pk(2);
+    const otherUser = pk(3);
+
+    // 0 follows -> keeps default root
+    expect(
+      resolvePostSignInViewAs({
+        signedInPubkey: newUser,
+        signedInFollowCount: 0,
+        currentViewAs: defaultRoot,
+        defaultRoot,
+        manualViewAs: false,
+      })
+    ).toBe(defaultRoot);
+
+    // 0 follows when currentViewAs pointed at self -> falls back to default root
+    expect(
+      resolvePostSignInViewAs({
+        signedInPubkey: newUser,
+        signedInFollowCount: 0,
+        currentViewAs: newUser,
+        defaultRoot,
+        manualViewAs: false,
+      })
+    ).toBe(defaultRoot);
+
+    // >0 follows -> switches viewAs to signed-in user
+    expect(
+      resolvePostSignInViewAs({
+        signedInPubkey: newUser,
+        signedInFollowCount: 12,
+        currentViewAs: defaultRoot,
+        defaultRoot,
+        manualViewAs: false,
+      })
+    ).toBe(newUser);
+
+    // >0 follows but user manually picked another View as target -> respects manual View as
+    expect(
+      resolvePostSignInViewAs({
+        signedInPubkey: newUser,
+        signedInFollowCount: 12,
+        currentViewAs: otherUser,
+        defaultRoot,
+        manualViewAs: true,
+      })
+    ).toBe(otherUser);
+  });
+});
+
+describe("examples settings store", () => {
+  it("normalizes relay URLs and manages enable/disable/remove/reset", () => {
+    expect(normalizeRelayUrl("relay.example.com/")).toBe("wss://relay.example.com");
+    expect(normalizeRelayUrl("wss://temp.iris.to///")).toBe("wss://temp.iris.to");
+    expect(normalizeRelayUrl("https://example.com")).toBeNull();
+    expect(normalizeRelayUrl("")).toBeNull();
+
+    settingsStore.resetAll();
+    expect(settingsStore.getActiveRelays()).toEqual([...DEFAULT_GRAPH_RELAYS]);
+
+    settingsStore.addRelay("relay.custom.test");
+    expect(settingsStore.getActiveRelays()).toContain("wss://relay.custom.test");
+
+    settingsStore.toggleRelay("wss://relay.custom.test");
+    expect(settingsStore.getActiveRelays()).not.toContain("wss://relay.custom.test");
+    expect(settingsStore.getState().relays).toContain("wss://relay.custom.test");
+
+    settingsStore.removeRelay("wss://relay.custom.test");
+    expect(settingsStore.getState().relays).not.toContain("wss://relay.custom.test");
+
+    settingsStore.update({ enableP2P: false, refreshProfiles: false });
+    expect(settingsStore.getState().enableP2P).toBe(false);
+    expect(settingsStore.getState().refreshProfiles).toBe(false);
+
+    const normalized = normalizeAppSettings({
+      relays: ["wss://a.example", "wss://a.example/"],
+      disabledRelays: ["wss://a.example", "wss://missing.example"],
+      enableP2P: false,
+    });
+    expect(normalized.relays).toEqual(["wss://a.example"]);
+    expect(normalized.disabledRelays).toEqual(["wss://a.example"]);
+    expect(normalized.enableP2P).toBe(false);
+
+    settingsStore.resetAll();
+  });
+});
+
+describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () => {
+  it("supports 5+ distance bucket, infinite maxDistance (including unreachable), and top rankings", () => {
+    // Build a chain root(1) -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 plus disconnected island 8 -> 9
+    const g = CompactSocialGraph.empty(pk(1));
+    const ts = 1_700_000_000;
+    g.applyEvent({ kind: 3, pubkey: pk(1), created_at: ts, tags: [["p", pk(2)]] });
+    g.applyEvent({ kind: 3, pubkey: pk(2), created_at: ts, tags: [["p", pk(3)]] });
+    g.applyEvent({ kind: 3, pubkey: pk(3), created_at: ts, tags: [["p", pk(4)]] });
+    g.applyEvent({ kind: 3, pubkey: pk(4), created_at: ts, tags: [["p", pk(5)]] });
+    g.applyEvent({ kind: 3, pubkey: pk(5), created_at: ts, tags: [["p", pk(6)]] });
+    g.applyEvent({ kind: 3, pubkey: pk(6), created_at: ts, tags: [["p", pk(7)]] });
+    // Disconnected island
+    g.applyEvent({ kind: 3, pubkey: pk(8), created_at: ts, tags: [["p", pk(9)]] });
+    // Mute on pk(9) from pk(8)
+    g.applyEvent({ kind: 10000, pubkey: pk(8), created_at: ts, tags: [["p", pk(9)]] });
+
+    // Distance 5+ collects both pk(6) (distance 5) and pk(7) (distance 6)
+    const fivePlus = Array.from(g.getDistanceUserIds(5, 0, true)).map((id) => g.strOf(id));
+    expect(fivePlus).toHaveLength(2);
+    expect(fivePlus).toContain(pk(6));
+    expect(fivePlus).toContain(pk(7));
+
+    // Infinite maxDistance (1000) includes 5+, 6+, AND disconnected nodes (pk(8), pk(9))
+    const infSub = g.extractVisualSubgraph({
+      maxDistance: 1000,
+      nodeLimit: 50,
+      direction: "outbound",
+    });
+    expect(infSub.pubKeys).toContain(pk(6));
+    expect(infSub.pubKeys).toContain(pk(7));
+    expect(infSub.pubKeys).toContain(pk(8));
+    expect(infSub.pubKeys).toContain(pk(9));
+
+    // Following pubkeys helper & top ranked helpers
+    expect(g.getFollowingPubKeys(pk(1))).toEqual([pk(2)]);
+    const topMuted = g.getTopRankedIds("muted", 5).map((r) => ({ pk: g.strOf(r.id), count: r.count }));
+    expect(topMuted).toEqual([{ pk: pk(9), count: 1 }]);
+  });
+});

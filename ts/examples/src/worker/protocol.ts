@@ -63,8 +63,16 @@ export interface RelationsPage {
   hasMore: boolean;
 }
 
+export type TopProfileRanking = "followed" | "muted";
+
+export interface TopProfileItem extends ProfileEntry {
+  count: number;
+  distance: number;
+}
+
 export interface ExploreBucket {
   distance: number;
+  andAbove?: boolean;
   count: number;
   samples: (ProfileEntry & { followerCount: number; distance: number })[];
 }
@@ -100,6 +108,7 @@ export type WorkerRequest =
       id: number;
       type: "getDistanceUsersPage";
       distance: number;
+      andAbove?: boolean;
       offset: number;
       limit: number;
       shuffleSeed?: number;
@@ -114,6 +123,10 @@ export type WorkerRequest =
   | { id: number; type: "exportBinary" }
   | { id: number; type: "applyEvents"; events: NostrListEvent[] }
   | { id: number; type: "upsertProfile"; profile: ProfileEntry }
+  | { id: number; type: "getTopProfiles"; ranking: TopProfileRanking; limit: number }
+  | { id: number; type: "getFollowingPubKeys"; pubKey: string }
+  | { id: number; type: "recalculateDistances" }
+  | { id: number; type: "clearCache" }
   | { id: number; type: "cancelDownload" };
 
 export type WorkerResponse =
