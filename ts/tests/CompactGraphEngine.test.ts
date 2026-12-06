@@ -79,7 +79,7 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(loaded.size().mutes).toBe(1);
 
     // Subgraph extraction hides muted/overmuted node `d` altogether
-    const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 50, direction: "outbound" });
+    const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 50 });
     expect(sub.nodeCount).toBe(3);
     expect(sub.edgeCount).toBe(3);
     expect(sub.rootIndex).toBe(0);
@@ -116,7 +116,7 @@ describe("CompactSocialGraph CSR engine", () => {
       fs.readFileSync(path.join(tsRoot, "examples/public/social-graph-expanded.bin"))
     );
     const g = CompactSocialGraph.fromBinary(DEFAULT_ROOT, expandedBytes);
-    const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 1000, direction: "outbound" });
+    const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 1000 });
     const comm = detectCommunities(sub.nodeCount, sub.edges, sub.edgeFlags, sub.rootIndex);
 
     expect(comm.clusterIds.length).toBe(sub.nodeCount);

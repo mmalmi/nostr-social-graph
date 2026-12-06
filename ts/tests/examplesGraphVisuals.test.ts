@@ -548,7 +548,6 @@ describe("overmuted user hiding (iris-social consensus) and distance pagination"
     const sub = g.extractVisualSubgraph({
       maxDistance: 3,
       nodeLimit: 100,
-      direction: "outbound",
       focusPubKey: spammer,
     });
     expect(sub.pubKeys).not.toContain(spammer);
@@ -624,7 +623,7 @@ describe("overmuted user hiding (iris-social consensus) and distance pagination"
     for (const pk of refOvermuted) {
       expect(compactOvermuted.has(pk)).toBe(true);
     }
-    const sub = compact.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 5000, direction: "outbound" });
+    const sub = compact.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 5000 });
     for (const pk of sub.pubKeys) {
       expect(refOvermuted.has(pk)).toBe(false);
     }

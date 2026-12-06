@@ -204,12 +204,9 @@ export interface ListEventDiff {
   targetPubKey?: string;
 }
 
-export type GraphDirection = "outbound" | "mutual" | "all";
-
 export interface VisualSubgraphOptions {
   maxDistance: number;
   nodeLimit: number;
-  direction: GraphDirection;
   focusPubKey?: string;
 }
 
@@ -1979,7 +1976,6 @@ export class CompactSocialGraph {
   extractVisualSubgraph(options: VisualSubgraphOptions): VisualSubgraphData {
     const maxDist = Math.max(1, Math.min(options.maxDistance, Math.max(1, this.maxDistance)));
     const nodeLimit = Math.max(10, Math.min(options.nodeLimit, 120_000));
-    const direction = options.direction;
     const focusGraphId = options.focusPubKey ? this.idOf(options.focusPubKey) : -1;
 
     const totalNodes = this.totalNodeCount;
@@ -2408,7 +2404,6 @@ export class CompactSocialGraph {
     while (hashCap < minHashCap) hashCap <<= 1;
     const hashMask = hashCap - 1;
     const seenTable = new Float64Array(hashCap);
-    const dedupAllUndirected = direction === "mutual" || direction === "all";
 
     const tryMarkSeen = (a: number, b: number): boolean => {
       const lo = a < b ? a : b;
@@ -2428,7 +2423,7 @@ export class CompactSocialGraph {
 
     const emitEdge = (uIdx: number, vIdx: number, uDist: number, isMutual: boolean): boolean => {
       if (edgeCount >= maxTotalEdges) return false;
-      if (dedupAllUndirected || isMutual) {
+      if (isMutual) {
         if (!tryMarkSeen(uIdx, vIdx)) return false;
       }
       const vDist = distances[vIdx];
@@ -2449,7 +2444,6 @@ export class CompactSocialGraph {
     const topV = new Int32Array(perNodeEdgeCap);
     const topMut = new Uint8Array(perNodeEdgeCap);
     const topScore = new Float32Array(perNodeEdgeCap);
-    const mutualOnly = direction === "mutual";
 
     // Pass 1: root's edges + spanning parent edges + prioritized mutual/peer community edges.
     for (let i = 0; i < nodeCount && edgeCount < maxTotalEdges; i++) {
@@ -2464,7 +2458,6 @@ export class CompactSocialGraph {
           const vIdx = selectedIdx[vGid];
           if (vIdx <= 0) return;
           const isMutual = isFollowingFast(vGid, uGid);
-          if (mutualOnly && !isMutual) return;
           const isSpanning = distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0;
           if (!isSpanning && added >= rootCap) return;
           if (emitEdge(0, vIdx, uDist, isMutual)) added++;
@@ -2517,59 +2510,7 @@ export class CompactSocialGraph {
         const outDeg = fe - fs;
         const inDeg = re - rs;
 
-        if (mutualOnly) {
-          if (inDeg === 0) continue;
-          // Pure sorted intersection of followTargets[fs..fe] and followerSources[rs..re]
-          if (inDeg <= outDeg * 6 && outDeg <= inDeg * 6) {
-            let p = fs;
-            let rp = rs;
-            while (p < fe && rp < re && edgeCount < maxTotalEdges) {
-              const vGid = followTargets[p];
-              const fGid = followerSources[rp];
-              if (vGid < fGid) {
-                p++;
-              } else if (vGid > fGid) {
-                rp++;
-              } else {
-                p++;
-                rp++;
-                const vIdx = selectedIdx[vGid];
-                if (vIdx === -1 || vIdx === i) continue;
-                if (distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0) {
-                  emitEdge(i, vIdx, uDist, true);
-                } else {
-                  insertTopCandidate(vIdx, 1, 100 + specificity[vIdx]);
-                }
-              }
-            }
-          } else if (inDeg < outDeg) {
-            // Iterate the much smaller follower list and binary-search followTargets[fs..fe]
-            for (let rp = rs; rp < re && edgeCount < maxTotalEdges; rp++) {
-              const vGid = followerSources[rp];
-              const vIdx = selectedIdx[vGid];
-              if (vIdx === -1 || vIdx === i) continue;
-              if (!binarySearchRange(followTargets, fs, fe, vGid)) continue;
-              if (distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0) {
-                emitEdge(i, vIdx, uDist, true);
-              } else {
-                insertTopCandidate(vIdx, 1, 100 + specificity[vIdx]);
-              }
-            }
-          } else {
-            // Iterate the much smaller follow list and binary-search followerSources[rs..re]
-            for (let p = fs; p < fe && edgeCount < maxTotalEdges; p++) {
-              const vGid = followTargets[p];
-              const vIdx = selectedIdx[vGid];
-              if (vIdx === -1 || vIdx === i) continue;
-              if (!binarySearchRange(followerSources, rs, re, vGid)) continue;
-              if (distances[vIdx] === uDist + 1 && hasIncoming[vIdx] === 0) {
-                emitEdge(i, vIdx, uDist, true);
-              } else {
-                insertTopCandidate(vIdx, 1, 100 + specificity[vIdx]);
-              }
-            }
-          }
-        } else if (inDeg === 0) {
+        if (inDeg === 0) {
           // Node has 0 followers -> zero edges can be mutual! Pure sequential scan.
           for (let p = fs; p < fe && edgeCount < maxTotalEdges; p++) {
             const vIdx = selectedIdx[followTargets[p]];
@@ -2641,7 +2582,6 @@ export class CompactSocialGraph {
           if (!isSpanning && topCount === cap && 100 + spec <= cutoff) return;
 
           const isMutual = isFollowingFast(vGid, uGid);
-          if (mutualOnly && !isMutual) return;
           if (isSpanning) {
             emitEdge(i, vIdx, uDist, isMutual);
             return;
@@ -2671,46 +2611,44 @@ export class CompactSocialGraph {
       }
     }
 
-    // Pass 2: if "all" or "outbound" left any distance > 0 node without a visible edge,
+    // Pass 2: if any distance > 0 node was left without a visible edge,
     // connect it to its highest-follower visible follower (keeps no floating orphans).
-    if (!mutualOnly) {
-      for (let vIdx = 1; vIdx < nodeCount && edgeCount < maxTotalEdges; vIdx++) {
-        if (hasIncoming[vIdx]) continue;
-        const vGid = selectedIds[vIdx];
-        let bestParent = -1;
-        let bestDist = 255;
-        let bestFollowers = -1;
+    for (let vIdx = 1; vIdx < nodeCount && edgeCount < maxTotalEdges; vIdx++) {
+      if (hasIncoming[vIdx]) continue;
+      const vGid = selectedIds[vIdx];
+      let bestParent = -1;
+      let bestDist = 255;
+      let bestFollowers = -1;
 
-        const considerFollower = (uGid: number) => {
-          const uIdx = selectedIdx[uGid];
-          if (uIdx === -1 || uIdx === vIdx) return;
-          const ud = distances[uIdx];
-          const uf = followerCounts[uIdx];
-          if (ud < bestDist || (ud === bestDist && uf > bestFollowers)) {
-            bestParent = uIdx;
-            bestDist = ud;
-            bestFollowers = uf;
-          }
-        };
-
-        if (!hasFollowerDeltas && vGid < baseN) {
-          const fs = followerOffsets[vGid];
-          const fe = followerOffsets[vGid + 1];
-          for (let p = fs; p < fe; p++) {
-            considerFollower(followerSources[p]);
-          }
-        } else {
-          this.forEachFollowerId(vGid, considerFollower);
+      const considerFollower = (uGid: number) => {
+        const uIdx = selectedIdx[uGid];
+        if (uIdx === -1 || uIdx === vIdx) return;
+        const ud = distances[uIdx];
+        const uf = followerCounts[uIdx];
+        if (ud < bestDist || (ud === bestDist && uf > bestFollowers)) {
+          bestParent = uIdx;
+          bestDist = ud;
+          bestFollowers = uf;
         }
+      };
 
-        if (bestParent !== -1) {
-          edgesBuf[edgeCount * 2] = bestParent;
-          edgesBuf[edgeCount * 2 + 1] = vIdx;
-          edgeDistBuf[edgeCount] = bestDist;
-          edgeFlagBuf[edgeCount] = isFollowingFast(vGid, selectedIds[bestParent]) ? 1 : 0;
-          edgeCount++;
-          hasIncoming[vIdx] = 1;
+      if (!hasFollowerDeltas && vGid < baseN) {
+        const fs = followerOffsets[vGid];
+        const fe = followerOffsets[vGid + 1];
+        for (let p = fs; p < fe; p++) {
+          considerFollower(followerSources[p]);
         }
+      } else {
+        this.forEachFollowerId(vGid, considerFollower);
+      }
+
+      if (bestParent !== -1) {
+        edgesBuf[edgeCount * 2] = bestParent;
+        edgesBuf[edgeCount * 2 + 1] = vIdx;
+        edgeDistBuf[edgeCount] = bestDist;
+        edgeFlagBuf[edgeCount] = isFollowingFast(vGid, selectedIds[bestParent]) ? 1 : 0;
+        edgeCount++;
+        hasIncoming[vIdx] = 1;
       }
     }
 

@@ -35,7 +35,7 @@
   import { settingsStore } from "../utils/settings";
   import { appSettings, exchangeRateState } from "../utils/stores";
   import { graphClient } from "../worker/graphClient";
-  import type { GraphDirection, NostrListEvent, VisualGraphPayload } from "../worker/protocol";
+  import type { NostrListEvent, VisualGraphPayload } from "../worker/protocol";
   import LiveWhisperPanel, { type LiveWhisperItem } from "./LiveWhisperPanel.svelte";
   import { LIVE_CATEGORY_META } from "./WhisperEventIcon.svelte";
 
@@ -44,12 +44,6 @@
   const LIVE_WHISPER_SCROLLED_MAX = 160;
   const NODE_LIMIT_OPTIONS = [1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000] as const;
   const INFINITE_DEGREE = 1000;
-
-  const DIRECTION_OPTIONS: readonly { value: GraphDirection; label: string }[] = [
-    { value: "outbound", label: "Follows" },
-    { value: "mutual", label: "Mutual" },
-    { value: "all", label: "All links" },
-  ];
 
   const COLOR_MODE_OPTIONS: readonly { value: GraphColorMode; label: string }[] = [
     { value: "clusters", label: "Clusters" },
@@ -168,7 +162,6 @@
 
   const showDistance = $derived($appSettings.graphMaxDistance);
   const nodeLimit = $derived($appSettings.graphNodeLimit ?? defaultNodeLimit());
-  const direction = $derived($appSettings.graphDirection);
   const colorMode = $derived($appSettings.graphColorMode);
   const showAvatars = $derived($appSettings.showAvatars);
   const showClusterLabels = $derived($appSettings.showClusterLabels);
@@ -735,9 +728,8 @@
     const lv = layoutVersion;
     const maxDist = showDistance;
     const limit = nodeLimit;
-    const dir = direction;
     if (!isReady) return;
-    const extractKey = `${root}:${lv}:${maxDist}:${limit}:${dir}`;
+    const extractKey = `${root}:${lv}:${maxDist}:${limit}`;
     if (extractKey === lastExtractKey) return;
     lastExtractKey = extractKey;
     let cancelled = false;
@@ -756,7 +748,6 @@
       .extractVisualSubgraph({
         maxDistance: maxDist,
         nodeLimit: limit,
-        direction: dir,
         focusPubKey: untrack(() => selectedPubKey) || root,
       })
       .then((payload) => {
@@ -918,9 +909,6 @@
   }
   function handleNodeLimitChange(nextLimit: number) {
     settingsStore.update({ graphNodeLimit: nextLimit });
-  }
-  function setDirection(next: GraphDirection) {
-    settingsStore.update({ graphDirection: next });
   }
   function setColorMode(next: GraphColorMode) {
     settingsStore.update({ graphColorMode: next });
@@ -1154,15 +1142,6 @@
           options={nodeLimitOptions}
           onChange={handleNodeLimitChange}
           minMenuWidth={108}
-        />
-
-        <GlassSelect
-          ariaLabel="Link filter"
-          title="Visible follow link type"
-          value={direction}
-          options={DIRECTION_OPTIONS}
-          onChange={setDirection}
-          minMenuWidth={124}
         />
 
         <GlassSelect

@@ -260,7 +260,6 @@ describe("examples settings store", () => {
     expect(settingsStore.getState().showClusterLabels).toBe(false);
     expect(settingsStore.getState().graphMaxDistance).toBe(4);
     expect(settingsStore.getState().graphNodeLimit).toBeNull();
-    expect(settingsStore.getState().graphDirection).toBe("outbound");
     expect(settingsStore.getState().graphColorMode).toBe("clusters");
     expect(settingsStore.getState().graphIs3D).toBe(false);
     expect(settingsStore.getState().graph3DFlyMode).toBe(false);
@@ -274,7 +273,6 @@ describe("examples settings store", () => {
       showClusterLabels: true,
       graphMaxDistance: 2,
       graphNodeLimit: 10000,
-      graphDirection: "mutual",
       graphColorMode: "distance",
       graphIs3D: true,
       graph3DFlyMode: true,
@@ -288,7 +286,6 @@ describe("examples settings store", () => {
       showClusterLabels: true,
       graphMaxDistance: 2,
       graphNodeLimit: 10000,
-      graphDirection: "mutual",
       graphColorMode: "distance",
       graphIs3D: true,
       graph3DFlyMode: true,
@@ -296,17 +293,17 @@ describe("examples settings store", () => {
       liveFeedOpen: false,
     });
 
-    // Invalid display values fall back safely during normalization
+    // Invalid display values fall back safely during normalization (legacy keys ignored)
     const fallbackNorm = normalizeAppSettings({
       graphMaxDistance: 99,
       graphNodeLimit: 777,
-      graphDirection: "invalid" as unknown as "outbound",
+      graphDirection: "mutual",
       graphColorMode: "invalid" as unknown as "clusters",
-    });
+    } as Record<string, unknown>);
     expect(fallbackNorm.graphMaxDistance).toBe(4);
     expect(fallbackNorm.graphNodeLimit).toBeNull();
-    expect(fallbackNorm.graphDirection).toBe("outbound");
     expect(fallbackNorm.graphColorMode).toBe("clusters");
+    expect("graphDirection" in fallbackNorm).toBe(false);
 
     settingsStore.addRelay("relay.custom.test");
     expect(settingsStore.getActiveRelays()).toContain("wss://relay.custom.test");
@@ -361,7 +358,6 @@ describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () =
     const infSub = g.extractVisualSubgraph({
       maxDistance: 1000,
       nodeLimit: 50,
-      direction: "outbound",
     });
     expect(infSub.pubKeys).toContain(pk(6));
     expect(infSub.pubKeys).toContain(pk(7));
@@ -382,16 +378,16 @@ describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () =
     expect(g.getIncludeOvermuted()).toBe(false);
     expect(Array.from(g.getSortedRelationIds(pk(2), "following")).map((id) => g.strOf(id))).not.toContain(pk(10));
     expect(
-      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50, direction: "outbound" }).pubKeys
+      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50 }).pubKeys
     ).not.toContain(pk(10));
 
     expect(g.setIncludeOvermuted(true)).toBe(true);
     expect(Array.from(g.getSortedRelationIds(pk(2), "following")).map((id) => g.strOf(id))).toContain(pk(10));
     expect(
-      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50, direction: "outbound" }).pubKeys
+      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50 }).pubKeys
     ).toContain(pk(10));
     expect(
-      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50, direction: "outbound" }).overmutedPubKeys
+      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50 }).overmutedPubKeys
     ).toEqual([]);
 
     // Unreachable users (distance -1 internally) sort AFTER reachable users in getSortedRelationIds

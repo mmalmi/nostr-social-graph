@@ -179,7 +179,6 @@ test.describe("examples web app E2E", () => {
         JSON.stringify({
           graphNodeLimit: 100000,
           graphMaxDistance: 4,
-          graphDirection: "outbound",
           graphColorMode: "clusters",
         })
       );

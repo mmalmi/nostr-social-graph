@@ -11,7 +11,6 @@ export const DEFAULT_GRAPH_RELAYS = [
   "wss://nos.lol",
 ] as const;
 
-export type GraphDisplayDirection = "outbound" | "mutual" | "all";
 export type GraphDisplayColorMode = "clusters" | "distance";
 
 export const VALID_GRAPH_DISTANCES = new Set([1, 2, 3, 4, 1000]);
@@ -31,7 +30,6 @@ export interface GraphAppSettings {
   showClusterLabels: boolean;
   graphMaxDistance: number;
   graphNodeLimit: number | null;
-  graphDirection: GraphDisplayDirection;
   graphColorMode: GraphDisplayColorMode;
   graphIs3D: boolean;
   graph3DFlyMode: boolean;
@@ -54,7 +52,6 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   showClusterLabels: false,
   graphMaxDistance: 4,
   graphNodeLimit: null,
-  graphDirection: "outbound",
   graphColorMode: "clusters",
   graphIs3D: false,
   graph3DFlyMode: false,
@@ -111,10 +108,6 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     typeof obj.graphNodeLimit === "number" && VALID_GRAPH_NODE_LIMITS.has(obj.graphNodeLimit)
       ? obj.graphNodeLimit
       : null;
-  const graphDirection: GraphDisplayDirection =
-    obj.graphDirection === "mutual" || obj.graphDirection === "all" || obj.graphDirection === "outbound"
-      ? obj.graphDirection
-      : DEFAULT_APP_SETTINGS.graphDirection;
   const graphColorMode: GraphDisplayColorMode =
     obj.graphColorMode === "distance" || obj.graphColorMode === "clusters"
       ? obj.graphColorMode
@@ -144,7 +137,6 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     showClusterLabels: obj.showClusterLabels === true,
     graphMaxDistance,
     graphNodeLimit,
-    graphDirection,
     graphColorMode,
     graphIs3D: obj.graphIs3D === true,
     graph3DFlyMode: obj.graph3DFlyMode === true,
@@ -169,7 +161,6 @@ function cloneSettings(s: GraphAppSettings): GraphAppSettings {
     showClusterLabels: s.showClusterLabels,
     graphMaxDistance: s.graphMaxDistance,
     graphNodeLimit: s.graphNodeLimit,
-    graphDirection: s.graphDirection,
     graphColorMode: s.graphColorMode,
     graphIs3D: s.graphIs3D,
     graph3DFlyMode: s.graph3DFlyMode,

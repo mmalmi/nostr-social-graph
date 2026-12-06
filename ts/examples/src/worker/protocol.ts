@@ -1,6 +1,5 @@
 import type {
   CompactGraphSize,
-  GraphDirection,
   ListChangeAction,
   ListEventDiff,
   NostrListEvent,
@@ -155,7 +154,6 @@ export type WorkerResponse =
 
 export type {
   CompactGraphSize,
-  GraphDirection,
   ListChangeAction,
   ListEventDiff,
   NostrListEvent,
