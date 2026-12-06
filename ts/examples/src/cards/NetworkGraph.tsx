@@ -430,12 +430,21 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           });
         }
       },
-      onClickNode: (index) => {
+      onClickNode: (index, liveEvent) => {
         const d = graphDataRef.current;
-        if (d && d.pubKeys[index]) {
-          lastGraphClickPubKeyRef.current = d.pubKeys[index];
-          onSelectRef.current(d.pubKeys[index]);
+        if (!d || !d.pubKeys[index]) return;
+        if (liveEvent?.eventId && onFocusLivePostRef.current) {
+          const targetPk = (liveEvent.pubKey || d.pubKeys[index]).toLowerCase();
+          lastGraphClickPubKeyRef.current = targetPk;
+          onFocusLivePostRef.current({
+            pubKey: targetPk,
+            eventId: liveEvent.eventId,
+            event: liveEvent.event as NostrEvent | undefined,
+          });
+          return;
         }
+        lastGraphClickPubKeyRef.current = d.pubKeys[index];
+        onSelectRef.current(d.pubKeys[index]);
       },
       onClickBackground: () => {
         onClickBackgroundRef.current?.();
@@ -746,11 +755,26 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             onTwinkle: (nodeIdx, category, fromP2P, preview) => {
               const catMeta = LIVE_CATEGORY_META[category];
               const glyph = preview?.reactionEmoji || catMeta.glyph;
+              const d = graphDataRef.current;
+              const actorPk = d?.pubKeys[nodeIdx]?.toLowerCase();
+              const targetPk = (
+                preview?.event?.pubkey ??
+                (category === "reaction" || category === "repost" || category === "zap"
+                  ? preview?.targetPubKey ?? actorPk
+                  : actorPk)
+              )?.toLowerCase();
+              const eventId = preview?.event?.id ?? preview?.eventId;
+              const eventContext =
+                targetPk && eventId
+                  ? { pubKey: targetPk, eventId, event: preview?.event }
+                  : undefined;
               rendererRef.current?.triggerTwinkle(
                 nodeIdx,
                 LIVE_CATEGORY_RGB[category],
                 fromP2P ? 1.25 : 1.0,
-                glyph
+                glyph,
+                false,
+                eventContext
               );
               // When relayGraphUpdates is enabled, kind 3 / 10000 whispers wait ~120ms for
               // applyEventsWithDiffs so single-user changes display "followed/muted <user>".
@@ -777,12 +801,27 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                     : category === "repost"
                       ? { kind: "repost" as const }
                       : { kind: "reply" as const };
+              const d = graphDataRef.current;
+              const srcPk = d?.pubKeys[srcIdx]?.toLowerCase();
+              const dstPk = d?.pubKeys[dstIdx]?.toLowerCase();
+              const targetPk = (
+                preview?.event?.pubkey ??
+                (category === "reaction" || category === "repost" || category === "zap"
+                  ? preview?.targetPubKey ?? dstPk ?? srcPk
+                  : srcPk)
+              )?.toLowerCase();
+              const eventId = preview?.event?.id ?? preview?.eventId;
+              const eventContext =
+                targetPk && eventId
+                  ? { pubKey: targetPk, eventId, event: preview?.event }
+                  : undefined;
               rendererRef.current?.triggerMention(
                 srcIdx,
                 dstIdx,
                 LIVE_CATEGORY_RGB[category],
                 glyph,
-                sparkleIcon
+                sparkleIcon,
+                eventContext
               );
               pushWhisper(srcIdx, category, dstIdx, preview);
             },

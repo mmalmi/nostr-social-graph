@@ -259,7 +259,7 @@ describe("examples settings store", () => {
     expect(settingsStore.getState().showMutes).toBe(false);
     expect(settingsStore.getState().showOvermuted).toBe(false);
     expect(settingsStore.getState().showAvatars).toBe(true);
-    expect(settingsStore.getState().showClusterLabels).toBe(true);
+    expect(settingsStore.getState().showClusterLabels).toBe(false);
     expect(settingsStore.getState().graphMaxDistance).toBe(4);
     expect(settingsStore.getState().graphNodeLimit).toBeNull();
     expect(settingsStore.getState().graphDirection).toBe("outbound");
@@ -273,7 +273,7 @@ describe("examples settings store", () => {
       showMutes: true,
       showOvermuted: true,
       showAvatars: false,
-      showClusterLabels: false,
+      showClusterLabels: true,
       graphMaxDistance: 2,
       graphNodeLimit: 10000,
       graphDirection: "mutual",
@@ -287,7 +287,7 @@ describe("examples settings store", () => {
       showMutes: true,
       showOvermuted: true,
       showAvatars: false,
-      showClusterLabels: false,
+      showClusterLabels: true,
       graphMaxDistance: 2,
       graphNodeLimit: 10000,
       graphDirection: "mutual",
