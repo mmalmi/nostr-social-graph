@@ -81,6 +81,56 @@ export interface CameraBasis3D {
 }
 
 /**
+ * Pure 3D two-finger touch gesture step: combines pinch-to-fly along the midpoint ray
+ * with simultaneous cockpit lateral/vertical strafing, clamped inside `max3DRadius`.
+ */
+export function compute3DPinchStrafeStep(params: {
+  camX: number;
+  camY: number;
+  camZ: number;
+  basis: CameraBasis3D;
+  factor: number;
+  dx: number;
+  dy: number;
+  ndcX: number;
+  ndcY: number;
+  aspect: number;
+  max3DRadius: number;
+}): { camX: number; camY: number; camZ: number } {
+  const { basis, factor, dx, dy, ndcX, ndcY, aspect, max3DRadius } = params;
+  const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = basis;
+  const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
+
+  let rayX = fx + rx * (ndcX * tanHalfFov * aspect) + ux * (ndcY * tanHalfFov);
+  let rayY = fy + ry * (ndcX * tanHalfFov * aspect) + uy * (ndcY * tanHalfFov);
+  let rayZ = fz + rz * (ndcX * tanHalfFov * aspect) + uz * (ndcY * tanHalfFov);
+  const rLen = Math.hypot(rayX, rayY, rayZ) || 1;
+  rayX /= rLen;
+  rayY /= rLen;
+  rayZ /= rLen;
+
+  const refDist = Math.max(
+    130,
+    Math.min(max3DRadius * 0.75, Math.hypot(params.camX, params.camY, params.camZ))
+  );
+  const pinchStep = (1 - factor) * refDist * 0.95;
+  const strafeScale = refDist * 0.0016;
+
+  let camX = params.camX + rayX * pinchStep + (-rx * dx + ux * dy) * strafeScale;
+  let camY = params.camY + rayY * pinchStep + (-ry * dx + uy * dy) * strafeScale;
+  let camZ = params.camZ + rayZ * pinchStep + (-rz * dx + uz * dy) * strafeScale;
+
+  const r = Math.hypot(camX, camY, camZ);
+  if (r > max3DRadius && r > 0) {
+    const clamp = max3DRadius / r;
+    camX *= clamp;
+    camY *= clamp;
+    camZ *= clamp;
+  }
+  return { camX, camY, camZ };
+}
+
+/**
  * In 3D free-fly mode, detects when the viewport is facing empty void (no graph nodes in frustum)
  * and computes the shortest screen-space turning direction to bring the graph back into view.
  */
@@ -1159,6 +1209,9 @@ export class NetworkGraphRenderer {
   private animatingAvatars = false;
   private lastFrameTime = performance.now();
   private keysDown = new Set<string>();
+  private virtualMoveForward = 0;
+  private virtualMoveRight = 0;
+  private virtualMoveUp = 0;
   private panVelX = 0;
   private panVelY = 0;
   private panVelZ = 0;
@@ -1990,6 +2043,9 @@ export class NetworkGraphRenderer {
     this.panVelY = 0;
     this.panVelZ = 0;
     if (!is3D) {
+      this.virtualMoveForward = 0;
+      this.virtualMoveRight = 0;
+      this.virtualMoveUp = 0;
       this.voidArrowAlpha = 0;
       this.voidArrowHasAngle = false;
       this.voidArrowAnimating = false;
@@ -2516,6 +2572,24 @@ export class NetworkGraphRenderer {
     this.goalYaw = 0;
     this.goalPitch = 0;
     this.animatingCamera = true;
+  }
+
+  /**
+   * Set continuous analog virtual flight / pan input (each axis clamped to [-1, 1]).
+   * Used by mobile/touchscreen 3D flight controls so users can fly smoothly without arrow keys.
+   */
+  setVirtualMoveInput(forward: number, right: number, up: number): void {
+    this.virtualMoveForward = Math.max(-1, Math.min(1, Number.isFinite(forward) ? forward : 0));
+    this.virtualMoveRight = Math.max(-1, Math.min(1, Number.isFinite(right) ? right : 0));
+    this.virtualMoveUp = Math.max(-1, Math.min(1, Number.isFinite(up) ? up : 0));
+    if (
+      this.virtualMoveForward !== 0 ||
+      this.virtualMoveRight !== 0 ||
+      this.virtualMoveUp !== 0
+    ) {
+      this.autoRotate = false;
+      this.animatingCamera = false;
+    }
   }
 
   zoomBy(factor: number, smooth = true): void {
@@ -4512,9 +4586,9 @@ export class NetworkGraphRenderer {
   }
 
   private stepKeyboardPan(dtSec: number): boolean {
-    let moveRight = 0;
-    let moveForwardOrUp = 0;
-    let moveVert3D = 0;
+    let moveRight = this.virtualMoveRight;
+    let moveForwardOrUp = this.virtualMoveForward;
+    let moveVert3D = this.virtualMoveUp;
     let zoomDir = 0;
 
     if (this.keysDown.has("a") || this.keysDown.has("arrowleft")) moveRight -= 1;
@@ -4526,7 +4600,10 @@ export class NetworkGraphRenderer {
     if (this.keysDown.has("=") || this.keysDown.has("+")) zoomDir -= 1;
     if (this.keysDown.has("-") || this.keysDown.has("_")) zoomDir += 1;
 
-    const hasInput = moveRight !== 0 || moveForwardOrUp !== 0 || (this.is3D && moveVert3D !== 0);
+    const hasInput =
+      Math.abs(moveRight) > 0.001 ||
+      Math.abs(moveForwardOrUp) > 0.001 ||
+      (this.is3D && Math.abs(moveVert3D) > 0.001);
     if (hasInput || zoomDir !== 0) {
       this.autoRotate = false;
       this.animatingCamera = false;
@@ -4539,15 +4616,17 @@ export class NetworkGraphRenderer {
 
     const { max2DDistance, max3DRadius } = this.getCameraBounds();
     if (this.is3D) {
-      // Free-fly spaceship controls: W/S fly forward/back along look ray, A/D strafe, Q/E vertical
+      // Free-fly spaceship controls: W/S or touch stick fly forward/back, A/D strafe, Q/E vertical
       let fwd = moveForwardOrUp - zoomDir;
       let str = moveRight;
       let up = moveVert3D;
       const len = Math.hypot(fwd, str, up);
-      if (len > 0) {
-        fwd /= len;
-        str /= len;
-        up /= len;
+      if (len > 0.001) {
+        if (len > 1) {
+          fwd /= len;
+          str /= len;
+          up /= len;
+        }
         const flySpeed =
           Math.max(
             190,
@@ -4769,7 +4848,29 @@ export class NetworkGraphRenderer {
             this.targetX = worldX - ndcX * newHalfW - dx * unitsPerPx;
             this.targetY = worldY - ndcY * newHalfH + dy * unitsPerPx;
           } else {
-            this.zoomBy(factor, false);
+            // 3D two-finger gesture: pinch flies along midpoint ray while simultaneous drag strafes cockpit
+            const aspect = this.width / Math.max(1, this.height);
+            const ndcX = ((midX - rect.left) / Math.max(1, this.width)) * 2 - 1;
+            const ndcY = 1 - ((midY - rect.top) / Math.max(1, this.height)) * 2;
+            const { max3DRadius } = this.getCameraBounds();
+            this.autoRotate = false;
+            this.animatingCamera = false;
+            const nextCam = compute3DPinchStrafeStep({
+              camX: this.camX,
+              camY: this.camY,
+              camZ: this.camZ,
+              basis: this.getCameraBasis(),
+              factor,
+              dx,
+              dy,
+              ndcX,
+              ndcY,
+              aspect,
+              max3DRadius,
+            });
+            this.camX = nextCam.camX;
+            this.camY = nextCam.camY;
+            this.camZ = nextCam.camZ;
           }
           this.labelsDirty = true;
         }
@@ -5099,6 +5200,9 @@ export class NetworkGraphRenderer {
 
     const onWindowBlur = () => {
       this.keysDown.clear();
+      this.virtualMoveForward = 0;
+      this.virtualMoveRight = 0;
+      this.virtualMoveUp = 0;
     };
 
     el.addEventListener("pointerdown", onPointerDown);

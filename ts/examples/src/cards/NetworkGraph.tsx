@@ -7,6 +7,7 @@ import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { CustomEmoji } from "../ui/CustomEmoji";
 import { GlassCheckboxChip, GlassSelect } from "../ui/GlassControls";
+import { TouchFlightControls } from "../ui/TouchFlightControls";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
@@ -298,8 +299,35 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const showAvatars = settings.showAvatars;
   const showClusterLabels = settings.showClusterLabels;
   const is3D = settings.graphIs3D;
+  const liveEnabled = settings.liveEnabled;
   const liveFeedOpen =
     settings.liveFeedOpen ?? (typeof window === "undefined" || window.innerWidth >= 768);
+  const [touchInputDetected, setTouchInputDetected] = useState(false);
+  const [coarseOrNarrowViewport, setCoarseOrNarrowViewport] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const coarse =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse), (hover: none)").matches;
+    return coarse || window.innerWidth < 768;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(pointer: coarse), (hover: none)")
+        : null;
+    const update = () => {
+      setCoarseOrNarrowViewport(Boolean(mql?.matches) || window.innerWidth < 768);
+    };
+    update();
+    window.addEventListener("resize", update);
+    mql?.addEventListener?.("change", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      mql?.removeEventListener?.("change", update);
+    };
+  }, []);
+  const showTouch3DNav = is3D && (coarseOrNarrowViewport || touchInputDetected);
   const setShowDistance = useCallback(
     (next: number) => settingsStore.update({ graphMaxDistance: next }),
     []
@@ -323,12 +351,20 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       }),
     []
   );
+  const toggleLiveEnabled = useCallback(() => {
+    const next = !settingsStore.getState().liveEnabled;
+    if (next) liveOpenedAtRef.current = Date.now();
+    settingsStore.update({ liveEnabled: next });
+  }, []);
   const toggleLiveFeedOpen = useCallback(() => {
     const cur =
       settingsStore.getState().liveFeedOpen ??
       (typeof window === "undefined" || window.innerWidth >= 768);
     if (!cur) liveOpenedAtRef.current = Date.now();
     settingsStore.update({ liveFeedOpen: !cur });
+  }, []);
+  const handleTouchFlightMove = useCallback((forward: number, right: number, up: number) => {
+    rendererRef.current?.setVirtualMoveInput(forward, right, up);
   }, []);
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
@@ -532,9 +568,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     });
   }, []);
 
-  // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) only while Live box is open;
-  // collapsing the Live box pauses/disconnects subscriptions to save bandwidth, battery, and CPU.
-  const effectiveLiveMode: LiveStreamMode = liveFeedOpen ? "live" : "off";
+  // Connect nostr-pubsub (relays + P2P FIPS/WebRTC) whenever the Live feature checkbox is enabled
+  // (on by default on both desktop and mobile, independent of whether the Live feed widget is open).
+  const effectiveLiveMode: LiveStreamMode = liveEnabled ? "live" : "off";
 
   useEffect(() => {
     if (!ready) return;
@@ -932,11 +968,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     settingsStore.update({ graphNodeLimit: nextLimit });
   }, []);
 
-  const liveActive = liveFeedOpen;
+  const liveActive = liveEnabled;
   const liveConnected =
     liveActive && ((liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0);
   const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
-  const liveCardExpanded = liveActive && !spotlight && !isEmptyGraph;
+  const liveCardExpanded = liveActive && liveFeedOpen && !spotlight && !isEmptyGraph;
 
   useEffect(() => {
     onLiveCardExpandedChange?.(liveCardExpanded);
@@ -1196,11 +1232,29 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onToggle={toggleClusterLabels}
         title="Always display representative user labels on clusters"
       />
+
+      <GlassCheckboxChip
+        label="Live"
+        checked={liveEnabled}
+        onToggle={toggleLiveEnabled}
+        title={
+          liveEnabled
+            ? "Pause live Nostr activity on the graph"
+            : "Enable live Nostr activity on the graph"
+        }
+      />
     </>
   );
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none">
+    <div
+      onPointerDownCapture={(e) => {
+        if (e.pointerType === "touch" && !touchInputDetected) {
+          setTouchInputDetected(true);
+        }
+      }}
+      className="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none"
+    >
       {/* Full-viewport interactive WebGL + Canvas2D overlay */}
       <div ref={containerRef} className="absolute inset-0">
         <canvas ref={glCanvasRef} className="absolute inset-0 block w-full h-full" />
@@ -1257,30 +1311,26 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       )}
 
       {/* Collapsible bottom-left Live activity card (aligned to left border, sharing left column below profile card) */}
-      {!spotlight && !isEmptyGraph && (
+      {liveActive && !spotlight && !isEmptyGraph && (
         <div
           className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 md:left-4 z-20 flex-col items-start text-left ${
-            liveActive && liveFeedOpen
+            liveFeedOpen
               ? "w-[calc(100vw-5.25rem)] md:w-[320px] xl:w-[348px]"
               : "w-auto"
           }`}
         >
           <div
             className={`w-full overflow-hidden border glass-control transition-colors ${
-              liveActive && liveFeedOpen ? "rounded-2xl" : "rounded-full"
+              liveFeedOpen ? "rounded-2xl" : "rounded-full"
             }`}
           >
-            {/* Card heading / collapse toggle (closing pauses live subscriptions) */}
+            {/* Card heading / collapse toggle (independent of Live stream active state) */}
             <button
               type="button"
               onClick={toggleLiveFeedOpen}
               className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
               aria-expanded={liveFeedOpen}
-              title={
-                liveFeedOpen
-                  ? "Collapse live activity (pauses Nostr subscription)"
-                  : "Open live Nostr activity"
-              }
+              title={liveFeedOpen ? "Collapse live feed widget" : "Expand live feed widget"}
             >
               <span className="flex items-center gap-1.5 min-w-0">
                 <span
@@ -1642,6 +1692,24 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             ✕
           </button>
         </div>
+      )}
+
+      {/* Touchscreen / Mobile 3D Virtual Flight Stick + Altitude Controls */}
+      {showTouch3DNav && !isEmptyGraph && mobileSheetState !== "expanded" && (
+        <TouchFlightControls
+          onMoveInput={handleTouchFlightMove}
+          className={`absolute left-3 md:left-4 z-20 transition-[bottom] duration-200 ${
+            mobileSheetState === "compact"
+              ? "bottom-[calc(44dvh+0.75rem)] md:bottom-[5.25rem]"
+              : liveCardExpanded
+                ? liveComposerUser && onPostLiveNote
+                  ? "bottom-[15.75rem]"
+                  : "bottom-[13.25rem]"
+                : liveActive && !spotlight
+                  ? "bottom-[5.25rem]"
+                  : "bottom-11"
+          }`}
+        />
       )}
 
       {/* Floating Maps-style Bottom-Right Zoom & Fit Controls */}

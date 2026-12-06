@@ -134,7 +134,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const p2pLabel = !settings.enableP2P
     ? "Disabled"
     : !liveNet.active
-      ? "Paused (open Live to connect)"
+      ? "Paused (enable Live to connect)"
       : liveNet.peerCount > 0
         ? `${liveNet.peerCount} connected ${liveNet.peerCount === 1 ? "peer" : "peers"}`
         : "Connecting to peers…";

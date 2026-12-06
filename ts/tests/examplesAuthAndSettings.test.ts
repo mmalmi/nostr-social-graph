@@ -17,9 +17,11 @@ import {
 } from "../examples/src/utils/settings";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import {
+  compute3DPinchStrafeStep,
   computeCameraZoomBounds,
   planIncrementalGraphPatch,
 } from "../examples/src/graph/webglRenderer";
+import { computeStickAxes } from "../examples/src/ui/TouchFlightControls";
 import {
   clearHoveredGraphUser,
   getHoveredGraphUser,
@@ -242,6 +244,7 @@ describe("examples settings store", () => {
     expect(settingsStore.getState().graphDirection).toBe("outbound");
     expect(settingsStore.getState().graphColorMode).toBe("clusters");
     expect(settingsStore.getState().graphIs3D).toBe(false);
+    expect(settingsStore.getState().liveEnabled).toBe(true);
     expect(settingsStore.getState().liveFeedOpen).toBeNull();
 
     settingsStore.update({
@@ -254,6 +257,7 @@ describe("examples settings store", () => {
       graphDirection: "mutual",
       graphColorMode: "distance",
       graphIs3D: true,
+      liveEnabled: false,
       liveFeedOpen: false,
     });
     expect(settingsStore.getState()).toMatchObject({
@@ -266,6 +270,7 @@ describe("examples settings store", () => {
       graphDirection: "mutual",
       graphColorMode: "distance",
       graphIs3D: true,
+      liveEnabled: false,
       liveFeedOpen: false,
     });
 
@@ -1127,5 +1132,87 @@ describe("Social-graph engagement filtering & DistancePill", () => {
 
     const connectedHtml = renderToStaticMarkup(React.createElement(DistancePill, { distance: 2 }));
     expect(connectedHtml).toContain("2°");
+  });
+});
+
+describe("3D mobile touch flight controls & two-finger gestures", () => {
+  it("computeStickAxes applies deadzone, clamps knob radius, and maps cardinal directions proportionally", () => {
+    // Inside deadzone produces zero thrust
+    const tiny = computeStickAxes(2, -2, 30, 0.12);
+    expect(tiny.forward).toBe(0);
+    expect(tiny.right).toBe(0);
+
+    // Full push up -> +1 forward, 0 right, knob clamped to -30 Y
+    const up = computeStickAxes(0, -100, 30, 0.12);
+    expect(up.forward).toBeCloseTo(1, 5);
+    expect(up.right).toBeCloseTo(0, 5);
+    expect(up.knobX).toBeCloseTo(0, 5);
+    expect(up.knobY).toBeCloseTo(-30, 5);
+
+    // Full push right -> 0 forward, +1 right
+    const right = computeStickAxes(60, 0, 30, 0.12);
+    expect(right.forward).toBeCloseTo(0, 5);
+    expect(right.right).toBeCloseTo(1, 5);
+    expect(right.knobX).toBeCloseTo(30, 5);
+
+    // Halfway push down -> smooth partial backward thrust (< 1)
+    const halfDown = computeStickAxes(0, 15, 30, 0.12);
+    expect(halfDown.forward).toBeLessThan(0);
+    expect(halfDown.forward).toBeGreaterThan(-0.6);
+  });
+
+  it("compute3DPinchStrafeStep combines pinch-to-ray flight with two-finger cockpit strafe and clamps radius", () => {
+    const basis = { fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
+
+    // Pinching outward (factor < 1) flies forward along -Z
+    const forward = compute3DPinchStrafeStep({
+      camX: 0,
+      camY: 0,
+      camZ: 400,
+      basis,
+      factor: 0.9,
+      dx: 0,
+      dy: 0,
+      ndcX: 0,
+      ndcY: 0,
+      aspect: 1,
+      max3DRadius: 2000,
+    });
+    expect(forward.camZ).toBeLessThan(400);
+    expect(forward.camX).toBeCloseTo(0, 5);
+
+    // Two-finger drag right (+dx) and down (+dy) strafes camera left (-X) and up (+Y)
+    const strafed = compute3DPinchStrafeStep({
+      camX: 0,
+      camY: 0,
+      camZ: 400,
+      basis,
+      factor: 1,
+      dx: 40,
+      dy: 30,
+      ndcX: 0,
+      ndcY: 0,
+      aspect: 1,
+      max3DRadius: 2000,
+    });
+    expect(strafed.camX).toBeLessThan(0);
+    expect(strafed.camY).toBeGreaterThan(0);
+    expect(strafed.camZ).toBeCloseTo(400, 5);
+
+    // Pulling way back clamps safely to max3DRadius
+    const clamped = compute3DPinchStrafeStep({
+      camX: 0,
+      camY: 0,
+      camZ: 1950,
+      basis,
+      factor: 2.0,
+      dx: 0,
+      dy: 0,
+      ndcX: 0,
+      ndcY: 0,
+      aspect: 1,
+      max3DRadius: 2000,
+    });
+    expect(Math.hypot(clamped.camX, clamped.camY, clamped.camZ)).toBeLessThanOrEqual(2000.01);
   });
 });

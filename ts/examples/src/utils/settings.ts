@@ -34,6 +34,7 @@ export interface GraphAppSettings {
   graphDirection: GraphDisplayDirection;
   graphColorMode: GraphDisplayColorMode;
   graphIs3D: boolean;
+  liveEnabled: boolean;
   liveFeedOpen: boolean | null;
 }
 
@@ -52,6 +53,7 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   graphDirection: "outbound",
   graphColorMode: "clusters",
   graphIs3D: false,
+  liveEnabled: true,
   liveFeedOpen: null,
 };
 
@@ -125,6 +127,7 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     graphDirection,
     graphColorMode,
     graphIs3D: obj.graphIs3D === true,
+    liveEnabled: obj.liveEnabled !== false,
     liveFeedOpen,
   };
 }
@@ -145,6 +148,7 @@ function cloneSettings(s: GraphAppSettings): GraphAppSettings {
     graphDirection: s.graphDirection,
     graphColorMode: s.graphColorMode,
     graphIs3D: s.graphIs3D,
+    liveEnabled: s.liveEnabled,
     liveFeedOpen: s.liveFeedOpen,
   };
 }
