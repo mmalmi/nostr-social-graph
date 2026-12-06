@@ -58,19 +58,72 @@ function rememberObsolete(graph: SocialGraph, event: Event): void {
 }
 
 const hex = /^[0-9a-f]{64}$/;
-const bytes = (s:string) => new TextEncoder().encode(s).byteLength;
+const nonLowerHex = /[^0-9a-f]/;
+const textEncoder = new TextEncoder();
+const bytes = (s:string) => textEncoder.encode(s).byteLength;
+const isLowerHex64 = (s: string): boolean => s.length === 64 && !nonLowerHex.test(s);
 const bounded = (n:number, min:number, max:number) => {
   if (!Number.isInteger(n) || n<min || n>max) throw new RangeError('Invalid graph sync budget');
   return n;
 };
 export function graphSyncAuthors(graph:SocialGraph):string[] {
-  const {ids} = graph.getInternalData();
+  const graphAny = graph as any;
+  const ids = graphAny.ids;
+  const usersByFollowDistance: Map<number, Set<number>> = graphAny.usersByFollowDistance;
+  const followDistanceByUser = graphAny.followDistanceByUser;
+  const denseStrs: readonly (string | undefined)[] | null = ids.denseStrings ?? null;
+  const distances = Array.from(usersByFollowDistance.keys()).sort((a, b) => a - b);
+  const out: string[] = [];
+
   // Public identities only; private contact node IDs never leave this adapter.
-  return [...new Set([graph.getRoot(), ...graph.getFollowedByUser(graph.getRoot()), ...Array.from(ids, ([,key])=>key)])]
-    .filter(key=>hex.test(key))
-    .map(key=>({key,distance:graph.getFollowDistance(key)}))
-    .sort((a,b)=>a.distance-b.distance||(a.key<b.key?-1:a.key>b.key?1:0))
-    .map(({key})=>key);
+  let splitIdx = 0;
+  for (; splitIdx < distances.length && distances[splitIdx] < 1000; splitIdx++) {
+    const users = usersByFollowDistance.get(distances[splitIdx]);
+    if (!users || !users.size) continue;
+    const bucket: string[] = [];
+    for (const id of users) {
+      const key = denseStrs !== null ? denseStrs[id] : ids.getStr(id);
+      if (key !== undefined && isLowerHex64(key)) bucket.push(key);
+    }
+    if (bucket.length > 1) bucket.sort();
+    for (let i = 0; i < bucket.length; i++) out.push(bucket[i]);
+  }
+
+  // Distance 1000 merges unreachable IDs with any exact distance-1000 bucket.
+  const unreachable: string[] = [];
+  const denseDist: Int32Array | null = followDistanceByUser.denseArray ?? null;
+  if (denseStrs !== null && denseDist !== null) {
+    const dLen = denseDist.length;
+    for (let id = 0; id < denseStrs.length; id++) {
+      const key = denseStrs[id];
+      if (key === undefined) continue;
+      const d = id < dLen ? denseDist[id] : -1;
+      if ((d === -1 || d === 1000) && isLowerHex64(key)) unreachable.push(key);
+    }
+  } else {
+    for (const [id, key] of ids) {
+      const d = followDistanceByUser.get(id);
+      if ((d === undefined || d === 1000) && isLowerHex64(key)) unreachable.push(key);
+    }
+  }
+  if (unreachable.length > 1) unreachable.sort();
+  for (let i = 0; i < unreachable.length; i++) out.push(unreachable[i]);
+
+  for (; splitIdx < distances.length; splitIdx++) {
+    const dist = distances[splitIdx];
+    if (dist === 1000) continue;
+    const users = usersByFollowDistance.get(dist);
+    if (!users || !users.size) continue;
+    const bucket: string[] = [];
+    for (const id of users) {
+      const key = denseStrs !== null ? denseStrs[id] : ids.getStr(id);
+      if (key !== undefined && isLowerHex64(key)) bucket.push(key);
+    }
+    if (bucket.length > 1) bucket.sort();
+    for (let i = 0; i < bucket.length; i++) out.push(bucket[i]);
+  }
+
+  return out;
 }
 
 /** Optional NIP-77 catch-up. Only verified winning public lists alter this graph.

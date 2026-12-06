@@ -1,5 +1,5 @@
 import { UniqueIds, canonicalNodeId } from './UniqueIds.js';
-import { isValidPubKey, NostrEvent } from './utils.js';
+import { canonicalPubKey, NostrEvent } from './utils.js';
 import * as Binary from './SocialGraphBinary.js';
 import { SocialGraphUtils } from './SocialGraphUtils.js';
 
@@ -173,15 +173,17 @@ export class SocialGraph {
     return result;
   }
 
-  private acceptRevision(event: NostrEvent, previousAt: number | undefined): boolean {
-    const key = `${event.kind}:${canonicalNodeId(event.pubkey)}`;
-    const previous = this.listRevisions.get(key);
+  private acceptRevision(event: NostrEvent, author: number, previousAt: number | undefined): boolean {
+    if (previousAt !== undefined && event.created_at < previousAt) return false;
     const validId = hexEventIdPattern.test(event.id);
-    if (previousAt !== undefined && (event.created_at < previousAt ||
-      (event.created_at === previousAt && (!validId || (previous &&
-        (event.id > previous.id || (event.id === previous.id && previous.complete))))))) return false;
+    if (previousAt !== undefined && event.created_at === previousAt && !validId) return false;
+    const key = `${event.kind}:${this.str(author)}`;
+    if (previousAt !== undefined && event.created_at === previousAt) {
+      const previous = this.listRevisions.get(key);
+      if (previous && (event.id > previous.id || (event.id === previous.id && previous.complete))) return false;
+    }
     if (validId) this.listRevisions.set(key, {id: event.id, created_at: event.created_at, complete: true});
-    else this.listRevisions.delete(key);
+    else if (this.listRevisions.size > 0) this.listRevisions.delete(key);
     return true;
   }
 
@@ -284,7 +286,7 @@ export class SocialGraph {
     distances.set(rootId, 0);
     this.followDistanceByUser = distances;
     this.usersByFollowDistance = new Map([[0, new Set([rootId])]]);
-    return this.recalculateFollowDistances();
+    return this.recalculateFollowDistances(MERGE_RECALC_BATCH_SIZE);
   }
 
   /** Advance a BFS frontier up to `limit` queued users, avoiding empty-array allocations on leaves. */
@@ -447,39 +449,86 @@ export class SocialGraph {
 
   private parsePubkeyTags(tags: string[][], author: number): Set<number> {
     const targets = new Set<number>();
+    const ids = this.ids;
     for (let i = 0; i < tags.length; i++) {
       const tag = tags[i];
-      if (tag[0] === 'p' && isValidPubKey(tag[1])) {
-        const target = this.id(tag[1]);
-        if (target !== author) targets.add(target);
+      if (tag[0] === 'p') {
+        const pk = canonicalPubKey(tag[1]);
+        if (pk !== null) {
+          const target = ids.idCanonical(pk);
+          if (target !== author) targets.add(target);
+        }
       }
     }
     return targets;
   }
 
   private handleFollowList(event: NostrEvent, author: number, createdAt: number): boolean {
-    if (!this.acceptRevision(event, this.followListCreatedAt.get(author))) {
+    if (!this.acceptRevision(event, author, this.followListCreatedAt.get(author))) {
       return false;
     }
     this.followListCreatedAt.set(author, createdAt);
 
     const followedInEvent = this.parsePubkeyTags(event.tags, author);
     const currentlyFollowed = this.followedByUser.get(author);
+    const followersByUser = this.followersByUser;
+    const materialized = this.followersMaterialized;
+    const distances = this.followDistanceByUser;
 
     if (currentlyFollowed) {
+      let mutated = false;
+      const authorDistance = distances.get(author);
       for (const user of currentlyFollowed) {
         if (!followedInEvent.has(user)) {
-          this.privateRemoveFollower(user, author);
+          currentlyFollowed.delete(user);
+          removeCompactEdge(followersByUser, user, author);
+          mutated = true;
+          if (authorDistance !== undefined) {
+            const targetDistance = distances.get(user);
+            if (targetDistance && authorDistance === targetDistance - 1) {
+              this.raiseDistance(user);
+            }
+          }
         }
       }
+      const nextAuthorDistance = distances.get(author);
+      const nextDistance = nextAuthorDistance !== undefined ? nextAuthorDistance + 1 : -1;
       for (const user of followedInEvent) {
         if (!currentlyFollowed.has(user)) {
-          this.privateAddFollower(user, author);
+          currentlyFollowed.add(user);
+          addCompactEdge(followersByUser, user, author, materialized);
+          mutated = true;
+          if (nextDistance !== -1) {
+            const cur = distances.get(user);
+            if (cur === undefined || cur > nextDistance) {
+              this.lowerDistance(user, nextDistance);
+            }
+          }
         }
       }
-    } else {
-      for (const user of followedInEvent) {
-        this.privateAddFollower(user, author);
+      if (currentlyFollowed.size === 0) this.followedByUser.delete(author);
+      if (mutated) {
+        this.edgeVersion++;
+        if (this.recalculatingPromise) this.recalculationRequested = true;
+      }
+    } else if (followedInEvent.size > 0) {
+      this.followedByUser.set(author, followedInEvent);
+      this.edgeVersion++;
+      if (this.recalculatingPromise) this.recalculationRequested = true;
+      const authorDistance = distances.get(author);
+      if (authorDistance !== undefined) {
+        const nextDistance = authorDistance + 1;
+        for (const user of followedInEvent) {
+          addCompactEdge(followersByUser, user, author, materialized);
+          const cur = distances.get(user);
+          if (cur === undefined || cur > nextDistance) {
+            this.lowerDistance(user, nextDistance);
+          }
+        }
+      } else {
+        for (const user of followedInEvent) {
+          addCompactEdge(followersByUser, user, author, materialized);
+        }
       }
     }
 
@@ -487,7 +536,7 @@ export class SocialGraph {
   }
 
   private handleMuteList(event: NostrEvent, author: number, createdAt: number): boolean {
-    if (!this.acceptRevision(event, this.muteListCreatedAt.get(author))) {
+    if (!this.acceptRevision(event, author, this.muteListCreatedAt.get(author))) {
       return false;
     }
     this.muteListCreatedAt.set(author, createdAt);
@@ -510,11 +559,17 @@ export class SocialGraph {
     }
 
     if (mutedInEvent.size) {
-      if (!currentlyMuted) this.mutedByUser.set(author, currentlyMuted = new Set<number>());
-      for (const user of mutedInEvent) {
-        if (currentlyMuted.has(user)) continue;
-        currentlyMuted.add(user);
-        addCompactEdge(this.userMutedBy, user, author, this.userMutedByMaterialized);
+      if (!currentlyMuted) {
+        this.mutedByUser.set(author, mutedInEvent);
+        for (const user of mutedInEvent) {
+          addCompactEdge(this.userMutedBy, user, author, this.userMutedByMaterialized);
+        }
+      } else {
+        for (const user of mutedInEvent) {
+          if (currentlyMuted.has(user)) continue;
+          currentlyMuted.add(user);
+          addCompactEdge(this.userMutedBy, user, author, this.userMutedByMaterialized);
+        }
       }
     }
 

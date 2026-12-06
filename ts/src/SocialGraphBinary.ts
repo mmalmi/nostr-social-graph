@@ -1,6 +1,7 @@
 import { canonicalizeGraphNodes } from './SocialGraphAliases.js';
 import { canonicalNodeId, UniqueIds } from './UniqueIds.js';
-import { SocialGraph, addCompactEdge, CompactEdgeEntry, DistanceTable } from './SocialGraph.js';
+import { SocialGraph, addCompactEdge, CompactEdgeEntry } from './SocialGraph.js';
+import { isValidPubKey } from './utils.js';
 
 export const BINARY_FORMAT_VERSION = 4;
 export const BINARY_FORMAT_VERSION_V5 = 5;
@@ -11,7 +12,6 @@ const BINARY_NODE_ID_STRING = 2;
 const CHUNK_SIZE = 16 * 1024;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const pubkeyPattern = /^[0-9a-fA-F]{64}$/;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -20,20 +20,53 @@ const hexNibble = new Int8Array(128).fill(-1);
 for (let i = 0; i < 10; i++) hexNibble[48 + i] = i;
 for (let i = 0; i < 6; i++) hexNibble[65 + i] = hexNibble[97 + i] = 10 + i;
 
-function hexAt(bytes: Uint8Array, start: number, len: number): string {
-  let out = '';
-  const end = start + len;
-  let i = start;
-  for (; i + 4 <= end; i += 4) {
-    out += byteHex[bytes[i]] + byteHex[bytes[i + 1]] + byteHex[bytes[i + 2]] + byteHex[bytes[i + 3]];
-  }
-  for (; i < end; i++) out += byteHex[bytes[i]];
-  return out;
+function hex32(b: Uint8Array, s: number): string {
+  return (
+    byteHex[b[s]] + byteHex[b[s + 1]] + byteHex[b[s + 2]] + byteHex[b[s + 3]] +
+    byteHex[b[s + 4]] + byteHex[b[s + 5]] + byteHex[b[s + 6]] + byteHex[b[s + 7]] +
+    byteHex[b[s + 8]] + byteHex[b[s + 9]] + byteHex[b[s + 10]] + byteHex[b[s + 11]] +
+    byteHex[b[s + 12]] + byteHex[b[s + 13]] + byteHex[b[s + 14]] + byteHex[b[s + 15]] +
+    byteHex[b[s + 16]] + byteHex[b[s + 17]] + byteHex[b[s + 18]] + byteHex[b[s + 19]] +
+    byteHex[b[s + 20]] + byteHex[b[s + 21]] + byteHex[b[s + 22]] + byteHex[b[s + 23]] +
+    byteHex[b[s + 24]] + byteHex[b[s + 25]] + byteHex[b[s + 26]] + byteHex[b[s + 27]] +
+    byteHex[b[s + 28]] + byteHex[b[s + 29]] + byteHex[b[s + 30]] + byteHex[b[s + 31]]
+  );
 }
 
-function uuidAt(bytes: Uint8Array, start: number): string {
-  const hex = hexAt(bytes, start, 16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+function uuidAt(b: Uint8Array, s: number): string {
+  return (
+    byteHex[b[s]] + byteHex[b[s + 1]] + byteHex[b[s + 2]] + byteHex[b[s + 3]] + '-' +
+    byteHex[b[s + 4]] + byteHex[b[s + 5]] + '-' +
+    byteHex[b[s + 6]] + byteHex[b[s + 7]] + '-' +
+    byteHex[b[s + 8]] + byteHex[b[s + 9]] + '-' +
+    byteHex[b[s + 10]] + byteHex[b[s + 11]] + byteHex[b[s + 12]] + byteHex[b[s + 13]] + byteHex[b[s + 14]] + byteHex[b[s + 15]]
+  );
+}
+
+function buildDenseReverseFromCounts(
+  forward: Map<number, Set<number>>,
+  reverse: Map<number, CompactEdgeEntry>,
+  deg: Int32Array,
+  totalNodes: number,
+): void {
+  const buckets: (number | number[] | undefined)[] = new Array(totalNodes);
+  for (let i = 0; i < totalNodes; i++) {
+    if (deg[i] > 1) buckets[i] = [];
+  }
+  for (const [owner, targets] of forward) {
+    for (const target of targets) {
+      const b = buckets[target];
+      if (b === undefined) buckets[target] = owner;
+      else (b as number[]).push(owner);
+    }
+  }
+  for (let i = 0; i < totalNodes; i++) {
+    const b = buckets[i];
+    if (b === undefined) continue;
+    if (typeof b === 'number') reverse.set(i, b);
+    else if (b.length === 1) reverse.set(i, b[0]);
+    else if (b.length > 1) reverse.set(i, new Set(b));
+  }
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
@@ -46,7 +79,8 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
 }
 
 interface BinaryPlan {
-  usedIds: Set<number>;
+  usedIds: Iterable<number>;
+  usedIdCount: number;
   followEdgeCount: Map<number, number>;
   muteEdgeCount: Map<number, number>;
   followOwners: number[];
@@ -74,7 +108,7 @@ function planBudget(
     [mutedByUser, muteEdgeCount],
   ] as const;
   const usersByFollowDistance = graphAny.usersByFollowDistance as Map<number, Set<number>>;
-  const followDistances = graphAny.followDistanceByUser as DistanceTable;
+  const followDistances = graphAny.followDistanceByUser;
   const distances = Array.from(usersByFollowDistance.keys()).sort((a, b) => a - b);
   let edgeCount = 0;
 
@@ -133,6 +167,7 @@ function planBudget(
 
   return {
     usedIds,
+    usedIdCount: usedIds.size,
     followEdgeCount,
     muteEdgeCount,
     followOwners: Array.from(followEdgeCount.keys()),
@@ -142,21 +177,75 @@ function planBudget(
 
 function planFull(graph: SocialGraph): BinaryPlan {
   const graphAny = graph as any;
+  const ids: UniqueIds = graphAny.ids;
   const followedByUser: Map<number, Set<number>> = graphAny.followedByUser;
   const mutedByUser: Map<number, Set<number>> = graphAny.mutedByUser;
   const followListCreatedAt: Map<number, number> = graphAny.followListCreatedAt;
   const muteListCreatedAt: Map<number, number> = graphAny.muteListCreatedAt;
-  const usedIds = new Set<number>();
   const followEdgeCount = new Map<number, number>();
   const muteEdgeCount = new Map<number, number>();
+  const followOwners: number[] = [];
+  const muteOwners: number[] = [];
 
-  for (const [lists, timestamps, counts] of [
-    [followedByUser, followListCreatedAt, followEdgeCount],
-    [mutedByUser, muteListCreatedAt, muteEdgeCount],
+  if (ids.isDense) {
+    const n = ids.denseLength;
+    const seen = new Uint8Array(n);
+    const usedList: number[] = [];
+    let overflow: Set<number> | null = null;
+
+    const mark = (id: number) => {
+      if (id >= 0 && id < n) {
+        if (!seen[id]) {
+          seen[id] = 1;
+          usedList.push(id);
+        }
+      } else {
+        overflow ??= new Set();
+        if (!overflow.has(id)) {
+          overflow.add(id);
+          usedList.push(id);
+        }
+      }
+    };
+
+    for (const [lists, timestamps, counts, owners] of [
+      [followedByUser, followListCreatedAt, followEdgeCount, followOwners],
+      [mutedByUser, muteListCreatedAt, muteEdgeCount, muteOwners],
+    ] as const) {
+      for (const [user, targets] of lists) {
+        mark(user);
+        counts.set(user, targets.size);
+        owners.push(user);
+        for (const target of targets) mark(target);
+      }
+      for (const user of timestamps.keys()) {
+        if (!counts.has(user)) {
+          mark(user);
+          counts.set(user, 0);
+          owners.push(user);
+        }
+      }
+    }
+
+    return {
+      usedIds: usedList,
+      usedIdCount: usedList.length,
+      followEdgeCount,
+      muteEdgeCount,
+      followOwners,
+      muteOwners,
+    };
+  }
+
+  const usedIds = new Set<number>();
+  for (const [lists, timestamps, counts, owners] of [
+    [followedByUser, followListCreatedAt, followEdgeCount, followOwners],
+    [mutedByUser, muteListCreatedAt, muteEdgeCount, muteOwners],
   ] as const) {
     for (const [user, targets] of lists) {
       usedIds.add(user);
       counts.set(user, targets.size);
+      owners.push(user);
       for (const target of targets) usedIds.add(target);
     }
     // A first empty event can have a timestamp without an adjacency row.
@@ -164,16 +253,18 @@ function planFull(graph: SocialGraph): BinaryPlan {
       if (!counts.has(user)) {
         usedIds.add(user);
         counts.set(user, 0);
+        owners.push(user);
       }
     }
   }
 
   return {
     usedIds,
+    usedIdCount: usedIds.size,
     followEdgeCount,
     muteEdgeCount,
-    followOwners: Array.from(followEdgeCount.keys()),
-    muteOwners: Array.from(muteEdgeCount.keys()),
+    followOwners,
+    muteOwners,
   };
 }
 
@@ -259,13 +350,18 @@ function* encodeBinaryChunks(
     writeByte(n);
   };
 
+  const hasRevisions = listRevisions.size > 0;
   const writeRevision = (owner: number, kindPrefix: string, ts: number, limit: number, outs: Set<number> | undefined) => {
+    if (!hasRevisions) {
+      writeByte(0);
+      return;
+    }
     const ownerStr = ids.getStr(owner);
     const revision = ownerStr ? listRevisions.get(kindPrefix + ownerStr) : undefined;
     if (!revision || revision.created_at !== ts) {
-      writeVar(0);
+      writeByte(0);
     } else {
-      writeVar(revision.complete && limit === (outs?.size ?? 0) ? 2 : 1);
+      writeByte(revision.complete && limit === (outs?.size ?? 0) ? 2 : 1);
       writeHex(revision.id);
     }
   };
@@ -273,20 +369,49 @@ function* encodeBinaryChunks(
   if (version === BINARY_FORMAT_VERSION_V5) {
     // Count reference frequency across all exported lists so high-degree hubs
     // receive the lowest dense IDs, shrinking sorted target gap-deltas.
-    const freq = new Map<number, number>();
+    const denseLen = ids.isDense ? ids.denseLength : 0;
+    const denseFreq = denseLen > 0 ? new Int32Array(denseLen) : null;
+    let sparseFreq = denseFreq === null ? new Map<number, number>() : null;
+
     for (const [counts, lists] of [
       [plan.followEdgeCount, followedByUser],
       [plan.muteEdgeCount, mutedByUser],
     ] as const) {
       for (const [owner, limit] of counts) {
-        freq.set(owner, (freq.get(owner) ?? 0) + 1);
+        if (denseFreq !== null && owner >= 0 && owner < denseLen) denseFreq[owner]++;
+        else {
+          sparseFreq ??= new Map();
+          sparseFreq.set(owner, (sparseFreq.get(owner) ?? 0) + 1);
+        }
         if (limit > 0) {
           const outs = lists.get(owner);
           if (outs) {
-            let emitted = 0;
-            for (const t of outs) {
-              freq.set(t, (freq.get(t) ?? 0) + 1);
-              if (++emitted >= limit) break;
+            if (denseFreq !== null) {
+              if (limit >= outs.size) {
+                for (const t of outs) {
+                  if (t >= 0 && t < denseLen) denseFreq[t]++;
+                  else {
+                    sparseFreq ??= new Map();
+                    sparseFreq.set(t, (sparseFreq.get(t) ?? 0) + 1);
+                  }
+                }
+              } else {
+                let emitted = 0;
+                for (const t of outs) {
+                  if (t >= 0 && t < denseLen) denseFreq[t]++;
+                  else {
+                    sparseFreq ??= new Map();
+                    sparseFreq.set(t, (sparseFreq.get(t) ?? 0) + 1);
+                  }
+                  if (++emitted >= limit) break;
+                }
+              }
+            } else {
+              let emitted = 0;
+              for (const t of outs) {
+                sparseFreq!.set(t, (sparseFreq!.get(t) ?? 0) + 1);
+                if (++emitted >= limit) break;
+              }
             }
           }
         }
@@ -296,11 +421,12 @@ function* encodeBinaryChunks(
     const pubkeys: Array<[number, number, string]> = [];
     const uuids: Array<[number, number, string]> = [];
     const strings: Array<[number, number, Uint8Array]> = [];
+    const denseStrs = ids.denseStrings;
     for (const id of plan.usedIds) {
-      const value = ids.getStr(id);
+      const value = denseStrs !== null ? denseStrs[id] : ids.getStr(id);
       if (!value) throw new Error('pub: invalid id ' + id);
-      const f = freq.get(id) ?? 0;
-      if (value.length === 64 && pubkeyPattern.test(value)) {
+      const f = denseFreq !== null && id >= 0 && id < denseLen ? denseFreq[id] : (sparseFreq?.get(id) ?? 0);
+      if (value.length === 64 && isValidPubKey(value)) {
         pubkeys.push([id, f, value]);
       } else if (value.length === 36 && uuidPattern.test(value)) {
         uuids.push([id, f, value]);
@@ -312,11 +438,20 @@ function* encodeBinaryChunks(
     uuids.sort((a, b) => (b[1] - a[1]) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
     strings.sort((a, b) => (b[1] - a[1]) || compareBytes(a[2], b[2]));
 
-    const oldToNew = new Map<number, number>();
+    const totalExported = pubkeys.length + uuids.length + strings.length;
+    const denseOldToNew = denseLen > 0 ? new Int32Array(denseLen).fill(-1) : null;
+    const sparseOldToNew = denseOldToNew === null ? new Map<number, number>() : null;
+    const newToOld = new Int32Array(totalExported);
     let nextId = 0;
-    for (let i = 0; i < pubkeys.length; i++) oldToNew.set(pubkeys[i][0], nextId++);
-    for (let i = 0; i < uuids.length; i++) oldToNew.set(uuids[i][0], nextId++);
-    for (let i = 0; i < strings.length; i++) oldToNew.set(strings[i][0], nextId++);
+    const assignNew = (oldId: number) => {
+      const nId = nextId++;
+      newToOld[nId] = oldId;
+      if (denseOldToNew !== null && oldId >= 0 && oldId < denseLen) denseOldToNew[oldId] = nId;
+      else sparseOldToNew!.set(oldId, nId);
+    };
+    for (let i = 0; i < pubkeys.length; i++) assignNew(pubkeys[i][0]);
+    for (let i = 0; i < uuids.length; i++) assignNew(uuids[i][0]);
+    for (let i = 0; i < strings.length; i++) assignNew(strings[i][0]);
 
     writeVar(BINARY_FORMAT_VERSION_V5);
     writeVar(pubkeys.length);
@@ -337,6 +472,7 @@ function* encodeBinaryChunks(
       if (pending.length) { yield* pending; pending.length = 0; }
     }
 
+    let targetSortBuf = new Int32Array(256);
     const writeListsV5 = (
       owners: number[],
       kind: 3 | 10000,
@@ -345,13 +481,19 @@ function* encodeBinaryChunks(
       counts: Map<number, number>,
     ) => {
       const prefix = `${kind}:`;
-      const mappedOwners: Array<[number, number]> = owners.map(oldOwner => [oldToNew.get(oldOwner)!, oldOwner]);
-      mappedOwners.sort((a, b) => a[0] - b[0]);
-      writeVar(mappedOwners.length);
+      const ownerLen = owners.length;
+      const sortedNewOwners = new Int32Array(ownerLen);
+      if (denseOldToNew !== null) {
+        for (let i = 0; i < ownerLen; i++) sortedNewOwners[i] = denseOldToNew[owners[i]];
+      } else {
+        for (let i = 0; i < ownerLen; i++) sortedNewOwners[i] = sparseOldToNew!.get(owners[i])!;
+      }
+      sortedNewOwners.sort();
+      writeVar(ownerLen);
       let prevOwner = 0;
-      const mappedTargets: number[] = [];
-      for (let i = 0; i < mappedOwners.length; i++) {
-        const [newOwner, oldOwner] = mappedOwners[i];
+      for (let i = 0; i < ownerLen; i++) {
+        const newOwner = sortedNewOwners[i];
+        const oldOwner = newToOld[newOwner];
         writeVar(i === 0 ? newOwner : newOwner - prevOwner - 1);
         prevOwner = newOwner;
         const ts = timestamps.get(oldOwner) ?? 0;
@@ -361,16 +503,28 @@ function* encodeBinaryChunks(
         writeRevision(oldOwner, prefix, ts, limit, outs);
         writeVar(limit);
         if (outs && limit > 0) {
-          mappedTargets.length = 0;
-          let emitted = 0;
-          for (const t of outs) {
-            mappedTargets.push(oldToNew.get(t)!);
-            if (++emitted >= limit) break;
+          if (limit > targetSortBuf.length) {
+            let cap = targetSortBuf.length;
+            while (cap < limit) cap *= 2;
+            targetSortBuf = new Int32Array(cap);
           }
-          mappedTargets.sort((a, b) => a - b);
+          let emitted = 0;
+          if (denseOldToNew !== null) {
+            for (const t of outs) {
+              targetSortBuf[emitted++] = denseOldToNew[t];
+              if (emitted >= limit) break;
+            }
+          } else {
+            for (const t of outs) {
+              targetSortBuf[emitted++] = sparseOldToNew!.get(t)!;
+              if (emitted >= limit) break;
+            }
+          }
+          const slice = targetSortBuf.subarray(0, emitted);
+          slice.sort();
           let prevTarget = 0;
-          for (let j = 0; j < mappedTargets.length; j++) {
-            const target = mappedTargets[j];
+          for (let j = 0; j < emitted; j++) {
+            const target = slice[j];
             writeVar(j === 0 ? target : target - prevTarget - 1);
             prevTarget = target;
           }
@@ -388,12 +542,13 @@ function* encodeBinaryChunks(
 
   // Header & uniqueIds (v3 / v4)
   writeVar(version);
-  writeVar(plan.usedIds.size);
+  writeVar(plan.usedIdCount);
+  const denseStrs = ids.denseStrings;
   for (const id of plan.usedIds) {
-    const value = ids.getStr(id);
+    const value = denseStrs !== null ? denseStrs[id] : ids.getStr(id);
     if (!value) throw new Error('pub: invalid id ' + id);
     writeVar(id);
-    if (value.length === 64 && pubkeyPattern.test(value)) {
+    if (value.length === 64 && isValidPubKey(value)) {
       writeVar(BINARY_NODE_ID_PUBKEY);
       writeHex(value);
     } else if (value.length === 36 && uuidPattern.test(value)) {
@@ -546,7 +701,7 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
     if (publicMobile && pubkeyCount > 30_000) throw new Error('Mobile graph node limit');
     if (pubkeyCount * 32 > len - offset) throw new Error('Unexpected end of binary data');
     for (let i = 0; i < pubkeyCount; i++) {
-      const value = hexAt(data, skip(32), 32);
+      const value = hex32(data, skip(32));
       if (!ids.pushDenseUnique(value)) {
         throw new Error(publicMobile ? 'Invalid mobile graph identities or discovery root' : 'Duplicate identity in v5 binary');
       }
@@ -582,6 +737,7 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
     }
 
     const listRevisions: Map<string, { id: string; created_at: number; complete: boolean }> = graphAny.listRevisions;
+    const deg = new Int32Array(totalNodes);
     const readListsV5 = (
       kind: 3 | 10000,
       forward: Map<number, Set<number>>,
@@ -605,7 +761,7 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
         const flag = data[skip(1)];
         if (flag > 2) throw new Error('Invalid list revision flag');
         if (flag) {
-          const revId = hexAt(data, skip(32), 32);
+          const revId = hex32(data, skip(32));
           listRevisions.set(prefix + ids.str(owner), { id: revId, created_at: timestamp, complete: flag === 2 });
         }
         const edgeCount = readVar();
@@ -627,15 +783,19 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
             }
             prevTarget = target;
             targets.add(target);
-            addCompactEdge(reverse, target, owner, false);
+            deg[target]++;
           }
           forward.set(owner, targets);
         }
         timestamps.set(owner, timestamp);
       }
+      if (forward.size > 0) {
+        buildDenseReverseFromCounts(forward, reverse, deg, totalNodes);
+      }
     };
 
     readListsV5(3, graphAny.followedByUser, graphAny.followersByUser, graphAny.followListCreatedAt);
+    deg.fill(0);
     readListsV5(10000, graphAny.mutedByUser, graphAny.userMutedBy, graphAny.muteListCreatedAt);
     if (publicMobile && offset !== len) throw new Error('Unexpected trailing mobile graph data');
 
@@ -649,18 +809,19 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
   if (publicMobile && idsCount > 30_000) throw new Error('Mobile graph node limit');
 
   let rawUniqueIds: [string, number][] | null = null;
+  let rawToDense: Map<number, number> | null = null;
 
   for (let i = 0; i < idsCount; i++) {
     let value: string;
     let id: number;
     if (version === BINARY_FORMAT_VERSION_V2) {
-      value = hexAt(data, skip(32), 32);
+      value = hex32(data, skip(32));
       id = readVar();
     } else {
       id = readVar();
       const nodeIdType = readVar();
       if (nodeIdType === BINARY_NODE_ID_PUBKEY) {
-        value = hexAt(data, skip(32), 32);
+        value = hex32(data, skip(32));
       } else if (nodeIdType === BINARY_NODE_ID_UUID) {
         value = uuidAt(data, skip(16));
       } else if (nodeIdType === BINARY_NODE_ID_STRING) {
@@ -678,6 +839,34 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
 
     if (rawUniqueIds !== null) {
       rawUniqueIds.push([value, id]);
+      continue;
+    }
+
+    // Preserve exact numeric IDs when they fit in dense storage; compact to 0..N-1
+    // only when a sparse legacy/crawler ID would force Map-backed storage.
+    if (rawToDense === null && (id < 0 || id >= 1_000_000 || id > ids.denseLength + 1024)) {
+      const existing: [number, string][] = [];
+      for (const [eid, evalStr] of ids) existing.push([eid, evalStr]);
+      ids.clear();
+      rawToDense = new Map<number, number>();
+      for (let k = 0; k < existing.length; k++) {
+        const [eid, evalStr] = existing[k];
+        ids.pushDenseUnique(evalStr);
+        rawToDense.set(eid, k);
+      }
+    }
+
+    if (rawToDense !== null) {
+      const dupId = rawToDense.has(id);
+      const denseId = ids.denseLength;
+      if (dupId || !ids.pushDenseUnique(value)) {
+        if (publicMobile) throw new Error('Invalid mobile graph identities or discovery root');
+        rawUniqueIds = [];
+        for (const [rawId, dId] of rawToDense) rawUniqueIds.push([ids.getStr(dId)!, rawId]);
+        rawUniqueIds.push([value, id]);
+      } else {
+        rawToDense.set(id, denseId);
+      }
     } else if (!ids.tryInsertUnique(id, value)) {
       if (publicMobile) throw new Error('Invalid mobile graph identities or discovery root');
       rawUniqueIds = [];
@@ -691,8 +880,10 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
   }
 
   if (!rawUniqueIds) {
-    // Fast alias-free path: populate graph maps directly without intermediate arrays or canonicalization pass.
+    // Fast alias-free path: dense IDs in memory and 2-pass reverse-index builder.
     const listRevisions: Map<string, { id: string; created_at: number; complete: boolean }> = graphAny.listRevisions;
+    const totalNodes = ids.denseLength;
+    const deg = new Int32Array(totalNodes);
 
     const readListsDirect = (
       kind: 3 | 10000,
@@ -705,34 +896,39 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
       const prefix = `${kind}:`;
 
       for (let i = 0; i < listsCount; i++) {
-        const owner = readVar();
+        const rawOwner = readVar();
+        const owner = rawToDense !== null ? rawToDense.get(rawOwner) : (ids.hasId(rawOwner) ? rawOwner : undefined);
         const timestamp = readVar();
         if (version >= 4) {
           const flag = data[skip(1)];
           if (flag > 2) throw new Error('Invalid list revision flag');
           if (flag) {
-            const revId = hexAt(data, skip(32), 32);
-            const ownerStr = ids.getStr(owner);
-            if (!ownerStr) throw new Error('pub: invalid id ' + owner);
-            listRevisions.set(prefix + ownerStr, { id: revId, created_at: timestamp, complete: flag === 2 });
+            const revId = hex32(data, skip(32));
+            if (owner === undefined) throw new Error('pub: invalid id ' + rawOwner);
+            listRevisions.set(prefix + ids.str(owner), { id: revId, created_at: timestamp, complete: flag === 2 });
           }
         }
         const edgeCount = readVar();
         if (publicMobile) {
           edgesLeft -= edgeCount;
           if (edgesLeft < 0) throw new Error('Mobile graph edge limit');
-          if (!ids.hasId(owner) || timestamps.has(owner)) throw new Error('Invalid mobile graph list');
+          if (owner === undefined || timestamps.has(owner)) throw new Error('Invalid mobile graph list');
         }
+        if (owner === undefined) throw new Error('pub: invalid id ' + rawOwner);
 
         if (edgeCount > 0) {
           const targets = new Set<number>();
           for (let j = 0; j < edgeCount; j++) {
-            const target = readVar();
-            if (publicMobile && (!ids.hasId(target) || targets.has(target))) {
+            const rawTarget = readVar();
+            const target = rawToDense !== null ? rawToDense.get(rawTarget) : (ids.hasId(rawTarget) ? rawTarget : undefined);
+            if (target === undefined) {
+              throw new Error(publicMobile ? 'Invalid mobile graph list' : 'pub: invalid id ' + rawTarget);
+            }
+            if (publicMobile && targets.has(target)) {
               throw new Error('Invalid mobile graph list');
             }
             targets.add(target);
-            addCompactEdge(reverse, target, owner, false);
+            deg[target]++;
           }
           forward.set(owner, targets);
         } else {
@@ -740,9 +936,13 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
         }
         timestamps.set(owner, timestamp);
       }
+      if (forward.size > 0) {
+        buildDenseReverseFromCounts(forward, reverse, deg, totalNodes);
+      }
     };
 
     readListsDirect(3, graphAny.followedByUser, graphAny.followersByUser, graphAny.followListCreatedAt);
+    deg.fill(0);
     readListsDirect(10000, graphAny.mutedByUser, graphAny.userMutedBy, graphAny.muteListCreatedAt);
     if (publicMobile && offset !== len) throw new Error('Unexpected trailing mobile graph data');
 
@@ -763,7 +963,7 @@ export async function fromBinary(root: string, data: Uint8Array, publicMobile = 
       if (version >= 4) {
         const flag = data[skip(1)];
         if (flag > 2) throw new Error('Invalid list revision flag');
-        if (flag) revisions.push([owner, kind, hexAt(data, skip(32), 32), timestamp, flag === 2]);
+        if (flag) revisions.push([owner, kind, hex32(data, skip(32)), timestamp, flag === 2]);
       }
       const edgeCount = readVar();
       const targets = new Array<number>(edgeCount);

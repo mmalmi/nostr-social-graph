@@ -1,9 +1,13 @@
 export type UID = number;
 
 const DENSE_ARRAY_LIMIT = 1_000_000;
+const UPPER_HEX_RE = /[A-F]/;
+const NON_HEX_RE = /[^0-9a-fA-F]/;
 
 export function canonicalNodeId(value: string): string {
-  return /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : value;
+  return value.length === 64 && UPPER_HEX_RE.test(value) && !NON_HEX_RE.test(value)
+    ? value.toLowerCase()
+    : value;
 }
 
 /**
@@ -115,6 +119,7 @@ export class UniqueIds {
     // Stored keys are canonical, so a direct hit needs no normalization.
     const id = this.strToUniqueId.get(str);
     if (id !== undefined) return id;
+    if (str.length !== 64) return undefined;
     const canonical = canonicalNodeId(str);
     return canonical === str ? undefined : this.strToUniqueId.get(canonical);
   }
@@ -122,16 +127,15 @@ export class UniqueIds {
   id(str: string): UID {
     const known = this.strToUniqueId.get(str);
     if (known !== undefined) return known;
-    str = canonicalNodeId(str);
-    // Prevent empty strings from being stored
-    if (!str || str.trim() === '') {
+    const canonical = canonicalNodeId(str);
+    if (canonical !== str) {
+      const existing = this.strToUniqueId.get(canonical);
+      if (existing !== undefined) return existing;
+      str = canonical;
+    } else if (!str || str.trim() === '') {
       throw new Error('Cannot store empty or whitespace-only strings');
     }
 
-    const existing = this.strToUniqueId.get(str);
-    if (existing !== undefined) {
-      return existing;
-    }
     const newId = this.currentUniqueId++;
     this.strToUniqueId.set(str, newId);
     if (this.sparseIdToStr) {

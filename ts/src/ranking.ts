@@ -72,49 +72,142 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
   const root = graph.getRoot(), data = graph.getInternalData();
   if (!data.ids.has(root)) throw new Error('Ranking root is absent');
   const rootId = data.ids.id(root), blocked = data.mutedByUser.get(rootId);
-  const ids = [rootId], positions = new Map([[rootId, 0]]);
+  const idsAny = data.ids as { isDense?: boolean; denseLength?: number; denseStrings?: readonly (string | undefined)[] | null };
+  const denseLen = idsAny.isDense && typeof idsAny.denseLength === 'number' ? idsAny.denseLength : 0;
+  const denseStrs = idsAny.denseStrings ?? null;
+  const densePos = denseLen > 0 && rootId >= 0 && rootId < denseLen ? new Int32Array(denseLen).fill(-1) : null;
+  const sparsePos = densePos === null ? new Map<number, number>([[rootId, 0]]) : null;
+  if (densePos !== null) densePos[rootId] = 0;
+  const ids = [rootId];
   const followOffsets = [0];
   let inspected = 0, follows = 0;
+  const followedByUser = data.followedByUser;
+  const mutedByUser = data.mutedByUser;
+
   for (let head = 0; head < ids.length; head++) {
-    const owner = ids[head], muted = data.mutedByUser.get(owner);
-    for (const target of data.followedByUser.get(owner) ?? []) {
-      if (++inspected > maxEdges) throw new RangeError('maxEdges');
-      if (target === owner || (target !== rootId && blocked?.has(target)) || muted?.has(target)) continue;
-      follows++;
-      if (!positions.has(target)) {
-        if (ids.length >= maxNodes) throw new RangeError('maxNodes');
-        positions.set(target, ids.length); ids.push(target);
+    const owner = ids[head], muted = mutedByUser.get(owner);
+    const hasMuted = muted !== undefined && muted.size > 0;
+    const followed = followedByUser.get(owner);
+    if (followed && followed.size > 0) {
+      if (densePos !== null) {
+        for (const target of followed) {
+          if (++inspected > maxEdges) throw new RangeError('maxEdges');
+          if (target === owner || (target !== rootId && blocked?.has(target)) || (hasMuted && muted.has(target))) continue;
+          follows++;
+          if (target >= 0 && target < denseLen) {
+            if (densePos[target] === -1) {
+              if (ids.length >= maxNodes) throw new RangeError('maxNodes');
+              densePos[target] = ids.length;
+              ids.push(target);
+            }
+          } else {
+            throw new RangeError('maxNodes');
+          }
+        }
+      } else {
+        for (const target of followed) {
+          if (++inspected > maxEdges) throw new RangeError('maxEdges');
+          if (target === owner || (target !== rootId && blocked?.has(target)) || (hasMuted && muted.has(target))) continue;
+          follows++;
+          if (!sparsePos!.has(target)) {
+            if (ids.length >= maxNodes) throw new RangeError('maxNodes');
+            sparsePos!.set(target, ids.length);
+            ids.push(target);
+          }
+        }
       }
     }
-    inspected += muted?.size ?? 0;
-    if (inspected > maxEdges) throw new RangeError('maxEdges');
+    if (hasMuted) {
+      inspected += muted.size;
+      if (inspected > maxEdges) throw new RangeError('maxEdges');
+    }
     followOffsets.push(follows);
   }
   // Accepted follows always reach another included node, so the traversal
   // already counted them. Only mutes need a pass after reachability is known.
   // Retain one offset per node, never a second growing copy of all edges.
-  const offsets = Uint32Array.from(followOffsets), muteOffsets = new Uint32Array(ids.length + 1);
-  for (let i = 0; i < ids.length; i++) {
-    muteOffsets[i + 1] = muteOffsets[i];
-    for (const target of data.mutedByUser.get(ids[i]) ?? []) {
-      if (target !== ids[i] && positions.has(target)) muteOffsets[i + 1]++;
+  const n = ids.length;
+  const offsets = Uint32Array.from(followOffsets), muteOffsets = new Uint32Array(n + 1);
+  if (densePos !== null) {
+    for (let i = 0; i < n; i++) {
+      let count = muteOffsets[i];
+      const id = ids[i];
+      const muted = mutedByUser.get(id);
+      if (muted && muted.size > 0) {
+        for (const target of muted) {
+          if (target !== id && target >= 0 && target < denseLen && densePos[target] !== -1) count++;
+        }
+      }
+      muteOffsets[i + 1] = count;
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      let count = muteOffsets[i];
+      const id = ids[i];
+      const muted = mutedByUser.get(id);
+      if (muted && muted.size > 0) {
+        for (const target of muted) {
+          if (target !== id && sparsePos!.has(target)) count++;
+        }
+      }
+      muteOffsets[i + 1] = count;
     }
   }
-  const targets = new Uint32Array(offsets[ids.length]), muteTargets = new Uint32Array(muteOffsets[ids.length]);
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i], muted = data.mutedByUser.get(id);
-    let f = offsets[i], m = muteOffsets[i];
-    for (const target of data.followedByUser.get(id) ?? []) {
-      const position = positions.get(target);
-      if (target !== id && position !== undefined && !muted?.has(target)) targets[f++] = position;
+  const targets = new Uint32Array(offsets[n]), muteTargets = new Uint32Array(muteOffsets[n]);
+  if (densePos !== null) {
+    for (let i = 0; i < n; i++) {
+      const id = ids[i], muted = mutedByUser.get(id);
+      const hasMuted = muted !== undefined && muted.size > 0;
+      const followed = followedByUser.get(id);
+      if (followed && followed.size > 0) {
+        let f = offsets[i];
+        for (const target of followed) {
+          if (target !== id && target >= 0 && target < denseLen) {
+            const position = densePos[target];
+            if (position !== -1 && (!hasMuted || !muted.has(target))) targets[f++] = position;
+          }
+        }
+      }
+      if (hasMuted) {
+        let m = muteOffsets[i];
+        for (const target of muted) {
+          if (target !== id && target >= 0 && target < denseLen) {
+            const position = densePos[target];
+            if (position !== -1) muteTargets[m++] = position;
+          }
+        }
+      }
     }
-    for (const target of muted ?? []) {
-      const position = positions.get(target);
-      if (target !== id && position !== undefined) muteTargets[m++] = position;
+  } else {
+    for (let i = 0; i < n; i++) {
+      const id = ids[i], muted = mutedByUser.get(id);
+      const hasMuted = muted !== undefined && muted.size > 0;
+      const followed = followedByUser.get(id);
+      if (followed && followed.size > 0) {
+        let f = offsets[i];
+        for (const target of followed) {
+          const position = sparsePos!.get(target);
+          if (target !== id && position !== undefined && (!hasMuted || !muted.has(target))) targets[f++] = position;
+        }
+      }
+      if (hasMuted) {
+        let m = muteOffsets[i];
+        for (const target of muted) {
+          const position = sparsePos!.get(target);
+          if (target !== id && position !== undefined) muteTargets[m++] = position;
+        }
+      }
     }
   }
-  const keys = ids.map(id => data.str(id));
-  return {root, keys, indices: new Map(keys.map((key, i) => [key, i])), offsets, targets, muteOffsets, muteTargets,
+  const keys = new Array<string>(n);
+  const indices = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const id = ids[i];
+    const key = denseStrs !== null ? denseStrs[id]! : data.str(id);
+    keys[i] = key;
+    indices.set(key, i);
+  }
+  return {root, keys, indices, offsets, targets, muteOffsets, muteTargets,
     arrayBytes: offsets.byteLength + targets.byteLength + muteOffsets.byteLength + muteTargets.byteLength};
 }
 
@@ -141,10 +234,11 @@ export function calculateRanking(snapshot: RankingSnapshot, options: RankingOpti
   const limit = Math.min(maxIterations, Math.floor(maxWork / perIteration));
   let values = new Float64Array(n), next = new Float64Array(n);
   const weights = algorithm === 'graperank' ? new Float64Array(n) : null;
+  const logRigor = algorithm === 'graperank' ? Math.log(rigor) : 0;
   values[0] = 1;
   let iterations = 0, residual = Infinity;
   while (iterations < limit && residual > tolerance) {
-    next.fill(0); weights?.fill(0);
+    next.fill(0);
     if (algorithm === 'pagerank') {
       next[0] = 1 - damping;
       for (let i = 0; i < n; i++) {
@@ -156,15 +250,20 @@ export function calculateRanking(snapshot: RankingSnapshot, options: RankingOpti
         for (let j = start; j < end; j++) next[targets[j]] += contribution;
       }
     } else {
+      const w = weights!;
+      w.fill(0);
       for (let i = 0; i < n; i++) {
         const contribution = values[i] * (i === 0 ? 1 : attenuation);
         if (!contribution) continue;
-        for (let j = offsets[i]; j < offsets[i + 1]; j++) {
-          const target = targets[j]; next[target] += contribution; weights![target] += contribution;
+        for (let j = offsets[i], end = offsets[i + 1]; j < end; j++) {
+          const target = targets[j]; next[target] += contribution; w[target] += contribution;
         }
-        for (let j = muteOffsets[i]; j < muteOffsets[i + 1]; j++) weights![muteTargets[j]] += contribution;
+        for (let j = muteOffsets[i], end = muteOffsets[i + 1]; j < end; j++) w[muteTargets[j]] += contribution;
       }
-      for (let i = 1; i < n; i++) next[i] = weights![i] ? next[i] / weights![i] * -Math.expm1(Math.log(rigor) * weights![i]) : 0;
+      for (let i = 1; i < n; i++) {
+        const wi = w[i];
+        next[i] = wi ? next[i] / wi * -Math.expm1(logRigor * wi) : 0;
+      }
       next[0] = 1;
     }
     residual = 0;
