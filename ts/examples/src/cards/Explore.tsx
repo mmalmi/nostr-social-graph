@@ -68,7 +68,7 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
         includeBioInTitle={false}
         className="flex flex-col gap-1 py-2.5"
         headerClassName="flex items-center justify-between gap-2 min-h-[22px] w-full overflow-hidden"
-        stripClassName="flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-1 px-0.5 min-h-[44px]"
+        stripClassName="flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-2 px-1.5 min-h-[48px]"
         headerLeft={
           <div className="flex items-center gap-2 shrink-0">
             <span

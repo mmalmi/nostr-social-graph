@@ -28,6 +28,11 @@ import {
   fetchUserLiveFromRelays,
   publishSignedEvent,
 } from "./utils/liveNostr";
+import {
+  buildReactionEventDraft,
+  buildReplyEventDraft,
+  buildRepostEventDraft,
+} from "./utils/noteParser";
 import { settingsStore, useAppSettings } from "./utils/settings";
 import { useLiveNetworkStatus } from "./utils/liveNetworkStatus";
 import {
@@ -633,6 +638,42 @@ const Main = () => {
     [signedInAccount, canWrite]
   );
 
+  const handleLikePost = useCallback(
+    async (target: NostrEvent): Promise<NostrEvent | null> => {
+      if (!signedInAccount || !canWrite) return null;
+      const draft = buildReactionEventDraft(target, "+");
+      const signed = await signAccountEvent(signedInAccount, draft);
+      void publishSignedEvent(signed).catch(() => {});
+      return signed;
+    },
+    [signedInAccount, canWrite]
+  );
+
+  const handleRepostPost = useCallback(
+    async (target: NostrEvent): Promise<NostrEvent | null> => {
+      if (!signedInAccount || !canWrite) return null;
+      const draft = buildRepostEventDraft(target);
+      const signed = await signAccountEvent(signedInAccount, draft);
+      void publishSignedEvent(signed).catch(() => {});
+      return signed;
+    },
+    [signedInAccount, canWrite]
+  );
+
+  const handleReplyPost = useCallback(
+    async (target: NostrEvent, content: string): Promise<NostrEvent | null> => {
+      if (!signedInAccount || !canWrite) return null;
+      const trimmed = content.trim();
+      if (!trimmed) return null;
+      const draft = buildReplyEventDraft(target, trimmed, signedInAccount.pubkey);
+      const signed = await signAccountEvent(signedInAccount, draft);
+      emitLocalPostedNote(signed);
+      void publishSignedEvent(signed).catch(() => {});
+      return signed;
+    },
+    [signedInAccount, canWrite]
+  );
+
   const closePanel = useCallback(() => {
     setFocusedPost(null);
     setPanelMode("none");
@@ -1234,6 +1275,10 @@ const Main = () => {
               isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
               followError={followError}
               onToggleFollow={handleToggleFollow}
+              onLikePost={handleLikePost}
+              onRepostPost={handleRepostPost}
+              onReplyPost={handleReplyPost}
+              onRequireSignIn={() => openSignInModal("create-profile")}
               isDefaultRoot={isHomeRoot}
               graphVersion={status.version}
               ready={status.ready}

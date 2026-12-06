@@ -4,6 +4,7 @@ import * as nip19 from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-pubsub";
 import { Avatar } from "./Avatar";
 import { DistancePill } from "./Badge";
+import { NoteEngagementBar } from "./NoteEngagementBar";
 import ProxyImg from "./ProxyImg";
 import { UserName } from "./UserName";
 import { useHorizontalWheelScroll, useInfiniteScrollSentinel } from "../hooks/useInfiniteScroll";
@@ -11,10 +12,13 @@ import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighli
 import {
   fetchEventById,
   fetchEventsByIds,
+  fetchNoteEngagementEvents,
+  fetchProfileInteractionsPage,
   fetchUserPostsPage,
   subscribeLocalPostedNotes,
 } from "../utils/liveNostr";
 import {
+  EMPTY_NOTE_ENGAGEMENT,
   buildIrisNoteUrl,
   eventHasMedia,
   extractEmbeddedRepostEvent,
@@ -22,8 +26,12 @@ import {
   extractReferencedEventId,
   formatRelativeNoteTime,
   isReplyEvent,
+  mergeNoteEngagement,
   mergeNoteMedia,
   parseNoteContent,
+  summarizeNoteEngagements,
+  type EngagementNostrEvent,
+  type NoteEngagementSummary,
 } from "../utils/noteParser";
 import { graphClient } from "../worker/graphClient";
 
@@ -33,15 +41,19 @@ const INITIAL_INTERACTION_PAGE_SIZE = 16;
 const NEXT_INTERACTION_PAGE_SIZE = 20;
 const MAX_CACHED_PROFILES = 20;
 const MAX_CACHED_TARGETS = 300;
+const MAX_CACHED_ENGAGEMENTS = 300;
+const MAX_QUERIED_ENGAGEMENTS = 600;
+const ENGAGEMENT_BATCH_SIZE = 20;
+const INITIAL_VISIBLE_REPLIES = 5;
 const MAX_CONSECUTIVE_EMPTY_FILTER_PAGES = 3;
 
 const NOTES_KINDS = [1, 20, 21, 22] as const;
 const REPOST_KINDS = [6, 16] as const;
 const LIKE_KINDS = [7] as const;
 
-export type ProfileFeedTab = "posts" | "replies" | "reposts" | "media" | "likes";
+export type ProfileFeedTab = "posts" | "replies" | "reposts" | "media" | "likes" | "you";
 
-const PROFILE_FEED_TABS: readonly { id: ProfileFeedTab; label: string }[] = [
+const BASE_PROFILE_FEED_TABS: readonly { id: Exclude<ProfileFeedTab, "you">; label: string }[] = [
   { id: "posts", label: "Posts" },
   { id: "replies", label: "Replies" },
   { id: "reposts", label: "Reposts" },
@@ -49,11 +61,12 @@ const PROFILE_FEED_TABS: readonly { id: ProfileFeedTab; label: string }[] = [
   { id: "likes", label: "Likes" },
 ];
 
-type FeedStreamKey = "notes" | "reposts" | "likes";
+type FeedStreamKey = "notes" | "reposts" | "likes" | "you";
 
 function tabToStream(tab: ProfileFeedTab): FeedStreamKey {
   if (tab === "reposts") return "reposts";
   if (tab === "likes") return "likes";
+  if (tab === "you") return "you";
   return "notes";
 }
 
@@ -85,7 +98,9 @@ interface StreamBucket {
   loaded: boolean;
 }
 
-type ProfileBuckets = Record<FeedStreamKey, StreamBucket>;
+type ProfileBuckets = Record<FeedStreamKey, StreamBucket> & {
+  youViewerPubKey: string | null;
+};
 
 function createEmptyBucket(): StreamBucket {
   return { events: [], oldestTs: null, hasMore: true, loaded: false };
@@ -96,11 +111,51 @@ function createEmptyProfileBuckets(): ProfileBuckets {
     notes: createEmptyBucket(),
     reposts: createEmptyBucket(),
     likes: createEmptyBucket(),
+    you: createEmptyBucket(),
+    youViewerPubKey: null,
   };
 }
 
 const profileFeedCache = new Map<string, ProfileBuckets>();
 const targetEventCache = new Map<string, NostrEvent>();
+const engagementCache = new Map<string, NoteEngagementSummary>();
+const queriedEngagementIds = new Set<string>();
+const queriedThreadReplyIds = new Set<string>();
+
+function rememberBoundedId(set: Set<string>, id: string, limit: number): void {
+  if (!set.has(id) && set.size >= limit) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(id);
+}
+
+function upsertCachedEngagement(noteId: string, incoming: NoteEngagementSummary): void {
+  const id = noteId.toLowerCase();
+  const prev = engagementCache.get(id);
+  const merged = mergeNoteEngagement(prev, incoming);
+  if (engagementCache.has(id)) {
+    engagementCache.delete(id);
+  } else if (engagementCache.size >= MAX_CACHED_ENGAGEMENTS) {
+    const oldest = engagementCache.keys().next().value;
+    if (oldest !== undefined) engagementCache.delete(oldest);
+  }
+  engagementCache.set(id, merged);
+}
+
+function resolveViewerEngagement(
+  raw: NoteEngagementSummary | undefined,
+  viewerPubKey: string | null
+): NoteEngagementSummary {
+  if (!raw) return EMPTY_NOTE_ENGAGEMENT;
+  if (!viewerPubKey) return raw;
+  const viewerReacted = raw.viewerReacted || raw.reactionAuthors.includes(viewerPubKey);
+  const viewerReposted = raw.viewerReposted || raw.repostAuthors.includes(viewerPubKey);
+  if (viewerReacted === raw.viewerReacted && viewerReposted === raw.viewerReposted) {
+    return raw;
+  }
+  return { ...raw, viewerReacted, viewerReposted };
+}
 
 function getOrCreateProfileBuckets(pubKey: string): ProfileBuckets {
   const existing = profileFeedCache.get(pubKey);
@@ -139,9 +194,133 @@ function mergeSortedEvents(existing: NostrEvent[], incoming: NostrEvent[]): Nost
   );
 }
 
+const ReplyMiniItem: React.FC<{
+  event: EngagementNostrEvent;
+  author?: PostAuthorMeta;
+}> = React.memo(({ event, author }) => {
+  const parsed = useMemo(() => parseNoteContent(event.content), [event.content]);
+  const irisUrl = useMemo(() => buildIrisNoteUrl(event), [event.id, event.pubkey, event.kind]);
+  const timeLabel = useMemo(() => formatRelativeNoteTime(event.created_at), [event.created_at]);
+  const authorPubKey = event.pubkey.toLowerCase();
+  const authorNpub = useMemo(() => {
+    try {
+      return nip19.npubEncode(authorPubKey);
+    } catch {
+      return authorPubKey;
+    }
+  }, [authorPubKey]);
+
+  return (
+    <div
+      data-testid="post-reply-item"
+      className="flex flex-col gap-1 py-1.5 first:pt-1 border-t border-slate-800/55 first:border-t-0"
+    >
+      <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
+        <Link
+          to={`/${authorNpub}`}
+          onMouseEnter={() => setHoveredGraphUser(authorPubKey)}
+          onMouseLeave={() => clearHoveredGraphUser(authorPubKey)}
+          className="flex items-center gap-1.5 min-w-0 flex-1 group"
+        >
+          <Avatar
+            width={18}
+            pubKey={authorPubKey}
+            name={author?.name}
+            nip05={author?.nip05}
+            picture={author?.picture}
+            distance={author?.distance}
+            followedByFriendsCount={author?.mutualCount}
+            showBadge={false}
+            showTooltip={false}
+            highlightInGraph={false}
+          />
+          <UserName
+            pubKey={authorPubKey}
+            name={author?.name}
+            nip05={author?.nip05}
+            className="text-[11px] min-w-0 truncate group-hover:underline"
+          />
+          {author?.distance !== undefined && (
+            <DistancePill
+              distance={author.distance}
+              followedByFriendsCount={author.mutualCount}
+            />
+          )}
+        </Link>
+        <a
+          href={irisUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 hover:text-slate-200 transition-colors"
+          title={new Date(event.created_at * 1000).toLocaleString()}
+        >
+          {timeLabel}
+        </a>
+      </div>
+      {parsed.segments.length > 0 && (
+        <div className="text-[11.5px] leading-[17px] text-slate-200/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere] pl-6">
+          {parsed.segments.map((seg, i) => {
+            if (seg.type === "text") return <React.Fragment key={i}>{seg.text}</React.Fragment>;
+            if (seg.type === "mention") {
+              let npubPath = seg.bech32;
+              try {
+                npubPath = nip19.npubEncode(seg.pubkey);
+              } catch {
+                // fallback
+              }
+              return (
+                <Link
+                  key={i}
+                  to={`/${npubPath}`}
+                  className="text-violet-300 hover:underline font-medium"
+                >
+                  @<UserName pubKey={seg.pubkey} realClassName="text-violet-300 font-medium" />
+                </Link>
+              );
+            }
+            if (seg.type === "hashtag") {
+              return (
+                <span key={i} className="text-violet-300/90 font-medium">
+                  #{seg.tag}
+                </span>
+              );
+            }
+            if (seg.type === "event-ref") {
+              return (
+                <a
+                  key={i}
+                  href={seg.irisUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-violet-300 hover:underline"
+                >
+                  {seg.label}
+                </a>
+              );
+            }
+            return (
+              <a
+                key={i}
+                href={seg.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-violet-300 hover:underline"
+              >
+                {seg.label}
+              </a>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
+
 interface PostContextBadge {
   kind: "repost" | "like";
   emoji?: string;
+  actorPubKey?: string;
+  isViewerActor?: boolean;
   createdAt: number;
 }
 
@@ -150,14 +329,78 @@ interface UserPostItemProps {
   author?: PostAuthorMeta;
   highlighted?: boolean;
   contextBadge?: PostContextBadge;
+  engagement?: NoteEngagementSummary;
+  repliesOpen?: boolean;
+  repliesLoading?: boolean;
+  canWrite?: boolean;
+  viewerPubKey?: string | null;
+  resolveReplyAuthor?: (pubKey: string) => PostAuthorMeta | undefined;
+  onToggleReplies: (event: NostrEvent) => void;
+  onLike: (event: NostrEvent) => void;
+  onRepost: (event: NostrEvent) => void;
+  onSubmitReply: (event: NostrEvent, content: string) => Promise<void>;
+  onRequireSignIn?: () => void;
 }
 
 const UserPostItem: React.FC<UserPostItemProps> = React.memo(
-  ({ event, author, highlighted = false, contextBadge }) => {
+  ({
+    event,
+    author,
+    highlighted = false,
+    contextBadge,
+    engagement = EMPTY_NOTE_ENGAGEMENT,
+    repliesOpen = false,
+    repliesLoading = false,
+    canWrite = false,
+    viewerPubKey = null,
+    resolveReplyAuthor,
+    onToggleReplies,
+    onLike,
+    onRepost,
+    onSubmitReply,
+    onRequireSignIn,
+  }) => {
     const [expanded, setExpanded] = useState(highlighted);
+    const [replyDraft, setReplyDraft] = useState("");
+    const [replySubmitting, setReplySubmitting] = useState(false);
+    const [showAllReplies, setShowAllReplies] = useState(false);
     useEffect(() => {
       if (highlighted) setExpanded(true);
     }, [highlighted]);
+
+    const sortedReplies = useMemo(() => {
+      if (!repliesOpen || engagement.replyEvents.length <= 1) return engagement.replyEvents;
+      return [...engagement.replyEvents].sort((a, b) => {
+        const aPk = a.pubkey.toLowerCase();
+        const bPk = b.pubkey.toLowerCase();
+        const aRank =
+          viewerPubKey && aPk === viewerPubKey
+            ? -1
+            : (resolveReplyAuthor?.(aPk)?.distance ?? 1000);
+        const bRank =
+          viewerPubKey && bPk === viewerPubKey
+            ? -1
+            : (resolveReplyAuthor?.(bPk)?.distance ?? 1000);
+        if (aRank !== bRank) return aRank - bRank;
+        return b.created_at !== a.created_at ? b.created_at - a.created_at : a.id.localeCompare(b.id);
+      });
+    }, [repliesOpen, engagement.replyEvents, viewerPubKey, resolveReplyAuthor]);
+
+    const handleToggleReplies = useCallback(() => onToggleReplies(event), [onToggleReplies, event]);
+    const handleLike = useCallback(() => onLike(event), [onLike, event]);
+    const handleRepost = useCallback(() => onRepost(event), [onRepost, event]);
+
+    const handleReplyFormSubmit = useCallback(
+      (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmed = replyDraft.trim();
+        if (!trimmed || replySubmitting) return;
+        setReplyDraft("");
+        setReplySubmitting(true);
+        void onSubmitReply(event, trimmed).finally(() => setReplySubmitting(false));
+      },
+      [replyDraft, replySubmitting, onSubmitReply, event]
+    );
 
     const parsed = useMemo(() => parseNoteContent(event.content), [event.content]);
     const media = useMemo(
@@ -204,7 +447,9 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
         className={`rounded-xl glass-card p-3 flex flex-col gap-2 text-xs transition-all duration-300 ${
           highlighted
             ? "ring-2 ring-violet-400/80 bg-violet-500/15"
-            : "[content-visibility:auto] [contain-intrinsic-size:auto_136px]"
+            : repliesOpen
+              ? ""
+              : "[content-visibility:auto] [contain-intrinsic-size:auto_164px]"
         }`}
       >
         {contextBadge && (
@@ -223,7 +468,22 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     clipRule="evenodd"
                   />
                 </svg>
-                <span>Reposted</span>
+                <span className="truncate">
+                  {contextBadge.isViewerActor ? (
+                    "You reposted"
+                  ) : contextBadge.actorPubKey ? (
+                    <>
+                      <UserName
+                        pubKey={contextBadge.actorPubKey}
+                        realClassName="font-medium text-slate-300"
+                        placeholderClassName="italic text-slate-400"
+                      />{" "}
+                      reposted
+                    </>
+                  ) : (
+                    "Reposted"
+                  )}
+                </span>
               </>
             ) : (
               <>
@@ -239,7 +499,24 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     <path d="M9.653 16.915l-.005-.003-.019-.01a20.759 20.759 0 01-1.162-.682 22.045 22.045 0 01-2.582-1.9C4.045 12.733 2 10.352 2 7.5a4.5 4.5 0 018-2.828A4.5 4.5 0 0118 7.5c0 2.852-2.044 5.233-3.885 6.82a22.049 22.049 0 01-3.744 2.582l-.019.01-.005.003h-.002a.739.739 0 01-.69.001l-.002-.001z" />
                   </svg>
                 )}
-                <span>{contextBadge.emoji ? "Reacted" : "Liked"}</span>
+                <span className="truncate">
+                  {contextBadge.isViewerActor ? (
+                    contextBadge.emoji ? "You reacted" : "You liked"
+                  ) : contextBadge.actorPubKey ? (
+                    <>
+                      <UserName
+                        pubKey={contextBadge.actorPubKey}
+                        realClassName="font-medium text-slate-300"
+                        placeholderClassName="italic text-slate-400"
+                      />{" "}
+                      {contextBadge.emoji ? "reacted" : "liked"}
+                    </>
+                  ) : contextBadge.emoji ? (
+                    "Reacted"
+                  ) : (
+                    "Liked"
+                  )}
+                </span>
               </>
             )}
             <span className="text-slate-500">· {formatRelativeNoteTime(contextBadge.createdAt)}</span>
@@ -427,6 +704,93 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
             )}
           </div>
         )}
+
+        <NoteEngagementBar
+          engagement={engagement}
+          irisUrl={irisUrl}
+          repliesOpen={repliesOpen}
+          onToggleReplies={handleToggleReplies}
+          onRepost={handleRepost}
+          onLike={handleLike}
+        />
+
+        {repliesOpen && (
+          <div
+            data-testid="post-replies-panel"
+            className="flex flex-col gap-1.5 pt-1.5 pl-2 border-l border-slate-700/60"
+          >
+            {canWrite ? (
+              <form onSubmit={handleReplyFormSubmit} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  data-testid="post-reply-input"
+                  aria-label="Write a reply"
+                  placeholder="Write a reply…"
+                  value={replyDraft}
+                  onChange={(e) => setReplyDraft(e.target.value)}
+                  maxLength={500}
+                  className="min-w-0 flex-1 rounded-full bg-slate-900/70 border border-slate-700/65 px-2.5 py-1 text-[11.5px] text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400/70"
+                />
+                <button
+                  type="submit"
+                  data-testid="post-reply-send"
+                  disabled={!replyDraft.trim() || replySubmitting}
+                  aria-label="Send reply"
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-violet-500/35 hover:bg-violet-500/50 border border-violet-400/55 text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default shrink-0"
+                >
+                  <svg viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3" aria-hidden="true">
+                    <path d="M3.105 2.288a.75.75 0 0 0-.826.95l1.414 4.926A1.5 1.5 0 0 0 5.135 9.25h6.115a.75.75 0 0 1 0 1.5H5.135a1.5 1.5 0 0 0-1.442 1.086l-1.414 4.926a.75.75 0 0 0 .826.95 28.897 28.897 0 0 0 15.293-7.155.75.75 0 0 0 0-1.114A28.897 28.897 0 0 0 3.105 2.288Z" />
+                  </svg>
+                </button>
+              </form>
+            ) : onRequireSignIn ? (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pb-0.5">
+                <span>
+                  {engagement.replyEvents.length > 0
+                    ? `${engagement.replyEvents.length} ${
+                        engagement.replyEvents.length === 1 ? "reply" : "replies"
+                      }`
+                    : "Replies"}
+                </span>
+                <button
+                  type="button"
+                  onClick={onRequireSignIn}
+                  className="text-violet-300 hover:text-violet-200 font-medium cursor-pointer"
+                >
+                  Sign in to reply
+                </button>
+              </div>
+            ) : null}
+
+            {sortedReplies.length === 0 ? (
+              <div className="text-[11px] text-slate-500 py-0.5">
+                {repliesLoading ? "Loading replies…" : "No replies yet."}
+              </div>
+            ) : (
+              <div className="flex flex-col">
+                {(showAllReplies
+                  ? sortedReplies
+                  : sortedReplies.slice(0, INITIAL_VISIBLE_REPLIES)
+                ).map((reply) => (
+                  <ReplyMiniItem
+                    key={reply.id}
+                    event={reply}
+                    author={resolveReplyAuthor?.(reply.pubkey.toLowerCase())}
+                  />
+                ))}
+                {!showAllReplies && sortedReplies.length > INITIAL_VISIBLE_REPLIES && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllReplies(true)}
+                    className="self-start pt-1 text-[11px] font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
+                  >
+                    Show all {sortedReplies.length} replies
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </article>
     );
   }
@@ -442,14 +806,35 @@ interface UserPostsFeedProps {
   pubKey: string;
   author?: PostAuthorMeta;
   focusedPost?: FocusedPostRequest | null;
+  viewerPubKey?: string | null;
+  signedInPubKey?: string | null;
+  canWrite?: boolean;
+  onLikePost?: (target: NostrEvent) => Promise<NostrEvent | null>;
+  onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
+  onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
+  onRequireSignIn?: () => void;
 }
 
 export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   pubKey,
   author,
   focusedPost = null,
+  viewerPubKey = null,
+  signedInPubKey = null,
+  canWrite = false,
+  onLikePost,
+  onRepostPost,
+  onReplyPost,
+  onRequireSignIn,
 }) => {
   const normalizedPubKey = pubKey.toLowerCase();
+  const normalizedViewer = signedInPubKey?.toLowerCase() ?? null;
+  const youPubKey = (viewerPubKey ?? signedInPubKey)?.toLowerCase() ?? null;
+  const showYouTab = Boolean(youPubKey && youPubKey !== normalizedPubKey);
+  const visibleTabs = useMemo<readonly { id: ProfileFeedTab; label: string }[]>(
+    () => (showYouTab ? [...BASE_PROFILE_FEED_TABS, { id: "you", label: "You" }] : BASE_PROFILE_FEED_TABS),
+    [showYouTab]
+  );
   const [activeTab, setActiveTab] = useState<ProfileFeedTab>("posts");
   const [buckets, setBuckets] = useState<ProfileBuckets>(() =>
     getOrCreateProfileBuckets(normalizedPubKey)
@@ -458,9 +843,14 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     notes: false,
     reposts: false,
     likes: false,
+    you: false,
   });
   const [resolvingTargets, setResolvingTargets] = useState(false);
   const [targetVersion, setTargetVersion] = useState(0);
+  const [engagementVersion, setEngagementVersion] = useState(0);
+  const [openReplyIds, setOpenReplyIds] = useState<Set<string>>(() => new Set());
+  const openReplyIdsRef = useRef<Set<string>>(new Set());
+  const [loadingReplyIds, setLoadingReplyIds] = useState<Set<string>>(() => new Set());
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [pinnedForeignEvent, setPinnedForeignEvent] = useState<{
     seq: number;
@@ -474,10 +864,12 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const activeFetchesRef = useRef<Partial<Record<FeedStreamKey, { cancel: () => void }>>>({});
   const targetFetchRef = useRef<{ cancel: () => void } | null>(null);
+  const engagementFetchesRef = useRef<Array<{ cancel: () => void }>>([]);
   const inFlightStreamsRef = useRef<Record<FeedStreamKey, boolean>>({
     notes: false,
     reposts: false,
     likes: false,
+    you: false,
   });
   const profileGenRef = useRef(0);
   const scrolledFocusSeqRef = useRef(0);
@@ -492,24 +884,33 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
 
   useHorizontalWheelScroll(tabsScrollRef, true);
 
-  // Sync bucket state when switching profiles
+  // Sync bucket state when switching profiles or active perspective
   useEffect(() => {
     profileGenRef.current++;
-    for (const key of ["notes", "reposts", "likes"] as const) {
+    for (const key of ["notes", "reposts", "likes", "you"] as const) {
       activeFetchesRef.current[key]?.cancel();
       activeFetchesRef.current[key] = undefined;
       inFlightStreamsRef.current[key] = false;
     }
     targetFetchRef.current?.cancel();
     targetFetchRef.current = null;
+    for (const req of engagementFetchesRef.current) req.cancel();
+    engagementFetchesRef.current = [];
     requestedTargetIdsRef.current.clear();
     emptyFilterStreakRef.current = 0;
     setAutoFetchPaused(false);
     setResolvingTargets(false);
     setPinnedForeignEvent(null);
-    setLoadingStreams({ notes: false, reposts: false, likes: false });
+    openReplyIdsRef.current = new Set();
+    setOpenReplyIds(new Set());
+    setLoadingReplyIds(new Set());
+    setLoadingStreams({ notes: false, reposts: false, likes: false, you: false });
 
     const cached = getOrCreateProfileBuckets(normalizedPubKey);
+    if (cached.youViewerPubKey !== youPubKey) {
+      cached.you = createEmptyBucket();
+      cached.youViewerPubKey = youPubKey;
+    }
     // If switching due to a live focused post, pick matching tab and seed immediately
     const fp = focusedPostRef.current;
     if (fp && fp.pubKey.toLowerCase() === normalizedPubKey && fp.event) {
@@ -526,19 +927,23 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       notes: { ...cached.notes },
       reposts: { ...cached.reposts },
       likes: { ...cached.likes },
+      you: { ...cached.you },
+      youViewerPubKey: cached.youViewerPubKey,
     });
 
     return () => {
       profileGenRef.current++;
-      for (const key of ["notes", "reposts", "likes"] as const) {
+      for (const key of ["notes", "reposts", "likes", "you"] as const) {
         activeFetchesRef.current[key]?.cancel();
         activeFetchesRef.current[key] = undefined;
         inFlightStreamsRef.current[key] = false;
       }
       targetFetchRef.current?.cancel();
       targetFetchRef.current = null;
+      for (const req of engagementFetchesRef.current) req.cancel();
+      engagementFetchesRef.current = [];
     };
-  }, [normalizedPubKey]);
+  }, [normalizedPubKey, youPubKey]);
 
   const countTabMatches = useCallback((tab: ProfileFeedTab, events: NostrEvent[]): number => {
     if (tab === "posts") {
@@ -587,20 +992,37 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
             ? INITIAL_INTERACTION_PAGE_SIZE
             : NEXT_INTERACTION_PAGE_SIZE;
 
-      const req = fetchUserPostsPage(normalizedPubKey, {
-        kinds: streamKinds(stream),
-        until,
-        limit,
-        timeoutMs: 3_500,
-        onUpdate: (batch) => {
-          if (myGen !== profileGenRef.current) return;
-          store[stream].events = mergeSortedEvents(store[stream].events, batch);
-          setBuckets((prev) => ({
-            ...prev,
-            [stream]: { ...store[stream] },
-          }));
-        },
-      });
+      const req =
+        stream === "you"
+          ? youPubKey && youPubKey !== normalizedPubKey
+            ? fetchProfileInteractionsPage(normalizedPubKey, youPubKey, {
+                until,
+                limit,
+                timeoutMs: 3_500,
+                onUpdate: (batch) => {
+                  if (myGen !== profileGenRef.current) return;
+                  store[stream].events = mergeSortedEvents(store[stream].events, batch);
+                  setBuckets((prev) => ({
+                    ...prev,
+                    [stream]: { ...store[stream] },
+                  }));
+                },
+              })
+            : { promise: Promise.resolve<NostrEvent[]>([]), cancel: () => {} }
+          : fetchUserPostsPage(normalizedPubKey, {
+              kinds: streamKinds(stream),
+              until,
+              limit,
+              timeoutMs: 3_500,
+              onUpdate: (batch) => {
+                if (myGen !== profileGenRef.current) return;
+                store[stream].events = mergeSortedEvents(store[stream].events, batch);
+                setBuckets((prev) => ({
+                  ...prev,
+                  [stream]: { ...store[stream] },
+                }));
+              },
+            });
       activeFetchesRef.current[stream] = req;
 
       void req.promise.then((pageEvents) => {
@@ -643,7 +1065,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         }));
       });
     },
-    [normalizedPubKey, countTabMatches]
+    [normalizedPubKey, youPubKey, countTabMatches]
   );
 
   // Trigger initial lazy load for the currently selected tab's backing stream
@@ -728,19 +1150,25 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     }
   }, [focusedPost, normalizedPubKey]);
 
-  // Resolve target events for Reposts & Likes in one batched REQ per missing set
+  // Resolve target events for Reposts, Likes, and You (kind 6/7/16) in one batched REQ
   useEffect(() => {
-    if (activeTab !== "reposts" && activeTab !== "likes") {
+    if (activeTab !== "reposts" && activeTab !== "likes" && activeTab !== "you") {
       setResolvingTargets(false);
       return;
     }
-    const sourceEvents = activeTab === "reposts" ? buckets.reposts.events : buckets.likes.events;
+    const sourceEvents =
+      activeTab === "reposts"
+        ? buckets.reposts.events
+        : activeTab === "likes"
+          ? buckets.likes.events
+          : buckets.you.events;
     const missingIds: string[] = [];
     let embeddedAdded = false;
 
     for (const ev of sourceEvents) {
-      if (activeTab === "likes" && ev.content.trim() === "-") continue;
-      if (activeTab === "reposts") {
+      if (ev.kind === 7) {
+        if (ev.content.trim() === "-") continue;
+      } else if (ev.kind === 6 || ev.kind === 16) {
         const embedded = extractEmbeddedRepostEvent(ev);
         if (embedded) {
           if (!targetEventCache.has(embedded.id)) {
@@ -749,6 +1177,9 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
           }
           continue;
         }
+      } else if (activeTab === "you") {
+        // Notes/replies/articles in "You" render directly without target lookup
+        continue;
       }
       const refId = extractReferencedEventId(ev.tags);
       if (
@@ -786,7 +1217,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       setTargetVersion((v) => v + 1);
       setResolvingTargets(false);
     });
-  }, [activeTab, buckets.reposts.events, buckets.likes.events]);
+  }, [activeTab, buckets.reposts.events, buckets.likes.events, buckets.you.events]);
 
   // Compute visible display items for the active tab
   const visibleItems = useMemo<FeedDisplayItem[]>(() => {
@@ -855,39 +1286,139 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       return items;
     }
 
-    // likes
-    for (const likeEv of buckets.likes.events) {
-      const content = likeEv.content.trim();
-      if (content === "-") continue;
-      const refId = extractReferencedEventId(likeEv.tags);
-      if (!refId || seen.has(refId)) continue;
-      const target = targetEventCache.get(refId);
-      if (!target) continue;
-      seen.add(refId);
-      const customEmoji =
-        content &&
-        content !== "+" &&
-        !/^:[a-z0-9_+-]+:$/i.test(content) &&
-        Array.from(content).length <= 4
-          ? content
-          : undefined;
-      items.push({
-        key: `like:${likeEv.id}:${refId}`,
-        event: target,
-        contextBadge: { kind: "like", emoji: customEmoji, createdAt: likeEv.created_at },
-      });
+    if (activeTab === "likes") {
+      for (const likeEv of buckets.likes.events) {
+        const content = likeEv.content.trim();
+        if (content === "-") continue;
+        const refId = extractReferencedEventId(likeEv.tags);
+        if (!refId || seen.has(refId)) continue;
+        const target = targetEventCache.get(refId);
+        if (!target) continue;
+        seen.add(refId);
+        const customEmoji =
+          content &&
+          content !== "+" &&
+          !/^:[a-z0-9_+-]+:$/i.test(content) &&
+          Array.from(content).length <= 4
+            ? content
+            : undefined;
+        items.push({
+          key: `like:${likeEv.id}:${refId}`,
+          event: target,
+          contextBadge: { kind: "like", emoji: customEmoji, createdAt: likeEv.created_at },
+        });
+      }
+      return items;
+    }
+
+    // "you" tab: bidirectional interactions between profile and viewer
+    const seenReactionKeys = new Set<string>();
+    for (const ev of buckets.you.events) {
+      const actorPk = ev.pubkey.toLowerCase();
+      const isViewerActor = Boolean(youPubKey && actorPk === youPubKey);
+      if (ev.kind === 6 || ev.kind === 16) {
+        const embedded = extractEmbeddedRepostEvent(ev);
+        const refId = embedded?.id ?? extractReferencedEventId(ev.tags);
+        if (!refId) continue;
+        const target = targetEventCache.get(refId) ?? embedded;
+        if (!target) continue;
+        const dedupKey = `repost:${actorPk}:${refId}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        items.push({
+          key: `you-repost:${ev.id}:${refId}`,
+          event: target,
+          contextBadge: {
+            kind: "repost",
+            actorPubKey: actorPk,
+            isViewerActor,
+            createdAt: ev.created_at,
+          },
+        });
+        continue;
+      }
+      if (ev.kind === 7) {
+        const content = ev.content.trim();
+        if (content === "-") continue;
+        const refId = extractReferencedEventId(ev.tags);
+        if (!refId) continue;
+        const rKey = `${actorPk}:${refId}`;
+        if (seenReactionKeys.has(rKey)) continue;
+        const target = targetEventCache.get(refId);
+        if (!target) continue;
+        seenReactionKeys.add(rKey);
+        const customEmoji =
+          content &&
+          content !== "+" &&
+          !/^:[a-z0-9_+-]+:$/i.test(content) &&
+          Array.from(content).length <= 4
+            ? content
+            : undefined;
+        items.push({
+          key: `you-like:${ev.id}:${refId}`,
+          event: target,
+          contextBadge: {
+            kind: "like",
+            emoji: customEmoji,
+            actorPubKey: actorPk,
+            isViewerActor,
+            createdAt: ev.created_at,
+          },
+        });
+        continue;
+      }
+      const id = ev.id.toLowerCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      items.push({ key: `you:${id}`, event: ev });
     }
     return items;
-  }, [activeTab, buckets, targetVersion, pinnedForeignEvent, focusedPost]);
+  }, [activeTab, buckets, targetVersion, pinnedForeignEvent, focusedPost, youPubKey]);
 
-  // Resolve social-graph distance & profile metadata for non-owner post authors (Reposts / Likes)
+  // Batch-fetch engagement stats (replies, reposts, reactions, zaps) for visible posts
   useEffect(() => {
+    const unqueried: string[] = [];
+    for (const item of visibleItems) {
+      const id = item.event.id.toLowerCase();
+      if (!queriedEngagementIds.has(id)) {
+        rememberBoundedId(queriedEngagementIds, id, MAX_QUERIED_ENGAGEMENTS);
+        unqueried.push(id);
+      }
+    }
+    if (unqueried.length === 0) return;
+
+    const myGen = profileGenRef.current;
+    for (let i = 0; i < unqueried.length; i += ENGAGEMENT_BATCH_SIZE) {
+      const chunk = unqueried.slice(i, i + ENGAGEMENT_BATCH_SIZE);
+      const applyBatch = (rawEvents: NostrEvent[]) => {
+        if (myGen !== profileGenRef.current) return;
+        const summaries = summarizeNoteEngagements(chunk, rawEvents, normalizedViewer);
+        for (const [noteId, summary] of summaries) {
+          upsertCachedEngagement(noteId, summary);
+        }
+        setEngagementVersion((v) => v + 1);
+      };
+      const req = fetchNoteEngagementEvents(chunk, {
+        timeoutMs: 3_500,
+        onUpdate: applyBatch,
+      });
+      engagementFetchesRef.current.push(req);
+      void req.promise.then((rawEvents) => {
+        applyBatch(rawEvents);
+        engagementFetchesRef.current = engagementFetchesRef.current.filter((r) => r !== req);
+      });
+    }
+  }, [visibleItems, normalizedViewer]);
+
+  // Resolve social-graph distance & profile metadata for non-owner post & open-reply authors
+  useEffect(() => {
+    void engagementVersion;
     const missingAuthors: string[] = [];
     const syncHits: Record<string, PostAuthorMeta> = {};
-    for (const item of visibleItems) {
-      const pk = item.event.pubkey.toLowerCase();
-      if (pk === normalizedPubKey) continue;
-      if (resolvedAuthorKeysRef.current.has(pk) || requestedAuthorPksRef.current.has(pk)) continue;
+    const collectAuthor = (rawPk: string) => {
+      const pk = rawPk.toLowerCase();
+      if (pk === normalizedPubKey) return;
+      if (resolvedAuthorKeysRef.current.has(pk) || requestedAuthorPksRef.current.has(pk)) return;
       const cached = graphClient.getCachedProfileSummary(pk);
       if (cached) {
         resolvedAuthorKeysRef.current.add(pk);
@@ -901,6 +1432,19 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       } else {
         requestedAuthorPksRef.current.add(pk);
         missingAuthors.push(pk);
+      }
+    };
+
+    for (const item of visibleItems) {
+      collectAuthor(item.event.pubkey);
+      const noteId = item.event.id.toLowerCase();
+      if (openReplyIds.has(noteId)) {
+        const eng = engagementCache.get(noteId);
+        if (eng) {
+          for (const reply of eng.replyEvents) {
+            collectAuthor(reply.pubkey);
+          }
+        }
       }
     }
     if (Object.keys(syncHits).length > 0) {
@@ -942,7 +1486,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [visibleItems, normalizedPubKey]);
+  }, [visibleItems, normalizedPubKey, openReplyIds, engagementVersion]);
 
   // O(1) live kind-0 updates for resolved non-owner post authors
   useEffect(() => {
@@ -987,10 +1531,122 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     }
   }, [focusedPost, normalizedPubKey, visibleItems]);
 
+  const handleToggleReplies = useCallback(
+    (targetEvent: NostrEvent) => {
+      const noteId = targetEvent.id.toLowerCase();
+      const opening = !openReplyIdsRef.current.has(noteId);
+      const nextOpen = new Set(openReplyIdsRef.current);
+      if (opening) nextOpen.add(noteId);
+      else nextOpen.delete(noteId);
+      openReplyIdsRef.current = nextOpen;
+      setOpenReplyIds(nextOpen);
+
+      if (opening && !queriedThreadReplyIds.has(noteId)) {
+        rememberBoundedId(queriedThreadReplyIds, noteId, MAX_QUERIED_ENGAGEMENTS);
+        const myGen = profileGenRef.current;
+        setLoadingReplyIds((prev) => new Set(prev).add(noteId));
+        const applyReplies = (rawEvents: NostrEvent[]) => {
+          if (myGen !== profileGenRef.current) return;
+          const summary = summarizeNoteEngagements([noteId], rawEvents, normalizedViewer).get(noteId);
+          if (summary) {
+            upsertCachedEngagement(noteId, summary);
+            setEngagementVersion((v) => v + 1);
+          }
+        };
+        const req = fetchNoteEngagementEvents([noteId], {
+          kinds: [1, 1111],
+          limit: 40,
+          timeoutMs: 3_000,
+          onUpdate: applyReplies,
+        });
+        engagementFetchesRef.current.push(req);
+        void req.promise.then((rawEvents) => {
+          applyReplies(rawEvents);
+          engagementFetchesRef.current = engagementFetchesRef.current.filter((r) => r !== req);
+          if (myGen === profileGenRef.current) {
+            setLoadingReplyIds((prev) => {
+              const next = new Set(prev);
+              next.delete(noteId);
+              return next;
+            });
+          }
+        });
+      }
+    },
+    [normalizedViewer]
+  );
+
+  const handleLikeAction = useCallback(
+    (targetEvent: NostrEvent) => {
+      if (!canWrite || !onLikePost || !normalizedViewer) {
+        onRequireSignIn?.();
+        return;
+      }
+      const noteId = targetEvent.id.toLowerCase();
+      const current = resolveViewerEngagement(engagementCache.get(noteId), normalizedViewer);
+      if (current.viewerReacted) return;
+      upsertCachedEngagement(noteId, {
+        ...EMPTY_NOTE_ENGAGEMENT,
+        reactionCount: 1,
+        viewerReacted: true,
+        reactionAuthors: [normalizedViewer],
+      });
+      setEngagementVersion((v) => v + 1);
+      void onLikePost(targetEvent).catch(() => {});
+    },
+    [canWrite, onLikePost, normalizedViewer, onRequireSignIn]
+  );
+
+  const handleRepostAction = useCallback(
+    (targetEvent: NostrEvent) => {
+      if (!canWrite || !onRepostPost || !normalizedViewer) {
+        onRequireSignIn?.();
+        return;
+      }
+      const noteId = targetEvent.id.toLowerCase();
+      const current = resolveViewerEngagement(engagementCache.get(noteId), normalizedViewer);
+      if (current.viewerReposted) return;
+      upsertCachedEngagement(noteId, {
+        ...EMPTY_NOTE_ENGAGEMENT,
+        repostCount: 1,
+        viewerReposted: true,
+        repostAuthors: [normalizedViewer],
+      });
+      setEngagementVersion((v) => v + 1);
+      void onRepostPost(targetEvent).catch(() => {});
+    },
+    [canWrite, onRepostPost, normalizedViewer, onRequireSignIn]
+  );
+
+  const handleSubmitReply = useCallback(
+    async (targetEvent: NostrEvent, content: string) => {
+      if (!canWrite || !onReplyPost) {
+        onRequireSignIn?.();
+        return;
+      }
+      const signed = await onReplyPost(targetEvent, content).catch(() => null);
+      if (!signed) return;
+      const noteId = targetEvent.id.toLowerCase();
+      upsertCachedEngagement(noteId, {
+        ...EMPTY_NOTE_ENGAGEMENT,
+        replyCount: 1,
+        replyEvents: [signed],
+      });
+      setEngagementVersion((v) => v + 1);
+    },
+    [canWrite, onReplyPost, onRequireSignIn]
+  );
+
+  const resolveReplyAuthor = useCallback(
+    (pk: string): PostAuthorMeta | undefined =>
+      pk === normalizedPubKey ? author : resolvedAuthors[pk],
+    [normalizedPubKey, author, resolvedAuthors]
+  );
+
   const isStreamLoading = loadingStreams[activeStream];
   const initialLoading =
     (!currentBucket.loaded && isStreamLoading && visibleItems.length === 0) ||
-    ((activeTab === "reposts" || activeTab === "likes") &&
+    ((activeTab === "reposts" || activeTab === "likes" || activeTab === "you") &&
       resolvingTargets &&
       visibleItems.length === 0);
 
@@ -1021,7 +1677,9 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
           ? "No recent media posts found."
           : activeTab === "likes"
             ? "No recent likes found."
-            : "No recent posts found.";
+            : activeTab === "you"
+              ? "No interactions with you found."
+              : "No recent posts found.";
 
   return (
     <section
@@ -1037,7 +1695,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         data-testid="profile-feed-tabs"
         className="flex items-center gap-1 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5"
       >
-        {PROFILE_FEED_TABS.map((tab) => {
+        {visibleTabs.map((tab) => {
           const active = activeTab === tab.id;
           return (
             <button
@@ -1091,17 +1749,32 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       ) : (
         <div className="flex flex-col gap-2">
           {visibleItems.map((item) => {
+            void engagementVersion;
             const pk = item.event.pubkey.toLowerCase();
+            const noteId = item.event.id.toLowerCase();
             const itemAuthor = pk === normalizedPubKey ? author : resolvedAuthors[pk];
+            const itemEngagement = resolveViewerEngagement(
+              engagementCache.get(noteId),
+              normalizedViewer
+            );
             return (
               <UserPostItem
                 key={item.key}
                 event={item.event}
                 author={itemAuthor}
                 contextBadge={item.contextBadge}
-                highlighted={
-                  highlightedId !== null && item.event.id.toLowerCase() === highlightedId
-                }
+                engagement={itemEngagement}
+                repliesOpen={openReplyIds.has(noteId)}
+                repliesLoading={loadingReplyIds.has(noteId)}
+                canWrite={canWrite}
+                viewerPubKey={normalizedViewer}
+                resolveReplyAuthor={resolveReplyAuthor}
+                onToggleReplies={handleToggleReplies}
+                onLike={handleLikeAction}
+                onRepost={handleRepostAction}
+                onSubmitReply={handleSubmitReply}
+                onRequireSignIn={onRequireSignIn}
+                highlighted={highlightedId !== null && noteId === highlightedId}
               />
             );
           })}

@@ -861,3 +861,282 @@ export function fetchEventById(
     cancel: req.cancel,
   };
 }
+
+const ENGAGEMENT_KINDS = [1, 6, 7, 16, 1111, 9735];
+const MAX_ENGAGEMENT_BATCH_IDS = 20;
+
+/**
+ * Non-blocking batched fetch of engagement events (replies, reposts, reactions, zaps)
+ * referencing up to 20 note IDs via `#e`. Streams incremental updates via `onUpdate`
+ * and resolves on EOSE/timeout.
+ */
+export function fetchNoteEngagementEvents(
+  eventIds: readonly string[],
+  options?: {
+    kinds?: readonly number[];
+    limit?: number;
+    relays?: readonly string[];
+    timeoutMs?: number;
+    websocketImplementation?: typeof WebSocket;
+    onUpdate?: (events: NostrEvent[]) => void;
+  }
+): { promise: Promise<NostrEvent[]>; cancel: () => void } {
+  const uniqueIds: string[] = [];
+  const wanted = new Set<string>();
+  for (const raw of eventIds) {
+    const id = raw?.trim().toLowerCase();
+    if (!id || !HEX_64.test(id) || wanted.has(id)) continue;
+    wanted.add(id);
+    uniqueIds.push(id);
+    if (uniqueIds.length >= MAX_ENGAGEMENT_BATCH_IDS) break;
+  }
+  if (
+    uniqueIds.length === 0 ||
+    (typeof WebSocket === "undefined" && !options?.websocketImplementation)
+  ) {
+    return { promise: Promise.resolve([]), cancel: () => {} };
+  }
+
+  const kinds =
+    options?.kinds && options.kinds.length > 0 ? Array.from(new Set(options.kinds)) : ENGAGEMENT_KINDS;
+  const allowedKinds = new Set(kinds);
+
+  let settled = false;
+  let sub: RuntimeSubscription | null = null;
+  let releaseRuntime: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let emitTimer: ReturnType<typeof setTimeout> | null = null;
+  const byId = new Map<string, NostrEvent>();
+  let resolvePromise: (events: NostrEvent[]) => void = () => {};
+
+  const snapshot = () => Array.from(byId.values());
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    const activeSub = sub;
+    sub = null;
+    activeSub?.close();
+    const release = releaseRuntime;
+    releaseRuntime = null;
+    release?.();
+    resolvePromise(snapshot());
+  };
+
+  const promise = new Promise<NostrEvent[]>((resolve) => {
+    resolvePromise = resolve;
+    void (async () => {
+      try {
+        const timeoutMs = options?.timeoutMs ?? 3_500;
+        const limit = Math.max(
+          20,
+          Math.min(500, options?.limit ?? uniqueIds.length * 30)
+        );
+        const { runtime, release } = await acquireLiveRuntime({
+          relays: options?.relays,
+          timeoutMs,
+          websocketImplementation: options?.websocketImplementation,
+        });
+        if (settled) {
+          release();
+          return;
+        }
+        releaseRuntime = release;
+        timer = setTimeout(finish, timeoutMs + 200);
+
+        const nextSub = runtime.subscribe(
+          [{ kinds, "#e": uniqueIds, limit }],
+          {
+            onEvent: (ev: NostrEvent) => {
+              if (settled || !allowedKinds.has(ev.kind)) return;
+              const eid = ev.id?.toLowerCase();
+              if (!eid || byId.has(eid)) return;
+              byId.set(eid, {
+                ...ev,
+                id: eid,
+                pubkey: ev.pubkey.toLowerCase(),
+                tags: Array.isArray(ev.tags) ? ev.tags.map((t) => [...t]) : [],
+              });
+              if (options?.onUpdate && emitTimer === null) {
+                emitTimer = setTimeout(() => {
+                  emitTimer = null;
+                  if (!settled) options.onUpdate?.(snapshot());
+                }, 80);
+              }
+            },
+            onEose: () => finish(),
+            onError: () => {},
+          },
+          { cache: "network-only", deadline: Date.now() + timeoutMs }
+        );
+        if (settled) {
+          nextSub.close();
+        } else {
+          sub = nextSub;
+        }
+      } catch {
+        finish();
+      }
+    })();
+  });
+
+  return { promise, cancel: finish };
+}
+
+const INTERACTION_KINDS = [1, 6, 7, 16, 20, 1111, 30023];
+
+/**
+ * Fetch a page of bidirectional interactions between `profilePubKey` and `viewerPubKey`
+ * (profile tagging viewer OR viewer tagging profile) in a single two-filter relay subscription.
+ */
+export function fetchProfileInteractionsPage(
+  profilePubKey: string,
+  viewerPubKey: string,
+  options?: {
+    until?: number;
+    limit?: number;
+    relays?: readonly string[];
+    timeoutMs?: number;
+    websocketImplementation?: typeof WebSocket;
+    onUpdate?: (events: NostrEvent[]) => void;
+  }
+): { promise: Promise<NostrEvent[]>; cancel: () => void } {
+  const profilePk = profilePubKey.trim().toLowerCase();
+  const viewerPk = viewerPubKey.trim().toLowerCase();
+  if (
+    !HEX_64.test(profilePk) ||
+    !HEX_64.test(viewerPk) ||
+    profilePk === viewerPk ||
+    (typeof WebSocket === "undefined" && !options?.websocketImplementation)
+  ) {
+    return { promise: Promise.resolve([]), cancel: () => {} };
+  }
+
+  const allowedKinds = new Set(INTERACTION_KINDS);
+  let settled = false;
+  let sub: RuntimeSubscription | null = null;
+  let releaseRuntime: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let emitTimer: ReturnType<typeof setTimeout> | null = null;
+  const byId = new Map<string, NostrEvent>();
+  let resolvePromise: (events: NostrEvent[]) => void = () => {};
+
+  const sortedEvents = () =>
+    Array.from(byId.values()).sort((a, b) =>
+      b.created_at !== a.created_at ? b.created_at - a.created_at : a.id.localeCompare(b.id)
+    );
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    const activeSub = sub;
+    sub = null;
+    activeSub?.close();
+    const release = releaseRuntime;
+    releaseRuntime = null;
+    release?.();
+    resolvePromise(sortedEvents());
+  };
+
+  const promise = new Promise<NostrEvent[]>((resolve) => {
+    resolvePromise = resolve;
+    void (async () => {
+      try {
+        const timeoutMs = options?.timeoutMs ?? 3_500;
+        const limit = Math.max(1, Math.min(60, options?.limit ?? 20));
+        const { runtime, release } = await acquireLiveRuntime({
+          relays: options?.relays,
+          timeoutMs,
+          websocketImplementation: options?.websocketImplementation,
+        });
+        if (settled) {
+          release();
+          return;
+        }
+        releaseRuntime = release;
+        timer = setTimeout(finish, timeoutMs + 200);
+
+        const until =
+          typeof options?.until === "number" && Number.isFinite(options.until)
+            ? Math.floor(options.until)
+            : undefined;
+        const filters = [
+          {
+            kinds: INTERACTION_KINDS,
+            authors: [profilePk],
+            "#p": [viewerPk],
+            limit,
+            ...(until !== undefined ? { until } : {}),
+          },
+          {
+            kinds: INTERACTION_KINDS,
+            authors: [viewerPk],
+            "#p": [profilePk],
+            limit,
+            ...(until !== undefined ? { until } : {}),
+          },
+        ];
+
+        const nextSub = runtime.subscribe(
+          filters,
+          {
+            onEvent: (ev: NostrEvent) => {
+              if (settled || !allowedKinds.has(ev.kind)) return;
+              if (until !== undefined && ev.created_at > until) return;
+              const author = ev.pubkey?.toLowerCase();
+              const expectedTagged =
+                author === profilePk ? viewerPk : author === viewerPk ? profilePk : null;
+              if (!expectedTagged || !Array.isArray(ev.tags)) return;
+              const matchesTag = ev.tags.some(
+                (t) => t[0] === "p" && typeof t[1] === "string" && t[1].toLowerCase() === expectedTagged
+              );
+              if (!matchesTag) return;
+              const eid = ev.id?.toLowerCase();
+              if (!eid || byId.has(eid)) return;
+              byId.set(eid, {
+                ...ev,
+                id: eid,
+                pubkey: author,
+                tags: ev.tags.map((t) => [...t]),
+              });
+              if (options?.onUpdate && emitTimer === null) {
+                emitTimer = setTimeout(() => {
+                  emitTimer = null;
+                  if (!settled) options.onUpdate?.(sortedEvents());
+                }, 60);
+              }
+            },
+            onEose: () => finish(),
+            onError: () => {},
+          },
+          { cache: "network-only", deadline: Date.now() + timeoutMs }
+        );
+        if (settled) {
+          nextSub.close();
+        } else {
+          sub = nextSub;
+        }
+      } catch {
+        finish();
+      }
+    })();
+  });
+
+  return { promise, cancel: finish };
+}

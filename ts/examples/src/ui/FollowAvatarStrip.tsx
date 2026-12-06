@@ -97,10 +97,6 @@ const AvatarStripTile: React.FC<AvatarStripTileProps> = React.memo(
         title={nativeTitle}
         onMouseEnter={handleHover}
         onFocus={handleHover}
-        style={{
-          contentVisibility: "auto",
-          containIntrinsicSize: `${avatarSize}px ${avatarSize}px`,
-        }}
         className={`relative shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
           isActive ? "ring-2 ring-violet-400 ring-offset-1 ring-offset-[#0d1220]" : ""
         }`}
@@ -169,7 +165,7 @@ export const HorizontalAvatarStrip: React.FC<HorizontalAvatarStripProps> = React
     includeBioInTitle = true,
     className = "flex flex-col gap-1",
     headerClassName = "flex items-center justify-between gap-2 min-h-[18px] w-full overflow-hidden",
-    stripClassName = "flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-1.5 px-0.5 min-h-[46px]",
+    stripClassName = "flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-2 px-1.5 min-h-[50px]",
     testId,
   }) => {
     const initialCached = ready ? getCachedFirstPage?.() : undefined;

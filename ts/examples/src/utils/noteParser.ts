@@ -365,3 +365,403 @@ export function buildIrisNoteUrl(event: { id: string; pubkey: string; kind: numb
     return `https://social.iris.to/${event.id}`;
   }
 }
+
+/**
+ * Resolve the direct parent event ID of a NIP-10 / NIP-22 reply event.
+ * Prefers explicit `"reply"` marker, falls back to `"root"` marker, then last non-mention `e` tag.
+ */
+export function getDirectReplyTargetId(tags: readonly string[][] | undefined): string | null {
+  if (!Array.isArray(tags)) return null;
+  let replyMarked: string | null = null;
+  let rootMarked: string | null = null;
+  let lastPositional: string | null = null;
+  for (const tag of tags) {
+    if (tag[0] !== "e" || typeof tag[1] !== "string" || !HEX_64.test(tag[1])) continue;
+    const marker = tag[3];
+    if (marker === "mention") continue;
+    const id = tag[1].toLowerCase();
+    if (marker === "reply") {
+      replyMarked = id;
+    } else if (marker === "root") {
+      rootMarked = id;
+    } else {
+      lastPositional = id;
+    }
+  }
+  return replyMarked ?? rootMarked ?? lastPositional;
+}
+
+/**
+ * Extract the NIP-10 root event ID of a note (if it is already part of a thread).
+ */
+export function getThreadRootEventId(tags: readonly string[][] | undefined): string | null {
+  if (!Array.isArray(tags)) return null;
+  let firstPositional: string | null = null;
+  for (const tag of tags) {
+    if (tag[0] !== "e" || typeof tag[1] !== "string" || !HEX_64.test(tag[1])) continue;
+    if (tag[3] === "mention") continue;
+    const id = tag[1].toLowerCase();
+    if (tag[3] === "root") return id;
+    if (firstPositional === null) firstPositional = id;
+  }
+  return firstPositional;
+}
+
+/**
+ * Parse satoshi amount from a BOLT11 Lightning invoice string (used in NIP-57 kind 9735 zap receipts).
+ */
+export function parseBolt11Sats(bolt11: string): number {
+  const match = /^ln(?:bc|tb|bcrt)(\d+)([munp])?/i.exec(bolt11.trim());
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  const unit = match[2]?.toLowerCase();
+  if (!unit) return Math.round(amount * 100_000_000);
+  if (unit === "m") return Math.round(amount * 100_000);
+  if (unit === "u") return Math.round(amount * 100);
+  if (unit === "n") return Math.round(amount * 0.1);
+  if (unit === "p") return Math.round(amount * 0.0001);
+  return 0;
+}
+
+const compactStatInt = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumFractionDigits: 0,
+});
+const compactStatDec = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+export function formatCompactStat(value: number): string {
+  const safe = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  return (safe >= 1000 ? compactStatDec : compactStatInt).format(safe);
+}
+
+export interface EngagementNostrEvent {
+  id: string;
+  pubkey: string;
+  kind: number;
+  created_at: number;
+  content: string;
+  tags: string[][];
+  sig: string;
+}
+
+export interface NoteEngagementSummary {
+  replyCount: number;
+  repostCount: number;
+  reactionCount: number;
+  zapCount: number;
+  zapSats: number;
+  viewerReacted: boolean;
+  viewerReactionContent?: string;
+  viewerReposted: boolean;
+  viewerZapped: boolean;
+  replyEvents: EngagementNostrEvent[];
+  reactionAuthors: string[];
+  repostAuthors: string[];
+  zapReceiptIds: string[];
+}
+
+export const EMPTY_NOTE_ENGAGEMENT: NoteEngagementSummary = {
+  replyCount: 0,
+  repostCount: 0,
+  reactionCount: 0,
+  zapCount: 0,
+  zapSats: 0,
+  viewerReacted: false,
+  viewerReposted: false,
+  viewerZapped: false,
+  replyEvents: [],
+  reactionAuthors: [],
+  repostAuthors: [],
+  zapReceiptIds: [],
+};
+
+function extractZapSenderPubkey(ev: Pick<EngagementNostrEvent, "tags">): string | null {
+  let desc: string | null = null;
+  for (const tag of ev.tags) {
+    if (tag[0] === "P" && typeof tag[1] === "string" && HEX_64.test(tag[1])) {
+      return tag[1].toLowerCase();
+    }
+    if (tag[0] === "description" && typeof tag[1] === "string" && tag[1].length < 16_000) {
+      desc = tag[1];
+    }
+  }
+  if (desc) {
+    try {
+      const parsed = JSON.parse(desc) as { pubkey?: unknown };
+      if (typeof parsed.pubkey === "string" && HEX_64.test(parsed.pubkey)) {
+        return parsed.pubkey.toLowerCase();
+      }
+    } catch {
+      // ignore malformed zap description
+    }
+  }
+  return null;
+}
+
+/**
+ * Summarize raw Nostr interaction events (kinds 1, 6, 7, 16, 1111, 9735) into per-note
+ * engagement counts & reply lists, matching iris-social's deduplication rules.
+ */
+export function summarizeNoteEngagements(
+  targetNoteIds: readonly string[],
+  events: readonly EngagementNostrEvent[],
+  viewerPubkey?: string | null
+): Map<string, NoteEngagementSummary> {
+  const wanted = new Set(
+    targetNoteIds.map((id) => id.trim().toLowerCase()).filter((id) => HEX_64.test(id))
+  );
+  const viewer = viewerPubkey?.trim().toLowerCase() || null;
+
+  type Acc = {
+    repliesById: Map<string, EngagementNostrEvent>;
+    reactionsByAuthor: Map<string, EngagementNostrEvent>;
+    repostAuthors: Set<string>;
+    zapsByKey: Map<string, { sats: number; sender: string | null }>;
+  };
+
+  const accByNote = new Map<string, Acc>();
+  for (const id of wanted) {
+    accByNote.set(id, {
+      repliesById: new Map(),
+      reactionsByAuthor: new Map(),
+      repostAuthors: new Set(),
+      zapsByKey: new Map(),
+    });
+  }
+
+  for (const ev of events) {
+    const eid = ev.id?.toLowerCase();
+    const author = ev.pubkey?.toLowerCase();
+    if (!eid || !author) continue;
+
+    if (ev.kind === 1 || ev.kind === 1111) {
+      const parentId = getDirectReplyTargetId(ev.tags);
+      if (!parentId) continue;
+      const acc = accByNote.get(parentId);
+      if (acc && !acc.repliesById.has(eid)) {
+        acc.repliesById.set(eid, ev);
+      }
+    } else if (ev.kind === 7) {
+      if (ev.content.trim() === "-") continue;
+      const targetId = extractReferencedEventId(ev.tags);
+      if (!targetId) continue;
+      const acc = accByNote.get(targetId);
+      if (!acc) continue;
+      const prev = acc.reactionsByAuthor.get(author);
+      if (
+        !prev ||
+        ev.created_at > prev.created_at ||
+        (ev.created_at === prev.created_at && eid.localeCompare(prev.id.toLowerCase()) < 0)
+      ) {
+        acc.reactionsByAuthor.set(author, ev);
+      }
+    } else if (ev.kind === 6 || ev.kind === 16) {
+      const targetId = extractReferencedEventId(ev.tags);
+      if (!targetId) continue;
+      const acc = accByNote.get(targetId);
+      if (acc) acc.repostAuthors.add(author);
+    } else if (ev.kind === 9735) {
+      const targetId = extractReferencedEventId(ev.tags);
+      if (!targetId) continue;
+      const acc = accByNote.get(targetId);
+      if (!acc) continue;
+      const bolt11 = ev.tags.find((t) => t[0] === "bolt11" && typeof t[1] === "string")?.[1] ?? "";
+      const sats = bolt11 ? parseBolt11Sats(bolt11) : 0;
+      const key = bolt11 ? bolt11.toLowerCase() : eid;
+      if (!acc.zapsByKey.has(key)) {
+        acc.zapsByKey.set(key, { sats, sender: extractZapSenderPubkey(ev) });
+      }
+    }
+  }
+
+  const out = new Map<string, NoteEngagementSummary>();
+  for (const [noteId, acc] of accByNote) {
+    const replyEvents = Array.from(acc.repliesById.values()).sort((a, b) =>
+      b.created_at !== a.created_at ? b.created_at - a.created_at : a.id.localeCompare(b.id)
+    );
+    const reactionAuthors = Array.from(acc.reactionsByAuthor.keys());
+    const repostAuthors = Array.from(acc.repostAuthors);
+    const viewerReaction = viewer ? acc.reactionsByAuthor.get(viewer) : undefined;
+    const rawViewerContent = viewerReaction ? viewerReaction.content.trim() || "+" : undefined;
+    const viewerReactionContent =
+      rawViewerContent && rawViewerContent !== "+" ? rawViewerContent : undefined;
+
+    let zapSats = 0;
+    let viewerZapped = false;
+    const zapReceiptIds: string[] = [];
+    for (const [key, z] of acc.zapsByKey) {
+      zapReceiptIds.push(key);
+      zapSats += z.sats;
+      if (viewer && z.sender === viewer) viewerZapped = true;
+    }
+
+    out.set(noteId, {
+      replyCount: replyEvents.length,
+      repostCount: repostAuthors.length,
+      reactionCount: reactionAuthors.length,
+      zapCount: zapReceiptIds.length,
+      zapSats,
+      viewerReacted: Boolean(viewerReaction),
+      ...(viewerReactionContent ? { viewerReactionContent } : {}),
+      viewerReposted: Boolean(viewer && acc.repostAuthors.has(viewer)),
+      viewerZapped,
+      replyEvents,
+      reactionAuthors,
+      repostAuthors,
+      zapReceiptIds,
+    });
+  }
+
+  return out;
+}
+
+export function mergeNoteEngagement(
+  base: NoteEngagementSummary | undefined,
+  incoming: NoteEngagementSummary
+): NoteEngagementSummary {
+  if (!base) return incoming;
+  const replyById = new Map<string, EngagementNostrEvent>();
+  for (const ev of base.replyEvents) replyById.set(ev.id.toLowerCase(), ev);
+  for (const ev of incoming.replyEvents) replyById.set(ev.id.toLowerCase(), ev);
+  const replyEvents = Array.from(replyById.values()).sort((a, b) =>
+    b.created_at !== a.created_at ? b.created_at - a.created_at : a.id.localeCompare(b.id)
+  );
+  const reactionAuthors = Array.from(
+    new Set([...base.reactionAuthors, ...incoming.reactionAuthors])
+  );
+  const repostAuthors = Array.from(new Set([...base.repostAuthors, ...incoming.repostAuthors]));
+  const zapReceiptIds = Array.from(new Set([...base.zapReceiptIds, ...incoming.zapReceiptIds]));
+  const viewerReactionContent = incoming.viewerReactionContent ?? base.viewerReactionContent;
+
+  return {
+    replyCount: Math.max(replyEvents.length, base.replyCount, incoming.replyCount),
+    repostCount: Math.max(repostAuthors.length, base.repostCount, incoming.repostCount),
+    reactionCount: Math.max(reactionAuthors.length, base.reactionCount, incoming.reactionCount),
+    zapCount: Math.max(zapReceiptIds.length, base.zapCount, incoming.zapCount),
+    zapSats: Math.max(base.zapSats, incoming.zapSats),
+    viewerReacted: base.viewerReacted || incoming.viewerReacted,
+    ...(viewerReactionContent ? { viewerReactionContent } : {}),
+    viewerReposted: base.viewerReposted || incoming.viewerReposted,
+    viewerZapped: base.viewerZapped || incoming.viewerZapped,
+    replyEvents,
+    reactionAuthors,
+    repostAuthors,
+    zapReceiptIds,
+  };
+}
+
+export interface UnsignedNoteDraft {
+  kind: number;
+  created_at: number;
+  tags: string[][];
+  content: string;
+}
+
+export function buildReactionEventDraft(
+  target: { id: string; pubkey: string; kind: number },
+  content = "+",
+  createdAt = Math.floor(Date.now() / 1000)
+): UnsignedNoteDraft {
+  return {
+    kind: 7,
+    created_at: createdAt,
+    tags: [
+      ["e", target.id.toLowerCase()],
+      ["p", target.pubkey.toLowerCase()],
+      ["k", String(target.kind)],
+    ],
+    content: content.trim() || "+",
+  };
+}
+
+export function buildRepostEventDraft(
+  target: EngagementNostrEvent,
+  createdAt = Math.floor(Date.now() / 1000)
+): UnsignedNoteDraft {
+  const isTextNote = target.kind === 1;
+  const tags: string[][] = [
+    ["e", target.id.toLowerCase()],
+    ["p", target.pubkey.toLowerCase()],
+  ];
+  if (!isTextNote) {
+    tags.push(["k", String(target.kind)]);
+  }
+  return {
+    kind: isTextNote ? 6 : 16,
+    created_at: createdAt,
+    tags,
+    content: JSON.stringify(target),
+  };
+}
+
+export function buildReplyEventDraft(
+  target: { id: string; pubkey: string; tags?: readonly string[][] },
+  content: string,
+  viewerPubkey?: string | null,
+  createdAt = Math.floor(Date.now() / 1000)
+): UnsignedNoteDraft {
+  const targetId = target.id.toLowerCase();
+  const targetAuthor = target.pubkey.toLowerCase();
+  const viewer = viewerPubkey?.trim().toLowerCase() || null;
+  const rootId = getThreadRootEventId(target.tags);
+
+  const tags: string[][] = [];
+  if (rootId && rootId !== targetId) {
+    tags.push(["e", rootId, "", "root"]);
+    tags.push(["e", targetId, "", "reply"]);
+  } else {
+    tags.push(["e", targetId, "", "root"]);
+  }
+
+  const pSet = new Set<string>([targetAuthor]);
+  if (Array.isArray(target.tags)) {
+    for (const tag of target.tags) {
+      if (tag[0] === "p" && typeof tag[1] === "string" && HEX_64.test(tag[1])) {
+        const pk = tag[1].toLowerCase();
+        if (pk !== viewer) pSet.add(pk);
+      }
+    }
+  }
+  for (const pk of pSet) {
+    tags.push(["p", pk]);
+  }
+
+  return {
+    kind: 1,
+    created_at: createdAt,
+    tags,
+    content: content.trim(),
+  };
+}
+
+export const PROFILE_INTERACTION_KINDS = [1, 6, 7, 16, 20, 1111, 30023] as const;
+const PROFILE_INTERACTION_KIND_SET = new Set<number>(PROFILE_INTERACTION_KINDS);
+
+/**
+ * Matches bidirectional interactions between `profilePubKey` and `viewerPubKey`
+ * (matching iris-social's "You" profile tab).
+ */
+export function isProfileInteractionEvent(
+  event: { kind: number; pubkey: string; tags?: readonly string[][] },
+  profilePubKey: string,
+  viewerPubKey: string
+): boolean {
+  const profile = profilePubKey.trim().toLowerCase();
+  const viewer = viewerPubKey.trim().toLowerCase();
+  if (!profile || !viewer || profile === viewer) return false;
+  if (!PROFILE_INTERACTION_KIND_SET.has(event.kind)) return false;
+  const author = event.pubkey?.trim().toLowerCase();
+  if (!Array.isArray(event.tags)) return false;
+  const targetPk = author === profile ? viewer : author === viewer ? profile : null;
+  if (!targetPk) return false;
+  for (const tag of event.tags) {
+    if (tag[0] === "p" && typeof tag[1] === "string" && tag[1].toLowerCase() === targetPk) {
+      return true;
+    }
+  }
+  return false;
+}

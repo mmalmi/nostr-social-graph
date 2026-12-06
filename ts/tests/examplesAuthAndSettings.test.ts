@@ -27,14 +27,24 @@ import {
   subscribeHoveredGraphUser,
 } from "../examples/src/utils/hoverHighlight";
 import {
+  buildReactionEventDraft,
+  buildReplyEventDraft,
+  buildRepostEventDraft,
   eventHasMedia,
   extractEmbeddedRepostEvent,
   extractImetaMedia,
   extractReferencedEventId,
+  formatCompactStat,
   formatRelativeNoteTime,
+  getDirectReplyTargetId,
+  getThreadRootEventId,
+  isProfileInteractionEvent,
   isReplyEvent,
+  mergeNoteEngagement,
   mergeNoteMedia,
+  parseBolt11Sats,
   parseNoteContent,
+  summarizeNoteEngagements,
 } from "../examples/src/utils/noteParser";
 
 const pk = (n: number) => n.toString(16).padStart(64, "0");
@@ -545,5 +555,209 @@ describe("noteParser", () => {
     expect(extractEmbeddedRepostEvent({ kind: 6, content: "" })).toBeNull();
     expect(extractEmbeddedRepostEvent({ kind: 1, content: JSON.stringify(inner) })).toBeNull();
     expect(extractEmbeddedRepostEvent({ kind: 6, content: '{"bad":true}' })).toBeNull();
+  });
+
+  it("summarizes replies, reposts, reactions, zaps, and builds NIP-10/18/25 drafts", () => {
+    const noteId = pk(100);
+    const parentId = pk(99);
+    const alice = pk(10);
+    const bob = pk(11);
+    const carol = pk(12);
+
+    expect(
+      getDirectReplyTargetId([
+        ["e", parentId, "", "root"],
+        ["e", noteId, "", "reply"],
+      ])
+    ).toBe(noteId);
+    expect(getDirectReplyTargetId([["e", noteId, "", "root"]])).toBe(noteId);
+    expect(getDirectReplyTargetId([["e", noteId, "", "mention"]])).toBeNull();
+    expect(
+      getThreadRootEventId([
+        ["e", parentId, "", "root"],
+        ["e", noteId, "", "reply"],
+      ])
+    ).toBe(parentId);
+
+    expect(parseBolt11Sats("lnbc210n1pvjluezpp5qqq")).toBe(21);
+    expect(parseBolt11Sats("lnbc15u1pvjluezpp5qqq")).toBe(1500);
+    expect(parseBolt11Sats("lnbc2m1pvjluezpp5qqq")).toBe(200_000);
+    expect(parseBolt11Sats("invalid")).toBe(0);
+    expect(formatCompactStat(0)).toBe("0");
+    expect(formatCompactStat(42)).toBe("42");
+
+    const summary = summarizeNoteEngagements(
+      [noteId],
+      [
+        // Direct reply to noteId
+        {
+          id: pk(201),
+          pubkey: bob,
+          kind: 1,
+          created_at: 200,
+          content: "Nice!",
+          tags: [["e", noteId, "", "root"]],
+          sig: "",
+        },
+        // Nested reply to pk(201) (must NOT count as direct reply to noteId)
+        {
+          id: pk(202),
+          pubkey: carol,
+          kind: 1,
+          created_at: 210,
+          content: "Agreed",
+          tags: [
+            ["e", noteId, "", "root"],
+            ["e", pk(201), "", "reply"],
+          ],
+          sig: "",
+        },
+        // Two reactions from alice (newest wins) + negative reaction from carol (ignored)
+        {
+          id: pk(203),
+          pubkey: alice,
+          kind: 7,
+          created_at: 220,
+          content: "+",
+          tags: [["e", noteId]],
+          sig: "",
+        },
+        {
+          id: pk(204),
+          pubkey: alice,
+          kind: 7,
+          created_at: 230,
+          content: "🔥",
+          tags: [["e", noteId]],
+          sig: "",
+        },
+        {
+          id: pk(205),
+          pubkey: carol,
+          kind: 7,
+          created_at: 235,
+          content: "-",
+          tags: [["e", noteId]],
+          sig: "",
+        },
+        // Repost from alice + duplicate repost from alice (deduped)
+        {
+          id: pk(206),
+          pubkey: alice,
+          kind: 6,
+          created_at: 240,
+          content: "",
+          tags: [["e", noteId]],
+          sig: "",
+        },
+        {
+          id: pk(207),
+          pubkey: alice,
+          kind: 6,
+          created_at: 245,
+          content: "",
+          tags: [["e", noteId]],
+          sig: "",
+        },
+        // Zap receipt for 21 sats from alice
+        {
+          id: pk(208),
+          pubkey: carol,
+          kind: 9735,
+          created_at: 250,
+          content: "",
+          tags: [
+            ["e", noteId],
+            ["P", alice],
+            ["bolt11", "lnbc210n1pvjluezpp5qqq"],
+          ],
+          sig: "",
+        },
+      ],
+      alice
+    ).get(noteId)!;
+
+    expect(summary.replyCount).toBe(1);
+    expect(summary.replyEvents.map((e) => e.id)).toEqual([pk(201)]);
+    expect(summary.reactionCount).toBe(1);
+    expect(summary.viewerReacted).toBe(true);
+    expect(summary.viewerReactionContent).toBe("🔥");
+    expect(summary.repostCount).toBe(1);
+    expect(summary.viewerReposted).toBe(true);
+    expect(summary.zapCount).toBe(1);
+    expect(summary.zapSats).toBe(21);
+    expect(summary.viewerZapped).toBe(true);
+
+    // Merging an optimistic reply increments replyCount and preserves existing stats
+    const merged = mergeNoteEngagement(summary, {
+      ...summary,
+      replyCount: 1,
+      replyEvents: [
+        {
+          id: pk(299),
+          pubkey: alice,
+          kind: 1,
+          created_at: 300,
+          content: "Thanks!",
+          tags: [["e", noteId, "", "root"]],
+          sig: "",
+        },
+      ],
+    });
+    expect(merged.replyCount).toBe(2);
+    expect(merged.replyEvents[0].id).toBe(pk(299));
+
+    // Draft builders
+    const reactionDraft = buildReactionEventDraft({ id: noteId, pubkey: bob, kind: 1 }, "+", 500);
+    expect(reactionDraft).toEqual({
+      kind: 7,
+      created_at: 500,
+      tags: [
+        ["e", noteId],
+        ["p", bob],
+        ["k", "1"],
+      ],
+      content: "+",
+    });
+
+    const targetEv = {
+      id: noteId,
+      pubkey: bob,
+      kind: 1,
+      created_at: 100,
+      content: "Original",
+      tags: [["e", parentId, "", "root"]],
+      sig: "00".repeat(64),
+    };
+    const repostDraft = buildRepostEventDraft(targetEv, 501);
+    expect(repostDraft.kind).toBe(6);
+    expect(repostDraft.tags).toEqual([
+      ["e", noteId],
+      ["p", bob],
+    ]);
+    expect(JSON.parse(repostDraft.content).id).toBe(noteId);
+
+    const replyDraft = buildReplyEventDraft(targetEv, "Hello!", alice, 502);
+    expect(replyDraft.kind).toBe(1);
+    expect(replyDraft.tags).toEqual([
+      ["e", parentId, "", "root"],
+      ["e", noteId, "", "reply"],
+      ["p", bob],
+    ]);
+    expect(replyDraft.content).toBe("Hello!");
+
+    // Bidirectional "You" tab interaction matching
+    expect(
+      isProfileInteractionEvent({ kind: 1, pubkey: bob, tags: [["p", alice]] }, bob, alice)
+    ).toBe(true);
+    expect(
+      isProfileInteractionEvent({ kind: 7, pubkey: alice, tags: [["p", bob]] }, bob, alice)
+    ).toBe(true);
+    expect(
+      isProfileInteractionEvent({ kind: 1, pubkey: carol, tags: [["p", alice]] }, bob, alice)
+    ).toBe(false);
+    expect(
+      isProfileInteractionEvent({ kind: 1, pubkey: bob, tags: [["p", bob]] }, bob, bob)
+    ).toBe(false);
   });
 });

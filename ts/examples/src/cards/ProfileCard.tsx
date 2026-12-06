@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as nip19 from "nostr-tools/nip19";
+import type { NostrEvent } from "nostr-pubsub";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
@@ -19,6 +20,10 @@ interface ProfileCardProps {
   isSignedInFollowing?: boolean;
   followError?: string | null;
   onToggleFollow?: (targetPubKey: string, shouldFollow: boolean) => void;
+  onLikePost?: (target: NostrEvent) => Promise<NostrEvent | null>;
+  onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
+  onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
+  onRequireSignIn?: () => void;
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
@@ -38,6 +43,10 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   isSignedInFollowing = false,
   followError = null,
   onToggleFollow,
+  onLikePost,
+  onRepostPost,
+  onReplyPost,
+  onRequireSignIn,
   isDefaultRoot,
   graphVersion,
   ready,
@@ -779,6 +788,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             : undefined
         }
         focusedPost={focusedPost}
+        viewerPubKey={signedInPubKey ?? currentUser}
+        signedInPubKey={signedInPubKey}
+        canWrite={canWrite}
+        onLikePost={onLikePost}
+        onRepostPost={onRepostPost}
+        onReplyPost={onReplyPost}
+        onRequireSignIn={onRequireSignIn}
       />
       </div>
 
