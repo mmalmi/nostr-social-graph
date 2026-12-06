@@ -165,6 +165,213 @@ test.describe("examples web app E2E", () => {
     await context.close();
   });
 
+  test("live layoutVersion update arriving before initial positions does not collapse 25k graph into a tiny ring", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const trace: Array<{
+        dir: string;
+        type: string;
+        runId?: number;
+        seedNonZero?: number;
+        n?: number;
+        p50?: number;
+        p90?: number;
+        max?: number;
+        nan?: number;
+        delayed?: boolean;
+      }> = [];
+      let graphWorkerRef: Worker | null = null;
+      let rootFollowTags: string[][] = [];
+      let injectedUpdate = false;
+      (window as unknown as Record<string, unknown>).__raceDiag = { trace };
+
+      const OrigWorker = window.Worker;
+      window.Worker = function (url: string | URL, opts?: WorkerOptions) {
+        const w = new OrigWorker(url, opts);
+        const urlStr = String(url);
+        const isLayout = urlStr.includes("layout");
+        if (!isLayout && !graphWorkerRef) {
+          graphWorkerRef = w;
+          // Capture the root's direct follows from the first visual subgraph extraction
+          // so our synthetic live kind-3 update keeps the full 25k graph while changing follows.
+          w.addEventListener("message", (ev: MessageEvent) => {
+            const msg = ev.data as {
+              ok?: boolean;
+              result?: { pubKeys?: string[]; distances?: Uint8Array };
+            } | null;
+            if (
+              rootFollowTags.length === 0 &&
+              msg?.ok &&
+              msg.result?.pubKeys &&
+              msg.result?.distances
+            ) {
+              const tags: string[][] = [];
+              const { pubKeys, distances } = msg.result;
+              for (let i = 0; i < pubKeys.length; i++) {
+                if (distances[i] === 1) tags.push(["p", pubKeys[i]]);
+              }
+              if (tags.length > 10) {
+                rootFollowTags = tags;
+              }
+            }
+          });
+        }
+        const origPost = w.postMessage.bind(w);
+        w.postMessage = ((data: Record<string, unknown>, transfer?: Transferable[]) => {
+          if (isLayout && typeof data?.type === "string") {
+            const entry: (typeof trace)[number] = {
+              dir: "to",
+              type: data.type,
+              runId: typeof data.runId === "number" ? data.runId : undefined,
+            };
+            if (data.type === "patch" && data.seedPositions instanceof Float32Array) {
+              let nz = 0;
+              for (let i = 0; i < data.seedPositions.length; i += 3) {
+                if (data.seedPositions[i] !== 0 || data.seedPositions[i + 1] !== 0) nz++;
+              }
+              entry.seedNonZero = nz;
+              entry.n = typeof data.nodeCount === "number" ? data.nodeCount : undefined;
+            }
+            trace.push(entry);
+          }
+          return transfer ? origPost(data, transfer) : origPost(data);
+        }) as typeof w.postMessage;
+
+        if (isLayout) {
+          let userHandler: ((ev: MessageEvent) => void) | null = null;
+          Object.defineProperty(w, "onmessage", {
+            get() {
+              return userHandler;
+            },
+            set(fn: ((ev: MessageEvent) => void) | null) {
+              userHandler = fn;
+              w.addEventListener("message", (ev: MessageEvent) => {
+                const d = ev.data as {
+                  type?: string;
+                  runId?: number;
+                  positions?: Float32Array;
+                } | null;
+                if (d?.type === "clusters") {
+                  trace.push({ dir: "from", type: "clusters", runId: d.runId });
+                  userHandler?.(ev);
+                  // Immediately trigger a real graphWorker layoutVersion bump (simulating a
+                  // live root kind-3 relay update arriving after clusters but before positions).
+                  if (d.runId === 1 && !injectedUpdate && graphWorkerRef && rootFollowTags.length > 10) {
+                    injectedUpdate = true;
+                    const updatedTags = [
+                      ...rootFollowTags.slice(1),
+                      ["p", "ab".repeat(32)],
+                      ["p", "cd".repeat(32)],
+                    ];
+                    graphWorkerRef.postMessage({
+                      id: 999_999,
+                      type: "applyEvents",
+                      refreshLayout: true,
+                      events: [
+                        {
+                          kind: 3,
+                          pubkey: "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0",
+                          created_at: Math.floor(Date.now() / 1000) + 3600,
+                          tags: updatedTags,
+                        },
+                      ],
+                    });
+                  }
+                  return;
+                }
+                if (d?.type === "positions" && d.positions) {
+                  const p = d.positions;
+                  const rs: number[] = [];
+                  let nan = 0;
+                  for (let i = 0; i < p.length; i += 3) {
+                    const x = p[i];
+                    const y = p[i + 1];
+                    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+                      nan++;
+                    } else {
+                      rs.push(Math.hypot(x, y));
+                    }
+                  }
+                  rs.sort((a, b) => a - b);
+                  const stats = {
+                    dir: "from",
+                    type: "positions",
+                    runId: d.runId,
+                    n: p.length / 3,
+                    p50: rs[Math.floor(rs.length * 0.5)] ?? 0,
+                    p90: rs[Math.floor(rs.length * 0.9)] ?? 0,
+                    max: rs[rs.length - 1] ?? 0,
+                    nan,
+                  };
+                  if (d.runId === 1) {
+                    trace.push({ ...stats, delayed: true });
+                    setTimeout(() => userHandler?.(ev), 2_000);
+                    return;
+                  }
+                  trace.push(stats);
+                  userHandler?.(ev);
+                  return;
+                }
+                userHandler?.(ev);
+              });
+            },
+          });
+        }
+        return w;
+      } as unknown as typeof Worker;
+    });
+
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () =>
+        /[1-9][0-9,]*\s+stars/.test(document.body.innerText || "") &&
+        !(document.body.innerText || "").includes("Building subgraph"),
+      null,
+      { timeout: 25_000 }
+    );
+    await page.waitForTimeout(1_000);
+
+    const raceDiag = await page.evaluate(
+      () =>
+        (window as unknown as Record<string, { trace: Array<Record<string, unknown>> }>).__raceDiag
+    );
+
+    expect(pageErrors).toEqual([]);
+    const starts = raceDiag.trace.filter((e) => e.dir === "to" && e.type === "start");
+    expect(starts.length).toBeGreaterThanOrEqual(2);
+    const zeroSeedPatches = raceDiag.trace.filter(
+      (e) => e.type === "patch" && typeof e.seedNonZero === "number" && e.seedNonZero < 1000
+    );
+    expect(zeroSeedPatches).toEqual([]);
+
+    const deliveredPositions = raceDiag.trace.filter(
+      (e) => e.type === "positions" && e.delayed !== true
+    );
+    expect(deliveredPositions.length).toBeGreaterThanOrEqual(1);
+    const finalPos = deliveredPositions[deliveredPositions.length - 1] as {
+      n: number;
+      p50: number;
+      p90: number;
+      max: number;
+      nan: number;
+    };
+    expect(finalPos.n).toBeGreaterThanOrEqual(20_000);
+    expect(finalPos.nan).toBe(0);
+    // If collapsed into the ~115-radius ring, p50 would be ~111 and p90 ~118; healthy 10-cluster
+    // 25k layout spreads cleanly past p50 > 500 and p90 > 800.
+    expect(finalPos.p50).toBeGreaterThan(500);
+    expect(finalPos.p90).toBeGreaterThan(800);
+    expect(finalPos.max).toBeGreaterThan(1_000);
+
+    await context.close();
+  });
+
   test("desktop 100k node limit with signed-in 0-follow account settles without freezing on Building subgraph", async ({
     browser,
   }) => {

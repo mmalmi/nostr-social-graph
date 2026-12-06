@@ -810,67 +810,119 @@ function loop(): void {
   }
 }
 
+function hasValidSeedPositions(
+  seedPositions: Float32Array,
+  nodeCount: number,
+  rootIndex: number,
+  mode3D: boolean
+): boolean {
+  if (nodeCount <= 0 || seedPositions.length < nodeCount * 3) return false;
+  if (nodeCount === 1) {
+    return (
+      Number.isFinite(seedPositions[0]) &&
+      Number.isFinite(seedPositions[1]) &&
+      Number.isFinite(seedPositions[2])
+    );
+  }
+  let nonZeroNonRoot = 0;
+  let maxR2 = 0;
+  for (let i = 0; i < nodeCount; i++) {
+    const o = i * 3;
+    const x = seedPositions[o];
+    const y = seedPositions[o + 1];
+    const z = seedPositions[o + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+    if (i === rootIndex) continue;
+    const r2 = x * x + y * y + (mode3D ? z * z : 0);
+    if (r2 > 1e-4) nonZeroNonRoot++;
+    if (r2 > maxR2) maxR2 = r2;
+  }
+  const nonRootCount = rootIndex >= 0 && rootIndex < nodeCount ? nodeCount - 1 : nodeCount;
+  return nonZeroNonRoot >= Math.max(1, Math.ceil(nonRootCount * 0.5)) && maxR2 >= 1;
+}
+
+function runFreshLayout(msg: {
+  runId: number;
+  nodeCount: number;
+  rootIndex: number;
+  is3D: boolean;
+  distances: Uint8Array;
+  followerCounts: Uint32Array;
+  edges: Uint32Array;
+  edgeFlags: Uint8Array;
+}): void {
+  clearLoop();
+  pinnedMask = null;
+  runId = msg.runId;
+  N = msg.nodeCount;
+  rootIdx = msg.rootIndex;
+  is3D = msg.is3D;
+  edges = msg.edges;
+  edgeFlags = msg.edgeFlags;
+
+  posX = new Float32Array(N);
+  posY = new Float32Array(N);
+  posZ = new Float32Array(N);
+  velX = new Float32Array(N);
+  velY = new Float32Array(N);
+  velZ = new Float32Array(N);
+  repX = new Float32Array(N);
+  repY = new Float32Array(N);
+  repZ = new Float32Array(N);
+  tickCount = 0;
+  nodeWeight = new Float32Array(N);
+
+  // Run Louvain community detection before seeding layout positions
+  const comm = detectCommunities(N, edges, edgeFlags, rootIdx);
+  clusterIds = comm.clusterIds;
+  clusterCount = comm.clusterCount;
+
+  const clusterIdsOut = clusterIds.slice();
+  const clusterSizesOut = comm.clusterSizes.slice();
+  const clusterMsg: LayoutWorkerOut = {
+    type: "clusters",
+    runId,
+    clusterIds: clusterIdsOut,
+    clusterCount,
+    clusterSizes: clusterSizesOut,
+  };
+  self.postMessage(clusterMsg, [clusterIdsOut.buffer, clusterSizesOut.buffer]);
+
+  initializeClusterPositions(msg.distances, msg.followerCounts, comm.clusterSizes);
+  alpha = 1.0;
+  lastEmitMs = 0;
+  if (N > PRESETTLE_NODE_THRESHOLD) {
+    // Large graphs: pre-settle offscreen inside the worker using O(N) grid repulsion
+    // (~60ms at 25k, ~220ms at 100k) and deliver one clean settled frame with zero choppy stepping.
+    preSettleTicks(N > 40_000 ? 55 : 65, 0.01);
+    alpha = 0;
+    emitPositions(true);
+  } else {
+    // Small/medium graphs: warm up 10 ticks so it starts organic, then settle at silky 60fps.
+    if (N > 1) preSettleTicks(10, 0.02);
+    emitPositions(N <= 1 || alpha <= 0.006);
+    if (!paused && N > 1 && alpha > 0.006) {
+      timerId = setTimeout(loop, 8);
+    }
+  }
+}
+
 self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
   const msg = event.data;
   switch (msg.type) {
     case "start": {
-      clearLoop();
-      pinnedMask = null;
-      runId = msg.runId;
-      N = msg.nodeCount;
-      rootIdx = msg.rootIndex;
-      is3D = msg.is3D;
-      edges = msg.edges;
-      edgeFlags = msg.edgeFlags;
-
-      posX = new Float32Array(N);
-      posY = new Float32Array(N);
-      posZ = new Float32Array(N);
-      velX = new Float32Array(N);
-      velY = new Float32Array(N);
-      velZ = new Float32Array(N);
-      repX = new Float32Array(N);
-      repY = new Float32Array(N);
-      repZ = new Float32Array(N);
-      tickCount = 0;
-      nodeWeight = new Float32Array(N);
-
-      // Run Louvain community detection before seeding layout positions
-      const comm = detectCommunities(N, edges, edgeFlags, rootIdx);
-      clusterIds = comm.clusterIds;
-      clusterCount = comm.clusterCount;
-
-      const clusterIdsOut = clusterIds.slice();
-      const clusterSizesOut = comm.clusterSizes.slice();
-      const clusterMsg: LayoutWorkerOut = {
-        type: "clusters",
-        runId,
-        clusterIds: clusterIdsOut,
-        clusterCount,
-        clusterSizes: clusterSizesOut,
-      };
-      self.postMessage(clusterMsg, [clusterIdsOut.buffer, clusterSizesOut.buffer]);
-
-      initializeClusterPositions(msg.distances, msg.followerCounts, comm.clusterSizes);
-      alpha = 1.0;
-      lastEmitMs = 0;
-      if (N > PRESETTLE_NODE_THRESHOLD) {
-        // Large graphs: pre-settle offscreen inside the worker using O(N) grid repulsion
-        // (~60ms at 25k, ~220ms at 100k) and deliver one clean settled frame with zero choppy stepping.
-        preSettleTicks(N > 40_000 ? 55 : 65, 0.01);
-        alpha = 0;
-        emitPositions(true);
-      } else {
-        // Small/medium graphs: warm up 10 ticks so it starts organic, then settle at silky 60fps.
-        if (N > 1) preSettleTicks(10, 0.02);
-        emitPositions(N <= 1 || alpha <= 0.006);
-        if (!paused && N > 1 && alpha > 0.006) {
-          timerId = setTimeout(loop, 8);
-        }
-      }
+      runFreshLayout(msg);
       break;
     }
     case "patch": {
+      if (
+        msg.nodeCount > 1 &&
+        (msg.clusterCount <= 0 ||
+          !hasValidSeedPositions(msg.seedPositions, msg.nodeCount, msg.rootIndex, msg.is3D))
+      ) {
+        runFreshLayout(msg);
+        break;
+      }
       clearLoop();
       runId = msg.runId;
       N = msg.nodeCount;
@@ -938,6 +990,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       if (is3D === msg.is3D) break;
       pinnedMask = null;
       is3D = msg.is3D;
+      if (N === 0) break;
       if (is3D && N > 1) {
         // Spread cluster bands cleanly along Z when transitioning 2D -> 3D
         const M = Math.max(1, majorClusterCount);

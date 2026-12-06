@@ -21,6 +21,7 @@ import {
   compute3DOrbitPinchPanStep,
   compute3DPinchStrafeStep,
   computeCameraZoomBounds,
+  hasValidLayoutPositions,
   planIncrementalGraphPatch,
 } from "../examples/src/graph/webglRenderer";
 import { computeStickAxes } from "../examples/src/utils/touchFlight";
@@ -451,6 +452,47 @@ describe("planIncrementalGraphPatch", () => {
     // Different root falls back cleanly to full fresh layout
     const diffRoot = { ...nextData, pubKeys: [pk(99), pk(2), pk(3), pk(5)] };
     expect(planIncrementalGraphPatch(prevData, prevPositions, prevClusters, 3, diffRoot, false)).toBeNull();
+  });
+
+  it("refuses to patch uninitialized zero positions, missing clusters, or non-finite coordinates", () => {
+    const prevData = {
+      nodeCount: 4,
+      rootIndex: 0,
+      pubKeys: [pk(1), pk(2), pk(3), pk(4)],
+      edgeCount: 3,
+      edges: Uint32Array.from([0, 1, 1, 2, 0, 3]),
+    };
+    const nextData = {
+      nodeCount: 4,
+      rootIndex: 0,
+      pubKeys: [pk(1), pk(2), pk(3), pk(5)],
+      edgeCount: 3,
+      edges: Uint32Array.from([0, 1, 0, 2, 1, 3]),
+    };
+    const prevClusters = Uint16Array.from([0, 2, 2, 1]);
+
+    // All-zero buffer from initial setGraph before layoutWorker emits settled positions
+    const allZeros = new Float32Array(4 * 3);
+    expect(hasValidLayoutPositions(allZeros, 4, 0, false)).toBe(false);
+    expect(planIncrementalGraphPatch(prevData, allZeros, prevClusters, 3, nextData, false)).toBeNull();
+
+    // Mostly collapsed positions (only 1 of 3 non-root nodes non-zero)
+    const sparse = Float32Array.from([0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(hasValidLayoutPositions(sparse, 4, 0, false)).toBe(false);
+    expect(planIncrementalGraphPatch(prevData, sparse, prevClusters, 3, nextData, false)).toBeNull();
+
+    // Missing cluster assignments before layoutWorker emits clusters
+    const validPos = Float32Array.from([0, 0, 0, 100, 20, 0, 150, 80, 0, -90, 40, 0]);
+    expect(hasValidLayoutPositions(validPos, 4, 0, false)).toBe(true);
+    expect(planIncrementalGraphPatch(prevData, validPos, prevClusters, 0, nextData, false)).toBeNull();
+
+    // Non-finite coordinates
+    const withNaN = Float32Array.from([0, 0, 0, Number.NaN, 20, 0, 150, 80, 0, -90, 40, 0]);
+    expect(hasValidLayoutPositions(withNaN, 4, 0, false)).toBe(false);
+    expect(planIncrementalGraphPatch(prevData, withNaN, prevClusters, 3, nextData, false)).toBeNull();
+
+    // Single-node root-only graph at origin is valid
+    expect(hasValidLayoutPositions(Float32Array.from([0, 0, 0]), 1, 0, false)).toBe(true);
   });
 });
 

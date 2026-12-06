@@ -270,6 +270,7 @@
         r.setClusters(msg.clusterIds, msg.clusterCount, msg.clusterSizes);
       } else if (msg.type === "positions") {
         r.updatePositions(msg.positions);
+        extracting = false;
         if (pendingCenterPubKey && r.focusPubKey(pendingCenterPubKey)) {
           pendingCenterPubKey = null;
         }
@@ -736,7 +737,8 @@
     const myRunId = ++runId;
     const canTryPatch =
       graphData !== null &&
-      graphData.pubKeys[graphData.rootIndex]?.toLowerCase() === root.toLowerCase();
+      graphData.pubKeys[graphData.rootIndex]?.toLowerCase() === root.toLowerCase() &&
+      Boolean(renderer?.hasReadyLayout());
     if (!canTryPatch) {
       extracting = true;
       hasSelection = false;
@@ -766,11 +768,14 @@
           userCountByDistance: payload.userCountByDistance,
           extractMs,
         };
-        extracting = false;
 
         const curIs3D = untrack(() => is3D);
-        const patchPlan = canTryPatch ? (renderer?.patchGraph(payload) ?? null) : null;
+        const patchPlan =
+          canTryPatch && renderer?.hasReadyLayout()
+            ? (renderer.patchGraph(payload) ?? null)
+            : null;
         if (patchPlan) {
+          extracting = false;
           const distancesCopy = payload.distances.slice();
           const followersCopy = payload.followerCounts.slice();
           const edgesCopy = payload.edges.slice();
@@ -826,20 +831,25 @@
         const edgesCopy = payload.edges.slice();
         const flagsCopy = payload.edgeFlags.slice();
 
-        layoutWorker?.postMessage(
-          {
-            type: "start",
-            runId: myRunId,
-            nodeCount: payload.nodeCount,
-            rootIndex: payload.rootIndex,
-            is3D: curIs3D,
-            distances: distancesCopy,
-            followerCounts: followersCopy,
-            edges: edgesCopy,
-            edgeFlags: flagsCopy,
-          },
-          [distancesCopy.buffer, followersCopy.buffer, edgesCopy.buffer, flagsCopy.buffer]
-        );
+        if (layoutWorker) {
+          extracting = true;
+          layoutWorker.postMessage(
+            {
+              type: "start",
+              runId: myRunId,
+              nodeCount: payload.nodeCount,
+              rootIndex: payload.rootIndex,
+              is3D: curIs3D,
+              distances: distancesCopy,
+              followerCounts: followersCopy,
+              edges: edgesCopy,
+              edgeFlags: flagsCopy,
+            },
+            [distancesCopy.buffer, followersCopy.buffer, edgesCopy.buffer, flagsCopy.buffer]
+          );
+        } else {
+          extracting = false;
+        }
       })
       .catch((err) => {
         if (!cancelled) {

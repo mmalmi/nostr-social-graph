@@ -370,6 +370,41 @@ export interface IncrementalGraphPatchPlan {
 }
 
 /**
+ * Checks whether a flat xyz position buffer contains a real, non-degenerate layout rather than
+ * uninitialized all-zero buffers or NaN/Infinity values.
+ */
+export function hasValidLayoutPositions(
+  positions: Float32Array,
+  nodeCount: number,
+  rootIndex: number,
+  is3D: boolean
+): boolean {
+  if (nodeCount <= 0 || positions.length < nodeCount * 3) return false;
+  if (nodeCount === 1) {
+    return (
+      Number.isFinite(positions[0]) &&
+      Number.isFinite(positions[1]) &&
+      Number.isFinite(positions[2])
+    );
+  }
+  let nonZeroNonRoot = 0;
+  let maxR2 = 0;
+  for (let i = 0; i < nodeCount; i++) {
+    const o = i * 3;
+    const x = positions[o];
+    const y = positions[o + 1];
+    const z = positions[o + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+    if (i === rootIndex) continue;
+    const r2 = x * x + y * y + (is3D ? z * z : 0);
+    if (r2 > 1e-4) nonZeroNonRoot++;
+    if (r2 > maxR2) maxR2 = r2;
+  }
+  const nonRootCount = rootIndex >= 0 && rootIndex < nodeCount ? nodeCount - 1 : nodeCount;
+  return nonZeroNonRoot >= Math.max(1, Math.ceil(nonRootCount * 0.5)) && maxR2 >= 1;
+}
+
+/**
  * Pure incremental diff planner between a settled graph and an updated subgraph for the same root.
  * Preserves exact positions and cluster assignments for all unchanged nodes (`pinnedMask[i] = 1`),
  * seeds newly added nodes near their existing neighbors (`pinnedMask[i] = 0`), and reports added/removed
@@ -387,6 +422,8 @@ export function planIncrementalGraphPatch(
   const nextN = nextData.nodeCount;
   if (prevN <= 0 || nextN <= 0) return null;
   if (prevPositions.length !== prevN * 3 || prevClusterIds.length !== prevN) return null;
+  if (prevN > 1 && prevClusterCount <= 0) return null;
+  if (!hasValidLayoutPositions(prevPositions, prevN, prevData.rootIndex, is3D)) return null;
 
   const prevRootPk = prevData.pubKeys[prevData.rootIndex]?.toLowerCase();
   const nextRootPk = nextData.pubKeys[nextData.rootIndex]?.toLowerCase();
@@ -1297,6 +1334,8 @@ export class NetworkGraphRenderer {
   // Data
   private data: VisualGraphPayload | null = null;
   private positions: Float32Array = new Float32Array(0);
+  private hasLayoutPositions = false;
+  private hasClusterAssignment = false;
   private nodeColors: Float32Array = new Float32Array(0);
   private nodeSizes: Float32Array = new Float32Array(0);
   private nodeHighlights: Float32Array = new Float32Array(0);
@@ -1823,6 +1862,8 @@ export class NetworkGraphRenderer {
     this.haloVertCount = 0;
 
     this.positions = new Float32Array(N * 3);
+    this.hasLayoutPositions = false;
+    this.hasClusterAssignment = false;
     this.nodeColors = new Float32Array(N * 4);
     this.nodeSizes = new Float32Array(N);
     this.nodeHighlights = new Float32Array(N);
@@ -1984,6 +2025,11 @@ export class NetworkGraphRenderer {
     this.resize();
   }
 
+  hasReadyLayout(): boolean {
+    if (!this.data || !this.hasLayoutPositions) return false;
+    return this.data.nodeCount <= 1 || this.hasClusterAssignment;
+  }
+
   /**
    * Incrementally apply a subgraph update for the same root WITHOUT resetting camera,
    * selection, or existing node positions. Returns a patch plan for `layoutWorker`
@@ -1991,7 +2037,7 @@ export class NetworkGraphRenderer {
    * or `null` if a full fresh `setGraph` should run instead.
    */
   patchGraph(nextData: VisualGraphPayload): IncrementalGraphPatchPlan | null {
-    if (!this.data) return null;
+    if (!this.data || !this.hasReadyLayout()) return null;
     const plan = planIncrementalGraphPatch(
       this.data,
       this.positions,
@@ -2167,6 +2213,7 @@ export class NetworkGraphRenderer {
     this.clusterIds = clusterIds;
     this.clusterCount = clusterCount;
     this.clusterSizes = clusterSizes;
+    this.hasClusterAssignment = clusterCount > 0;
 
     // Build readable cluster summaries using each cluster's top 1–2 named hubs
     const data = this.data;
@@ -2469,6 +2516,12 @@ export class NetworkGraphRenderer {
   updatePositions(positions: Float32Array): void {
     if (!this.data || positions.length !== this.data.nodeCount * 3) return;
     this.positions = positions;
+    this.hasLayoutPositions = hasValidLayoutPositions(
+      positions,
+      this.data.nodeCount,
+      this.data.rootIndex,
+      this.is3D
+    );
     this.recomputeGraphBounds();
     this.syncEdgeGeometry();
     this.rebuildHaloGeometry();
@@ -4044,6 +4097,11 @@ export class NetworkGraphRenderer {
   private renderWebGL(timeSec: number): void {
     const gl = this.gl!;
     const data = this.data!;
+    if (!this.hasLayoutPositions) {
+      gl.clearColor(0.035, 0.043, 0.075, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
     const N = data.nodeCount;
     const E = data.edgeCount;
     const glDpr = this.glDpr;
@@ -4356,6 +4414,10 @@ export class NetworkGraphRenderer {
     ctx.scale(this.dpr, this.dpr);
     ctx.fillStyle = "#090b13";
     ctx.fillRect(0, 0, this.width, this.height);
+    if (!this.hasLayoutPositions) {
+      ctx.restore();
+      return;
+    }
 
     // Draw soft cluster glows in fallback mode
     if (this.colorMode === "clusters" && this.clusterInfos.length > 0) {
@@ -4427,7 +4489,7 @@ export class NetworkGraphRenderer {
     if (this.gl) {
       ctx.clearRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
     }
-    if (!this.data) return;
+    if (!this.data || !this.hasLayoutPositions) return;
 
     const data = this.data;
     const N = data.nodeCount;
