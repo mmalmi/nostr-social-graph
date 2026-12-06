@@ -814,7 +814,7 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
                 maxLength={MAX_ZAP_COMMENT_LENGTH}
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
-                placeholder="Add a note (optional)"
+                placeholder="Message (optional)"
                 className="w-full rounded-2xl glass-input px-4 py-2.5 text-sm text-white placeholder:text-slate-400"
               />
             </div>

@@ -292,7 +292,7 @@ const ThreadNoteCard: React.FC<ThreadNoteCardProps> = React.memo(
                 nip05={author?.nip05}
                 className={`${
                   variant === "main" ? "text-[13px] font-semibold" : "text-xs"
-                } min-w-0 truncate group-hover:underline`}
+                } min-w-0 truncate`}
               />
               {author?.distance !== undefined && (
                 <DistancePill
@@ -573,8 +573,6 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
   const [engagements, setEngagements] = useState<Record<string, NoteEngagementSummary>>(() =>
     initialSeed.cachedEng ? { [normalizedEventId]: initialSeed.cachedEng } : {}
   );
-  const [loadingReplies, setLoadingReplies] = useState(true);
-  const [showLoadingRepliesIndicator, setShowLoadingRepliesIndicator] = useState(false);
   const [resolvedAuthors, setResolvedAuthors] = useState<Record<string, ThreadAuthorMeta>>(
     () => initialSeed.seededAuthors.authors
   );
@@ -639,8 +637,6 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
     setAncestors(knownAncestors);
     setEngagements(cachedEng ? { [normalizedEventId]: cachedEng } : {});
     setResolvedAuthors(seeded.authors);
-    setLoadingReplies(true);
-    setShowLoadingRepliesIndicator(false);
     setReplyDraft("");
     setMediaModal(null);
     setZapTarget(null);
@@ -653,16 +649,6 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
     replyPresentationRef.current = resetPres;
     setReplyPresentation(resetPres);
   }, [normalizedEventId, authorHint]);
-
-  // Avoid flashing "Loading replies…" on fast cached/local threads
-  useEffect(() => {
-    if (!loadingReplies) {
-      setShowLoadingRepliesIndicator(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowLoadingRepliesIndicator(true), 240);
-    return () => clearTimeout(timer);
-  }, [loadingReplies]);
 
   // Helper: resolve author summaries from the local graph worker BEFORE committing new cards
   const hydrateAuthorSummaries = useCallback(
@@ -934,7 +920,6 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
-    setLoadingReplies(true);
 
     const applyRaw = async (rawEvents: NostrEvent[]) => {
       if (cancelled || rawEvents.length === 0) return;
@@ -984,7 +969,6 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
 
     void req.promise.then(async (evs) => {
       await applyRaw(evs);
-      if (!cancelled) setLoadingReplies(false);
     });
 
     return () => {
@@ -1527,9 +1511,9 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
                 Show {heldReplyCount} more {heldReplyCount === 1 ? "reply" : "replies"}
               </button>
             )}
-            <div ref={replyListRef} data-testid="thread-replies" className="flex flex-col gap-2">
-              {sortedReplies.length > 0 ? (
-                sortedReplies.map((reply) => {
+            {sortedReplies.length > 0 && (
+              <div ref={replyListRef} data-testid="thread-replies" className="flex flex-col gap-2">
+                {sortedReplies.map((reply) => {
                   const id = reply.id.toLowerCase();
                   const pk = reply.pubkey.toLowerCase();
                   return (
@@ -1547,17 +1531,9 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
                       onOpenMedia={handleOpenMedia}
                     />
                   );
-                })
-              ) : loadingReplies ? (
-                <div className="min-h-[20px] text-[11px] text-slate-400 py-1 select-none">
-                  {showLoadingRepliesIndicator ? "Loading replies…" : ""}
-                </div>
-              ) : (
-                <div className="min-h-[20px] text-[11px] text-slate-500 py-1 select-none">
-                  No replies from your social graph yet.
-                </div>
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </>
         )}
         </div>

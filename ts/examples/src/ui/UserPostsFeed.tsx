@@ -321,7 +321,7 @@ const ReplyMiniItem: React.FC<{
             pubKey={authorPubKey}
             name={author?.name}
             nip05={author?.nip05}
-            className="text-[11px] min-w-0 truncate group-hover:underline"
+            className="text-[11px] min-w-0 truncate"
           />
           {author?.distance !== undefined && (
             <DistancePill
@@ -775,7 +775,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
               pubKey={authorPubKey}
               name={author?.name}
               nip05={author?.nip05}
-              className="text-xs min-w-0 truncate group-hover:underline"
+              className="text-xs min-w-0 truncate"
             />
             {author?.distance !== undefined && (
               <DistancePill
@@ -1075,11 +1075,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
               </div>
             ) : null}
 
-            {sortedReplies.length === 0 ? (
-              <div className="text-[11px] text-slate-500 py-0.5">
-                {repliesLoading ? "Loading replies…" : "No replies yet."}
-              </div>
-            ) : (
+            {sortedReplies.length > 0 && (
               <div className="flex flex-col">
                 {(showAllReplies
                   ? sortedReplies
