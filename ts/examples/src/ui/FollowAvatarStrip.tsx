@@ -146,9 +146,9 @@ export interface HorizontalAvatarStripProps {
 }
 
 /**
- * Shared optimized horizontal infinite-scrolling avatar strip used by both
+ * Shared optimized horizontal infinite-scrolling avatar strip used by
  * ProfileCard relation rows (Following, Known followers, Mute list, Muted by)
- * and Explore follow-distance rows.
+ * and follow-distance rows.
  */
 export const HorizontalAvatarStrip: React.FC<HorizontalAvatarStripProps> = React.memo(
   ({
@@ -346,6 +346,7 @@ interface FollowAvatarStripProps {
   label: string;
   totalCount: number;
   graphVersion: number;
+  shuffleSeed?: number;
   ready: boolean;
   testId?: string;
 }
@@ -356,23 +357,25 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
   label,
   totalCount,
   graphVersion,
+  shuffleSeed = 0,
   ready,
   testId,
 }) => {
   const fetchPage = useCallback(
-    (offset: number, limit: number) => graphClient.getRelationsPage(pubKey, relation, offset, limit),
-    [pubKey, relation]
+    (offset: number, limit: number) =>
+      graphClient.getRelationsPage(pubKey, relation, offset, limit, shuffleSeed),
+    [pubKey, relation, shuffleSeed]
   );
   const getCachedFirstPage = useCallback(
-    () => graphClient.getCachedFirstRelationsPage(pubKey, relation),
-    [pubKey, relation]
+    () => (shuffleSeed === 0 ? graphClient.getCachedFirstRelationsPage(pubKey, relation) : undefined),
+    [pubKey, relation, shuffleSeed]
   );
 
   return (
     <HorizontalAvatarStrip
       testId={testId}
       totalCount={totalCount}
-      resetKey={`${pubKey}:${relation}:${graphVersion}`}
+      resetKey={`${pubKey}:${relation}:${shuffleSeed}:${graphVersion}`}
       ready={ready}
       fetchPage={fetchPage}
       getCachedFirstPage={getCachedFirstPage}
@@ -387,3 +390,78 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
     />
   );
 };
+
+interface DistanceAvatarStripProps {
+  distance: number;
+  andAbove?: boolean;
+  count: number;
+  pubKey: string;
+  graphVersion: number;
+  shuffleSeed?: number;
+  ready: boolean;
+  testId?: string;
+}
+
+export const DistanceAvatarStrip: React.FC<DistanceAvatarStripProps> = React.memo(
+  ({
+    distance,
+    andAbove = false,
+    count,
+    pubKey,
+    graphVersion,
+    shuffleSeed = 0,
+    ready,
+    testId,
+  }) => {
+    const fetchPage = useCallback(
+      (offset: number, limit: number) =>
+        graphClient.getDistanceUsersPage(distance, offset, limit, shuffleSeed, andAbove),
+      [distance, shuffleSeed, andAbove]
+    );
+    const getCachedFirstPage = useCallback(
+      () => (shuffleSeed === 0 ? graphClient.getCachedFirstDistancePage(distance, andAbove) : undefined),
+      [distance, andAbove, shuffleSeed]
+    );
+
+    const label =
+      distance === 0
+        ? "Origin"
+        : distance === 1
+          ? "Following"
+          : andAbove
+            ? `Degree ${distance}+`
+            : `Degree ${distance}`;
+
+    return (
+      <HorizontalAvatarStrip
+        testId={testId ?? `profile-distance-${andAbove ? `${distance}-plus` : distance}-strip`}
+        totalCount={count}
+        resetKey={`${pubKey}:dist:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}:${graphVersion}`}
+        ready={ready}
+        fetchPage={fetchPage}
+        getCachedFirstPage={getCachedFirstPage}
+        pageSize={24}
+        avatarSize={34}
+        showDistancePillOn3Plus={false}
+        headerClassName="flex items-center justify-between gap-2 min-h-[20px] w-full overflow-hidden"
+        headerLeft={
+          <div className="flex items-center gap-1.5 text-xs shrink-0">
+            <span
+              className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold text-white shrink-0 tabular-nums"
+              style={{
+                backgroundColor:
+                  DISTANCE_PALETTE_CSS[Math.min(distance, DISTANCE_PALETTE_CSS.length - 1)],
+              }}
+            >
+              {andAbove ? `${distance}+` : distance}
+            </span>
+            <span className="text-slate-400 font-medium">{label}</span>
+            <span className="font-semibold text-slate-100 tabular-nums">
+              {count.toLocaleString()}
+            </span>
+          </div>
+        }
+      />
+    );
+  }
+);

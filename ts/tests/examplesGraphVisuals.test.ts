@@ -771,4 +771,48 @@ describe("3D void-return directional arrow math", () => {
     expect(ind!.dirY).toBeLessThan(-0.7);
     expect(ind!.targetX).toBe(300);
   });
+
+  it("deterministically shuffles profile relation IDs per seed and relation without duplicates", () => {
+    const root = "a".repeat(64);
+    const follows = Array.from({ length: 16 }, (_, i) =>
+      (i + 1).toString(16).padStart(64, "0")
+    );
+    const g = CompactSocialGraph.empty(root);
+    g.applyEvent({
+      kind: 3,
+      pubkey: root,
+      created_at: 10,
+      tags: follows.map((pk) => ["p", pk]),
+    });
+    for (let i = 0; i < follows.length; i++) {
+      g.applyEvent({
+        kind: 3,
+        pubkey: follows[i],
+        created_at: 10,
+        tags: [["p", root]],
+      });
+    }
+
+    const defaultFollows = Array.from(g.getSortedRelationIds(root, "following", 0)).map((id) =>
+      g.strOf(id)
+    );
+    const shuffleA1 = Array.from(g.getSortedRelationIds(root, "following", 12345)).map((id) =>
+      g.strOf(id)
+    );
+    const shuffleA2 = Array.from(g.getSortedRelationIds(root, "following", 12345)).map((id) =>
+      g.strOf(id)
+    );
+    const shuffleB = Array.from(g.getSortedRelationIds(root, "following", 98765)).map((id) =>
+      g.strOf(id)
+    );
+    const shuffleFollowers = Array.from(g.getSortedRelationIds(root, "followers", 12345)).map(
+      (id) => g.strOf(id)
+    );
+
+    expect(shuffleA1).toEqual(shuffleA2);
+    expect(new Set(shuffleA1)).toEqual(new Set(defaultFollows));
+    expect(shuffleA1).not.toEqual(defaultFollows);
+    expect(shuffleA1).not.toEqual(shuffleB);
+    expect(shuffleA1).not.toEqual(shuffleFollowers);
+  });
 });

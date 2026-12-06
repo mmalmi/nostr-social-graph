@@ -38,6 +38,8 @@ class GraphWorkerClient {
   private liveProfiles = new Map<string, ProfileEntry>();
   private summaryCache = new Map<string, ProfileSummary>();
   private firstRelationsCache = new Map<string, RelationsPage>();
+  private firstDistancePageCache = new Map<string, RelationsPage>();
+  private exploreSummaryCache: ExploreBucket[] | null = null;
   private socialGraphMemberCache = new Map<string, boolean>();
   private cacheKeyPrefix = "";
   private currentStatus: GraphStatusSnapshot = {
@@ -80,6 +82,8 @@ class GraphWorkerClient {
           this.cacheKeyPrefix = nextPrefix;
           this.summaryCache.clear();
           this.firstRelationsCache.clear();
+          this.firstDistancePageCache.clear();
+          this.exploreSummaryCache = null;
           this.socialGraphMemberCache.clear();
         }
         this.currentStatus = msg.status;
@@ -123,6 +127,18 @@ class GraphWorkerClient {
   getCachedFirstRelationsPage(pubKey: string, relation: RelationKind): RelationsPage | undefined {
     if (!this.cacheKeyPrefix) return undefined;
     return this.firstRelationsCache.get(`${this.cacheKeyPrefix}:${pubKey.toLowerCase()}:${relation}`);
+  }
+
+  getCachedFirstDistancePage(distance: number, andAbove = false): RelationsPage | undefined {
+    if (!this.cacheKeyPrefix) return undefined;
+    return this.firstDistancePageCache.get(
+      `${this.cacheKeyPrefix}:${distance}:${andAbove ? "plus" : "eq"}`
+    );
+  }
+
+  getCachedExploreSummary(): ExploreBucket[] | undefined {
+    if (!this.cacheKeyPrefix || !this.exploreSummaryCache) return undefined;
+    return this.exploreSummaryCache;
   }
 
   private call<T>(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<T> {
@@ -194,7 +210,8 @@ class GraphWorkerClient {
     pubKey: string,
     relation: RelationKind,
     offset = 0,
-    limit = 32
+    limit = 32,
+    shuffleSeed = 0
   ): Promise<RelationsPage> {
     const pk = pubKey.toLowerCase();
     const prefix = this.cacheKeyPrefix;
@@ -204,8 +221,9 @@ class GraphWorkerClient {
       relation,
       offset,
       limit,
+      shuffleSeed,
     });
-    if (offset === 0 && prefix && prefix === this.cacheKeyPrefix) {
+    if (offset === 0 && shuffleSeed === 0 && prefix && prefix === this.cacheKeyPrefix) {
       if (this.firstRelationsCache.size >= 64) {
         const oldest = this.firstRelationsCache.keys().next().value;
         if (oldest !== undefined) this.firstRelationsCache.delete(oldest);
@@ -215,18 +233,46 @@ class GraphWorkerClient {
     return res;
   }
 
-  getDistanceUsersPage(
+  async getDistanceUsersPage(
     distance: number,
     offset = 0,
     limit = 24,
     shuffleSeed = 0,
     andAbove = false
   ): Promise<RelationsPage> {
-    return this.call({ type: "getDistanceUsersPage", distance, andAbove, offset, limit, shuffleSeed });
+    const prefix = this.cacheKeyPrefix;
+    const res = await this.call<RelationsPage>({
+      type: "getDistanceUsersPage",
+      distance,
+      andAbove,
+      offset,
+      limit,
+      shuffleSeed,
+    });
+    if (offset === 0 && shuffleSeed === 0 && prefix && prefix === this.cacheKeyPrefix) {
+      if (this.firstDistancePageCache.size >= 32) {
+        const oldest = this.firstDistancePageCache.keys().next().value;
+        if (oldest !== undefined) this.firstDistancePageCache.delete(oldest);
+      }
+      this.firstDistancePageCache.set(
+        `${prefix}:${distance}:${andAbove ? "plus" : "eq"}`,
+        res
+      );
+    }
+    return res;
   }
 
-  getExploreSummary(sampleCount = 4, reshuffle = false): Promise<ExploreBucket[]> {
-    return this.call({ type: "getExploreSummary", sampleCount, reshuffle });
+  async getExploreSummary(sampleCount = 4, reshuffle = false): Promise<ExploreBucket[]> {
+    const prefix = this.cacheKeyPrefix;
+    const res = await this.call<ExploreBucket[]>({
+      type: "getExploreSummary",
+      sampleCount,
+      reshuffle,
+    });
+    if (sampleCount === 0 && !reshuffle && prefix && prefix === this.cacheKeyPrefix) {
+      this.exploreSummaryCache = res;
+    }
+    return res;
   }
 
   search(query: string, limit = 10): Promise<SearchHit[]> {

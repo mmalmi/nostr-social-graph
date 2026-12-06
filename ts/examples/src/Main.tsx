@@ -22,7 +22,6 @@ import type { NostrEvent } from "nostr-pubsub";
 import SearchBox from "./ui/SearchBox";
 import ProfileCard from "./cards/ProfileCard";
 import ThreadCard from "./cards/ThreadCard";
-import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
 import { SettingsPanel } from "./cards/SettingsPanel";
 import { AboutPanel } from "./cards/AboutPanel";
@@ -80,7 +79,7 @@ const NetworkGraph = lazy(() => import("./cards/NetworkGraph"));
 
 const HEX_64 = /^[0-9a-f]{64}$/i;
 
-type PanelMode = "none" | "card" | "menu" | "root";
+type PanelMode = "none" | "card" | "menu";
 type MenuPage = "root" | "account" | "network" | "graph" | "data" | "about";
 
 const MENU_PAGE_TITLES: Record<Exclude<MenuPage, "root">, string> = {
@@ -228,7 +227,6 @@ const Main = () => {
     }
     return cb;
   }, []);
-  const [rootCardOpen, setRootCardOpen] = useState(false);
   const [liveCardExpanded, setLiveCardExpanded] = useState<boolean>(
     () =>
       typeof window !== "undefined" && window.innerWidth < 768
@@ -996,20 +994,17 @@ const Main = () => {
     sheetBodyRef.current?.scrollTo({ top: 0 });
   }, []);
 
-  const handleRootAvatarClick = useCallback(() => {
-    if (window.innerWidth >= 768) {
-      setRootCardOpen((v) => !v);
-    } else {
-      cancelPendingSheetClose();
-      setSheetDragHeight(null);
-      setSheetDragging(false);
-      setPanelMode((prev) => {
-        if (prev === "root") return "none";
-        setSheetExpanded(false);
-        return "root";
-      });
-    }
-  }, [cancelPendingSheetClose]);
+  const toggleProfileCard = useCallback(
+    (pubkey: string) => {
+      const normalized = pubkey.toLowerCase();
+      if (panelMode === "card" && selectedUser === normalized) {
+        closePanel();
+      } else {
+        onSelect(normalized);
+      }
+    },
+    [panelMode, selectedUser, closePanel, onSelect]
+  );
 
   const finishSheetDrag = useCallback(
     (visibleHeight: number, velocityY: number, startDetent: "half" | "full") => {
@@ -1288,7 +1283,7 @@ const Main = () => {
         <button
           type="button"
           data-testid="topbar-account-btn"
-          onClick={() => onSelect(signedInAccount.pubkey)}
+          onClick={() => toggleProfileCard(signedInAccount.pubkey)}
           className={`pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border transition-colors cursor-pointer text-left select-none ${
             panelMode === "card" && selectedUser === signedInAccount.pubkey
               ? "glass-control-active"
@@ -1324,91 +1319,61 @@ const Main = () => {
       ) : null}
 
       {viewingAsSignedIn && signedInAccount ? (
-        <div
-          className={`pointer-events-auto inline-flex items-center h-10 md:h-11 rounded-full border overflow-hidden transition-colors select-none ${
-            rootCardOpen ||
-            panelMode === "root" ||
-            (panelMode === "card" && selectedUser === signedInAccount.pubkey)
+        <button
+          type="button"
+          data-testid="topbar-account-btn"
+          onClick={() => toggleProfileCard(signedInAccount.pubkey)}
+          aria-expanded={panelMode === "card" && selectedUser === signedInAccount.pubkey}
+          className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-3 transition-colors cursor-pointer text-left select-none ${
+            panelMode === "card" && selectedUser === signedInAccount.pubkey
               ? "glass-control-active"
-              : "glass-control"
+              : "glass-control glass-control-interactive"
           }`}
+          title={`Signed in as ${rootResolvedName.text} — open your profile`}
+          aria-label={`Open profile for ${rootResolvedName.text}`}
         >
-          <button
-            type="button"
-            data-testid="topbar-account-btn"
-            onClick={() => onSelect(signedInAccount.pubkey)}
-            className="flex items-center gap-2 h-full pl-1.5 pr-2 md:pr-2.5 hover:bg-slate-700/40 transition-colors cursor-pointer text-left"
-            title={`Signed in as ${rootResolvedName.text} — open your profile`}
-            aria-label={`Open profile for ${rootResolvedName.text}`}
-          >
-            <Avatar
-              width={30}
+          <Avatar
+            width={30}
+            pubKey={normalizedViewAs}
+            name={rootProfile?.profile.name}
+            nip05={rootProfile?.profile.nip05}
+            picture={rootProfile?.profile.picture}
+            distance={0}
+            showBadge={true}
+            showTooltip={false}
+            lookupIfMissing={rootProfile !== null}
+          />
+          <span className="hidden md:flex flex-col min-w-0 leading-none">
+            <span
+              className={`text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
+                canWrite ? "text-emerald-300/95" : "text-violet-300/90"
+              }`}
+            >
+              {canWrite ? "Signed in" : "Read-only"}
+            </span>
+            <UserName
               pubKey={normalizedViewAs}
               name={rootProfile?.profile.name}
               nip05={rootProfile?.profile.nip05}
-              picture={rootProfile?.profile.picture}
-              distance={0}
-              showBadge={true}
-              showTooltip={false}
+              className="text-xs max-w-[116px] truncate leading-tight"
+              realClassName="font-semibold text-slate-100"
+              placeholderClassName="italic font-normal text-slate-300"
               lookupIfMissing={rootProfile !== null}
             />
-            <span className="hidden md:flex flex-col min-w-0 leading-none">
-              <span
-                className={`text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
-                  canWrite ? "text-emerald-300/95" : "text-violet-300/90"
-                }`}
-              >
-                {canWrite ? "Signed in" : "Read-only"}
-              </span>
-              <UserName
-                pubKey={normalizedViewAs}
-                name={rootProfile?.profile.name}
-                nip05={rootProfile?.profile.nip05}
-                className="text-xs max-w-[116px] truncate leading-tight"
-                realClassName="font-semibold text-slate-100"
-                placeholderClassName="italic font-normal text-slate-300"
-                lookupIfMissing={rootProfile !== null}
-              />
-            </span>
-          </button>
-          <span className="w-px h-5 bg-slate-600/45 shrink-0" aria-hidden="true" />
-          <button
-            type="button"
-            data-testid="topbar-viewing-as-toggle"
-            onClick={handleRootAvatarClick}
-            aria-expanded={rootCardOpen || panelMode === "root"}
-            aria-label="Toggle follow distance list"
-            title="Toggle follow distance list"
-            className="inline-flex items-center justify-center h-full px-2 md:px-2.5 text-slate-300 hover:text-white hover:bg-slate-700/45 transition-colors cursor-pointer"
-          >
-            <svg
-              viewBox="0 0 20 20"
-              fill="currentColor"
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                rootCardOpen || panelMode === "root" ? "rotate-180" : ""
-              }`}
-              aria-hidden="true"
-            >
-              <path
-                fillRule="evenodd"
-                d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-                clipRule="evenodd"
-              />
-            </svg>
-          </button>
-        </div>
+          </span>
+        </button>
       ) : (
         <button
           type="button"
           data-testid="topbar-viewing-as-toggle"
-          onClick={handleRootAvatarClick}
-          aria-expanded={rootCardOpen || panelMode === "root"}
-          className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left select-none ${
-            rootCardOpen || panelMode === "root"
+          onClick={() => toggleProfileCard(normalizedViewAs)}
+          aria-expanded={panelMode === "card" && selectedUser === normalizedViewAs}
+          className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-3 transition-colors cursor-pointer text-left select-none ${
+            panelMode === "card" && selectedUser === normalizedViewAs
               ? "glass-control-active"
               : "glass-control glass-control-interactive"
           }`}
-          title={`Viewing as ${rootResolvedName.text} — click to toggle follow distance list`}
+          title={`Viewing as ${rootResolvedName.text} — open profile`}
           aria-label={`Viewing as ${rootResolvedName.text}`}
         >
           <Avatar
@@ -1436,107 +1401,8 @@ const Main = () => {
               lookupIfMissing={rootProfile !== null}
             />
           </span>
-          <svg
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            className={`hidden md:block w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
-              rootCardOpen ? "rotate-180" : ""
-            }`}
-            aria-hidden="true"
-          >
-            <path
-              fillRule="evenodd"
-              d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-              clipRule="evenodd"
-            />
-          </svg>
         </button>
       )}
-    </>
-  );
-
-  const renderViewingAsCardContent = (onCloseCard: () => void) => (
-    <>
-      <div
-        data-sheet-handle="true"
-        className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80 select-none"
-      >
-        <button
-          type="button"
-          onClick={() => onSelect(normalizedViewAs)}
-          className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
-          title="Open profile details"
-        >
-          <Avatar
-            width={34}
-            pubKey={normalizedViewAs}
-            name={rootProfile?.profile.name}
-            nip05={rootProfile?.profile.nip05}
-            picture={rootProfile?.profile.picture}
-            distance={0}
-            showBadge={true}
-            showTooltip={false}
-            lookupIfMissing={rootProfile !== null}
-          />
-          <div className="min-w-0">
-            <div
-              className={`text-[10px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
-                viewingAsSignedIn && canWrite ? "text-emerald-300/95" : "text-violet-300/90"
-              }`}
-            >
-              {viewingAsSignedIn && canWrite ? "Signed in" : "Viewing as"}
-            </div>
-            <div className="text-sm truncate group-hover:underline">
-              <UserName
-                pubKey={normalizedViewAs}
-                name={rootProfile?.profile.name}
-                nip05={rootProfile?.profile.nip05}
-                realClassName="font-semibold text-slate-100"
-                placeholderClassName="italic font-normal text-slate-400"
-                lookupIfMissing={rootProfile !== null}
-              />
-            </div>
-          </div>
-        </button>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {!isHomeRoot && (
-            <button
-              type="button"
-              data-testid="viewing-as-reset"
-              onClick={resetToDefault}
-              className="px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
-            >
-              Reset
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onCloseCard}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
-            aria-label="Close viewing-as card"
-            title="Close"
-          >
-            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
-              <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <div
-        ref={panelMode === "root" ? sheetBodyRef : undefined}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4"
-      >
-        <Explore
-          pubKey={normalizedViewAs}
-          selectedPubKey={activeGraphSelectedPubKey ?? undefined}
-          isDefaultRoot={isHomeRoot}
-          graphVersion={status.version}
-          ready={status.ready}
-          embedded={true}
-          onResetToDefault={resetToDefault}
-        />
-      </div>
     </>
   );
 
@@ -1558,7 +1424,7 @@ const Main = () => {
           layoutVersion={status.layoutVersion}
           ready={status.ready}
           leftPanelOpen={panelMode === "card" || panelMode === "menu"}
-          hasOpenPanel={panelMode !== "none" || rootCardOpen}
+          hasOpenPanel={panelMode !== "none"}
           mobileSheetState={mobileSheetState}
           headerLeft={headerLeft}
           headerRight={headerRight}
@@ -1587,34 +1453,30 @@ const Main = () => {
               ? activeCardRoute?.kind === "thread"
                 ? "Post thread"
                 : "Profile details"
-              : panelMode === "root"
-                ? "Viewing as follow distances"
-                : menuPage === "root"
-                  ? "Menu"
-                  : MENU_PAGE_TITLES[menuPage]
+              : menuPage === "root"
+                ? "Menu"
+                : MENU_PAGE_TITLES[menuPage]
           }
           data-sheet-detent={sheetClosing ? "closed" : sheetExpanded ? "full" : "half"}
           style={mobileSheetStyle}
           className={`fixed z-30 flex flex-col glass-panel overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)] ${
             sheetDragging ? "select-none" : ""
           } ${
-            panelMode === "root"
-              ? "md:hidden"
-              : panelMode === "card"
-                ? `md:inset-x-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto md:max-h-none ${
-                    liveCardExpanded
-                      ? signedInAccount && canWrite
-                        ? "md:bottom-[15.25rem]"
-                        : "md:bottom-[13rem]"
-                      : "md:bottom-[5.75rem]"
-                  } md:rounded-2xl md:border md:pb-0 md:!transform-none`
-                : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto ${
-                    liveCardExpanded
-                      ? signedInAccount && canWrite
-                        ? "md:max-h-[calc(100dvh-19.75rem)]"
-                        : "md:max-h-[calc(100dvh-17.5rem)]"
-                      : "md:max-h-[calc(100dvh-10.25rem)]"
-                  } md:rounded-2xl md:border md:pb-0 md:!transform-none`
+            panelMode === "card"
+              ? `md:inset-x-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto md:max-h-none ${
+                  liveCardExpanded
+                    ? signedInAccount && canWrite
+                      ? "md:bottom-[15.25rem]"
+                      : "md:bottom-[13rem]"
+                    : "md:bottom-[5.75rem]"
+                } md:rounded-2xl md:border md:pb-0 md:!transform-none`
+              : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto ${
+                  liveCardExpanded
+                    ? signedInAccount && canWrite
+                      ? "md:max-h-[calc(100dvh-19.75rem)]"
+                      : "md:max-h-[calc(100dvh-17.5rem)]"
+                    : "md:max-h-[calc(100dvh-10.25rem)]"
+                } md:rounded-2xl md:border md:pb-0 md:!transform-none`
           }`}
         >
           {/* Mobile bottom-sheet grab handle (tap or drag up/down) */}
@@ -1705,8 +1567,6 @@ const Main = () => {
                 </div>
               );
             })
-          ) : panelMode === "root" ? (
-            renderViewingAsCardContent(closePanel)
           ) : (
             <>
               {/* Side menu with subpage navigation */}
@@ -1960,16 +1820,6 @@ const Main = () => {
               </div>
             </>
           )}
-        </aside>
-      )}
-
-      {/* Desktop expandable "Viewing as" card (persists on right while browsing users in left ProfileCard!) */}
-      {rootCardOpen && (
-        <aside
-          aria-label="Viewing as follow distances"
-          className="hidden md:flex fixed z-30 right-4 top-[4.75rem] w-[332px] max-h-[calc(100dvh-16rem)] flex-col rounded-2xl border glass-panel overflow-hidden"
-        >
-          {renderViewingAsCardContent(() => setRootCardOpen(false))}
         </aside>
       )}
 

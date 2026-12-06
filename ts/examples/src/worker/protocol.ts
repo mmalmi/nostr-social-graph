@@ -119,6 +119,7 @@ export type WorkerRequest =
       relation: RelationKind;
       offset: number;
       limit: number;
+      shuffleSeed?: number;
     }
   | {
       id: number;

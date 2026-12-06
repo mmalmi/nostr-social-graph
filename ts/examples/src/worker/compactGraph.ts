@@ -1474,12 +1474,15 @@ export class CompactSocialGraph {
   }
 
   /**
-   * Collect followed, follower, muted, or muter node IDs for `pubKey`, ordered by closeness
-   * to the current root (follow distance ascending) then follower count descending.
+   * Collect followed, follower, muted, or muter node IDs for `pubKey`.
+   * When `shuffleSeed === 0`, orders by closeness to the current root (follow distance
+   * ascending) then follower count descending; when `shuffleSeed !== 0`, applies a
+   * deterministic seeded Fisher-Yates shuffle so horizontal infinite scroll pages cleanly.
    */
   getSortedRelationIds(
     pubKey: string,
-    relation: "following" | "followers" | "muted" | "mutedBy"
+    relation: "following" | "followers" | "muted" | "mutedBy",
+    shuffleSeed = 0
   ): Uint32Array {
     const id = this.idOf(pubKey);
     if (id === -1) return new Uint32Array(0);
@@ -1502,6 +1505,29 @@ export class CompactSocialGraph {
       });
     }
     if (ids.length <= 1) return Uint32Array.from(ids);
+
+    if (shuffleSeed !== 0) {
+      const relationSalt =
+        relation === "following"
+          ? 1
+          : relation === "followers"
+            ? 2
+            : relation === "muted"
+              ? 3
+              : 4;
+      const result = Uint32Array.from(ids);
+      let state = (shuffleSeed ^ Math.imul(relationSalt, 0x9e3779b1)) >>> 0;
+      for (let i = result.length - 1; i > 0; i--) {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        const r = ((t ^ (t >>> 14)) >>> 0) % (i + 1);
+        const tmp = result[i];
+        result[i] = result[r];
+        result[r] = tmp;
+      }
+      return result;
+    }
 
     const dist = this.distances;
     const distLen = dist.length;

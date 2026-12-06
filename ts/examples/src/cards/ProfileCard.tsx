@@ -6,10 +6,10 @@ import { Avatar } from "../ui/Avatar";
 import MediaModal, { type MediaModalItem } from "../ui/MediaModal";
 import { UserName } from "../ui/UserName";
 import { ZapModal, type ZapModalTarget } from "../ui/ZapModal";
-import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
+import { DistanceAvatarStrip, FollowAvatarStrip } from "../ui/FollowAvatarStrip";
 import { UserPostsFeed, type FocusedPostRequest } from "../ui/UserPostsFeed";
 import { graphClient } from "../worker/graphClient";
-import type { ProfileSummary } from "../worker/protocol";
+import type { ExploreBucket, ProfileSummary } from "../worker/protocol";
 import { resolveDisplayName } from "../utils/coolName";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
 import { settingsStore, useAppSettings } from "../utils/settings";
@@ -44,6 +44,16 @@ interface ProfileCardProps {
   onResetToDefault: () => void;
 }
 
+const PRIMARY_DISTANCE_MAX = 3;
+
+function formatDegreeRange(buckets: ExploreBucket[]): string {
+  const first = buckets[0];
+  const last = buckets[buckets.length - 1];
+  if (!first || !last) return "";
+  const fmt = (b: ExploreBucket) => (b.andAbove ? `${b.distance}+` : `${b.distance}`);
+  return buckets.length === 1 ? fmt(first) : `${fmt(first)}–${fmt(last)}`;
+}
+
 const ProfileCard: React.FC<ProfileCardProps> = ({
   pubKey,
   currentUser,
@@ -76,6 +86,19 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [copied, setCopied] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
   const [aboutOverflows, setAboutOverflows] = useState(false);
+  const [shuffleSeed, setShuffleSeed] = useState(0);
+  const [moreDegreesExpanded, setMoreDegreesExpanded] = useState(false);
+  const [distanceState, setDistanceState] = useState<{
+    root: string;
+    buckets: ExploreBucket[];
+  } | null>(() => {
+    const root = currentUser.toLowerCase();
+    if (!ready || normalizedPubKey !== root || graphClient.getStatus().root !== root) {
+      return null;
+    }
+    const cached = graphClient.getCachedExploreSummary();
+    return cached ? { root, buckets: cached } : null;
+  });
   const aboutRef = useRef<HTMLDivElement | null>(null);
   const internalScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -116,10 +139,49 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   useEffect(() => {
     setCopied(false);
     setAboutExpanded(false);
+    setShuffleSeed(0);
+    setMoreDegreesExpanded(false);
     if (focusedPostRef.current?.pubKey.toLowerCase() !== normalizedPubKey) {
       internalScrollRef.current?.scrollTo({ top: 0 });
     }
   }, [normalizedPubKey]);
+
+  const normalizedCurrentUser = currentUser.toLowerCase();
+  const isViewingAsUser = cardPubKey === normalizedCurrentUser;
+
+  useEffect(() => {
+    setShuffleSeed(0);
+    setMoreDegreesExpanded(false);
+  }, [normalizedCurrentUser]);
+
+  useEffect(() => {
+    if (!ready || !isViewingAsUser) return;
+    // Wait until the worker root matches normalizedCurrentUser (setRoot bumps graphVersion).
+    if (graphClient.getStatus().root !== normalizedCurrentUser) return;
+    let cancelled = false;
+    const cached = graphClient.getCachedExploreSummary();
+    if (cached) {
+      setDistanceState({ root: normalizedCurrentUser, buckets: cached });
+    }
+    graphClient
+      .getExploreSummary(0, false)
+      .then((buckets) => {
+        if (!cancelled) {
+          setDistanceState({ root: normalizedCurrentUser, buckets });
+        }
+      })
+      .catch((err) => console.warn("Failed to load follow distances:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, isViewingAsUser, normalizedCurrentUser, graphVersion]);
+
+  const handleShuffle = useCallback(() => {
+    setShuffleSeed((prev) => {
+      const next = ((Math.random() * 0xffffffff) >>> 0) || 1;
+      return next === prev ? ((prev + 1) >>> 0) || 1 : next;
+    });
+  }, []);
 
   const resolvedTitleName = resolveDisplayName(
     displaySummary?.profile.name,
@@ -232,7 +294,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   }, [aboutCollapsed, aboutRaw, aboutExpanded]);
 
   const hasFollows = displaySummary !== null && displaySummary.followingCount > 0;
-  const normalizedCurrentUser = currentUser.toLowerCase();
   const normalizedSignedIn = signedInPubKey?.toLowerCase() ?? null;
   const showFollowButton = Boolean(
     normalizedSignedIn && canWrite && onToggleFollow && cardPubKey !== normalizedSignedIn
@@ -730,49 +791,182 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             )}
           </div>
 
-          {/* Infinite horizontal-scrollable Following & Known followers strips (with counts preserved) */}
-          <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-800/75 select-none">
-            <FollowAvatarStrip
-              testId="profile-following-strip"
-              pubKey={displaySummary.pubKey}
-              relation="following"
-              label="Following"
-              totalCount={displaySummary.followingCount}
-              graphVersion={graphVersion}
-              ready={ready}
-            />
-            <FollowAvatarStrip
-              testId="profile-followers-strip"
-              pubKey={displaySummary.pubKey}
-              relation="followers"
-              label="Known followers"
-              totalCount={displaySummary.followerCount}
-              graphVersion={graphVersion}
-              ready={ready}
-            />
-            {settings.showMutes && (
-              <>
-                <FollowAvatarStrip
-                  testId="profile-mute-list-strip"
-                  pubKey={displaySummary.pubKey}
-                  relation="muted"
-                  label="Mute list"
-                  totalCount={displaySummary.mutedCount}
-                  graphVersion={graphVersion}
-                  ready={ready}
-                />
-                <FollowAvatarStrip
-                  testId="profile-muted-by-strip"
-                  pubKey={displaySummary.pubKey}
-                  relation="mutedBy"
-                  label="Muted by"
-                  totalCount={displaySummary.mutedByCount}
-                  graphVersion={graphVersion}
-                  ready={ready}
-                />
-              </>
-            )}
-          </div>
+          {/* Connections / Graph by follow distance strips with unified Shuffle */}
+          {(() => {
+            const activeDistanceBuckets =
+              isViewingAsUser && distanceState?.root === normalizedCurrentUser
+                ? distanceState.buckets
+                : isViewingAsUser && graphClient.getStatus().root === normalizedCurrentUser
+                  ? graphClient.getCachedExploreSummary() ?? null
+                  : null;
+            const reachableDistanceBuckets = activeDistanceBuckets
+              ? activeDistanceBuckets.filter((b) => b.distance >= 1 && b.count > 0)
+              : null;
+            const primaryDistanceBuckets = reachableDistanceBuckets
+              ? reachableDistanceBuckets.filter(
+                  (b) => b.distance <= PRIMARY_DISTANCE_MAX && !b.andAbove
+                )
+              : [];
+            const extraDistanceBuckets = reachableDistanceBuckets
+              ? reachableDistanceBuckets.filter(
+                  (b) => b.distance > PRIMARY_DISTANCE_MAX || Boolean(b.andAbove)
+                )
+              : [];
+            const extraDegreesCount = extraDistanceBuckets.reduce((sum, b) => sum + b.count, 0);
+            const extraDegreesRange = formatDegreeRange(extraDistanceBuckets);
+            const showDistanceGraph =
+              isViewingAsUser &&
+              reachableDistanceBuckets !== null &&
+              reachableDistanceBuckets.length > 0;
+
+            const canShuffle =
+              displaySummary.followingCount > 1 ||
+              displaySummary.followerCount > 1 ||
+              (showDistanceGraph && reachableDistanceBuckets.some((b) => b.count > 1)) ||
+              (settings.showMutes &&
+                (displaySummary.mutedCount > 1 || displaySummary.mutedByCount > 1));
+
+            return (
+              <div className="flex flex-col gap-2.5 pt-1.5 border-t border-slate-800/75 select-none">
+                <div className="flex items-center justify-between gap-2 min-h-[22px]">
+                  <span className="uppercase text-[11px] text-slate-400 font-semibold tracking-wider">
+                    {isViewingAsUser ? "Graph by follow distance" : "Connections"}
+                  </span>
+                  {canShuffle && (
+                    <button
+                      type="button"
+                      data-testid="profile-shuffle-btn"
+                      onClick={handleShuffle}
+                      title="Shuffle lists"
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        className="w-3 h-3 opacity-85 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z" />
+                      </svg>
+                      <span>Shuffle</span>
+                    </button>
+                  )}
+                </div>
+
+                {showDistanceGraph ? (
+                  <div data-testid="profile-distance-section" className="flex flex-col gap-2.5">
+                    {primaryDistanceBuckets.map((b) => (
+                      <DistanceAvatarStrip
+                        key={b.andAbove ? `${b.distance}+` : b.distance}
+                        distance={b.distance}
+                        andAbove={b.andAbove}
+                        count={b.count}
+                        pubKey={displaySummary.pubKey}
+                        graphVersion={graphVersion}
+                        shuffleSeed={shuffleSeed}
+                        ready={ready}
+                      />
+                    ))}
+                    {moreDegreesExpanded &&
+                      extraDistanceBuckets.map((b) => (
+                        <DistanceAvatarStrip
+                          key={b.andAbove ? `${b.distance}+` : b.distance}
+                          distance={b.distance}
+                          andAbove={b.andAbove}
+                          count={b.count}
+                          pubKey={displaySummary.pubKey}
+                          graphVersion={graphVersion}
+                          shuffleSeed={shuffleSeed}
+                          ready={ready}
+                        />
+                      ))}
+                    {extraDistanceBuckets.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="profile-more-degrees-toggle"
+                        aria-expanded={moreDegreesExpanded}
+                        onClick={() => setMoreDegreesExpanded((v) => !v)}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-800/45 hover:bg-slate-800/75 border border-slate-700/50 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <span className="font-medium">
+                          {moreDegreesExpanded
+                            ? "Show fewer degrees"
+                            : `More degrees (${extraDegreesRange})`}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-slate-400 tabular-nums shrink-0">
+                          {!moreDegreesExpanded && (
+                            <span>{extraDegreesCount.toLocaleString()}</span>
+                          )}
+                          <svg
+                            viewBox="0 0 20 20"
+                            fill="currentColor"
+                            className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                              moreDegreesExpanded ? "rotate-180" : ""
+                            }`}
+                            aria-hidden="true"
+                          >
+                            <path
+                              fillRule="evenodd"
+                              d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                              clipRule="evenodd"
+                            />
+                          </svg>
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <FollowAvatarStrip
+                    testId="profile-following-strip"
+                    pubKey={displaySummary.pubKey}
+                    relation="following"
+                    label="Following"
+                    totalCount={displaySummary.followingCount}
+                    graphVersion={graphVersion}
+                    shuffleSeed={shuffleSeed}
+                    ready={ready}
+                  />
+                )}
+
+                <div className={showDistanceGraph ? "flex flex-col gap-2.5 pt-2.5 border-t border-slate-800/70" : "flex flex-col gap-2.5"}>
+                  <FollowAvatarStrip
+                    testId="profile-followers-strip"
+                    pubKey={displaySummary.pubKey}
+                    relation="followers"
+                    label="Known followers"
+                    totalCount={displaySummary.followerCount}
+                    graphVersion={graphVersion}
+                    shuffleSeed={shuffleSeed}
+                    ready={ready}
+                  />
+                  {settings.showMutes && (
+                    <>
+                      <FollowAvatarStrip
+                        testId="profile-mute-list-strip"
+                        pubKey={displaySummary.pubKey}
+                        relation="muted"
+                        label="Mute list"
+                        totalCount={displaySummary.mutedCount}
+                        graphVersion={graphVersion}
+                        shuffleSeed={shuffleSeed}
+                        ready={ready}
+                      />
+                      <FollowAvatarStrip
+                        testId="profile-muted-by-strip"
+                        pubKey={displaySummary.pubKey}
+                        relation="mutedBy"
+                        label="Muted by"
+                        totalCount={displaySummary.mutedByCount}
+                        graphVersion={graphVersion}
+                        shuffleSeed={shuffleSeed}
+                        ready={ready}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </>
       ) : (
         <div className="flex flex-col gap-3 min-h-[168px]">

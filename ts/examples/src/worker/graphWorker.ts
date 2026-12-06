@@ -351,14 +351,16 @@ function buildRelationsPage(
   pubKey: string,
   relation: RelationKind,
   offset: number,
-  limit: number
+  limit: number,
+  shuffleSeed = 0
 ): RelationsPage {
   const pk = pubKey.toLowerCase();
   const root = graph.getRoot();
-  const key = `${pk}:${relation}`;
+  const normalizedSeed = Math.trunc(shuffleSeed) >>> 0;
+  const key = `${pk}:${relation}:${normalizedSeed}`;
   let entry = relationCache.get(key);
   if (!entry || entry.root !== root || entry.version !== versionCounter) {
-    const ids = graph.getSortedRelationIds(pk, relation);
+    const ids = graph.getSortedRelationIds(pk, relation, normalizedSeed);
     if (relationCache.size >= MAX_RELATION_CACHE) {
       const oldest = relationCache.keys().next().value;
       if (oldest !== undefined) relationCache.delete(oldest);
@@ -749,7 +751,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         self.postMessage({
           id: req.id,
           ok: true,
-          result: buildRelationsPage(req.pubKey, req.relation, req.offset, req.limit),
+          result: buildRelationsPage(
+            req.pubKey,
+            req.relation,
+            req.offset,
+            req.limit,
+            req.shuffleSeed ?? 0
+          ),
         });
         break;
       }
