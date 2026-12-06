@@ -6,6 +6,7 @@ import {
   openPublicPeerFeedSource,
   type NostrEvent,
   type NostrFilter,
+  type RuntimeEventHeader,
   type RuntimeSource,
   type RuntimeSubscription,
 } from "nostr-pubsub";
@@ -364,6 +365,123 @@ export function extractEventActors(ev: Pick<NostrEvent, "kind" | "pubkey" | "tag
   return { sender, mentions };
 }
 
+function skipJsonWs(s: string, pos: number): number {
+  const len = s.length;
+  while (pos < len) {
+    const c = s.charCodeAt(pos);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+    pos++;
+  }
+  return pos;
+}
+
+function readLowerHex64At(s: string, start: number): string | null {
+  const end = start + 64;
+  if (end > s.length) return null;
+  let hasUpper = false;
+  for (let i = start; i < end; i++) {
+    const c = s.charCodeAt(i);
+    if ((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) continue;
+    if (c >= 65 && c <= 70) {
+      hasUpper = true;
+      continue;
+    }
+    return null;
+  }
+  const slice = s.slice(start, end);
+  return hasUpper ? slice.toLowerCase() : slice;
+}
+
+function hasVisibleHexTagInRawJson(
+  rawJson: string,
+  tagLiteral: '"p"' | '"P"',
+  pubKeyToIndex: ReadonlyMap<string, number>,
+  hiddenPubKeys?: ReadonlySet<string>
+): boolean {
+  const hasHidden = hiddenPubKeys !== undefined && hiddenPubKeys.size > 0;
+  let searchFrom = 0;
+  while (true) {
+    const idx = rawJson.indexOf(tagLiteral, searchFrom);
+    if (idx === -1) return false;
+    searchFrom = idx + tagLiteral.length;
+    let pos = skipJsonWs(rawJson, searchFrom);
+    if (pos >= rawJson.length || rawJson.charCodeAt(pos) !== 44) continue; // ','
+    pos = skipJsonWs(rawJson, pos + 1);
+    if (pos >= rawJson.length || rawJson.charCodeAt(pos) !== 34) continue; // '"'
+    const pk = readLowerHex64At(rawJson, pos + 1);
+    if (pk === null || rawJson.charCodeAt(pos + 65) !== 34) continue;
+    if (pubKeyToIndex.has(pk) && !(hasHidden && hiddenPubKeys.has(pk))) return true;
+  }
+}
+
+function hasVisibleEscapedPubkeyInRawJson(
+  rawJson: string,
+  pubKeyToIndex: ReadonlyMap<string, number>,
+  hiddenPubKeys?: ReadonlySet<string>
+): boolean {
+  const hasHidden = hiddenPubKeys !== undefined && hiddenPubKeys.size > 0;
+  const marker = '\\"pubkey\\"';
+  let searchFrom = 0;
+  while (true) {
+    const idx = rawJson.indexOf(marker, searchFrom);
+    if (idx === -1) return false;
+    searchFrom = idx + marker.length;
+    let pos = skipJsonWs(rawJson, searchFrom);
+    if (pos >= rawJson.length || rawJson.charCodeAt(pos) !== 58) continue; // ':'
+    pos = skipJsonWs(rawJson, pos + 1);
+    if (rawJson.charCodeAt(pos) !== 92 || rawJson.charCodeAt(pos + 1) !== 34) continue; // '\"'
+    const pk = readLowerHex64At(rawJson, pos + 2);
+    if (pk === null || rawJson.charCodeAt(pos + 66) !== 92 || rawJson.charCodeAt(pos + 67) !== 34) {
+      continue;
+    }
+    if (pubKeyToIndex.has(pk) && !(hasHidden && hiddenPubKeys.has(pk))) return true;
+  }
+}
+
+/**
+ * Sound pre-`JSON.parse` relevance check for `NostrRuntimeOptions.beforeParse`.
+ * Drops out-of-graph relay frames (including stranger kind 0 metadata and non-mentioning
+ * notes/reactions/zaps) before `JSON.parse`, while conservatively passing ambiguous or
+ * non-relay frames through to exact tag inspection in `beforeVerify`.
+ */
+export function isRawEventRelevantToGraph(
+  header: RuntimeEventHeader,
+  rawJson: string | undefined,
+  pubKeyToIndex: ReadonlyMap<string, number>,
+  hiddenPubKeys?: ReadonlySet<string>
+): boolean {
+  if (pubKeyToIndex.size === 0) return false;
+  const hasHidden = hiddenPubKeys !== undefined && hiddenPubKeys.size > 0;
+  const pk = header.pubkey.length === 64 ? header.pubkey.toLowerCase() : "";
+
+  if (header.kind !== 9735 && pk) {
+    if (hasHidden && hiddenPubKeys.has(pk)) return false;
+    if (pubKeyToIndex.has(pk)) return true;
+  }
+  if (header.kind === 0) return false;
+  if (rawJson === undefined) return true;
+
+  if (header.kind === 9735) {
+    if (pk && pubKeyToIndex.has(pk) && !(hasHidden && hiddenPubKeys.has(pk))) return true;
+    if (
+      hasVisibleHexTagInRawJson(rawJson, '"p"', pubKeyToIndex, hiddenPubKeys) ||
+      hasVisibleHexTagInRawJson(rawJson, '"P"', pubKeyToIndex, hiddenPubKeys) ||
+      hasVisibleEscapedPubkeyInRawJson(rawJson, pubKeyToIndex, hiddenPubKeys)
+    ) {
+      return true;
+    }
+    // Conservative pass-through if unicode escapes could mask tag names or embedded pubkey.
+    return (
+      rawJson.includes("\\u0070") ||
+      rawJson.includes("\\u0050") ||
+      (rawJson.includes('"description"') && rawJson.includes("\\u"))
+    );
+  }
+
+  if (hasVisibleHexTagInRawJson(rawJson, '"p"', pubKeyToIndex, hiddenPubKeys)) return true;
+  return rawJson.includes("\\u0070");
+}
+
 /**
  * Zero-allocation pre-verification relevance check for `NostrRuntimeOptions.beforeVerify`.
  * Rejects out-of-graph events before event cloning, hashing, or Schnorr signature verification.
@@ -527,11 +645,13 @@ export class LiveNostrActivityStream {
     const useRelays = this.mode === "live" || this.mode === "all";
     const relays = useRelays ? [...LIVE_NOSTR_RELAYS] : [];
 
-    // Graph-aware pre-verification filter: reject out-of-graph events in O(1) before
-    // event cloning, hashing, or Schnorr verification; accepted events still undergo full
-    // freestanding WASM signature verification in NostrRuntime.
+    // Graph-aware pre-parse + pre-verification filters: drop out-of-graph relay frames
+    // before JSON.parse, and confirm exact parsed tags before hashing or Schnorr verification;
+    // accepted events still undergo full freestanding WASM signature verification in NostrRuntime.
     const runtime = new NostrRuntime({
       relays,
+      beforeParse: (header, rawJson) =>
+        isRawEventRelevantToGraph(header, rawJson, this.pubKeyToIndex, this.hiddenPubKeys),
       beforeVerify: (ev) => isEventRelevantToGraph(ev, this.pubKeyToIndex, this.hiddenPubKeys),
       maxSeenEventsPerSubscription: MAX_SEEN_IDS,
       onError: () => {

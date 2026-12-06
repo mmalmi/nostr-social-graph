@@ -13,6 +13,7 @@ import {
 import {
   extractEventPreview,
   isEventRelevantToGraph,
+  isRawEventRelevantToGraph,
   parseBolt11Sats,
 } from "../examples/src/utils/liveActivityStream";
 import { CompactSocialGraph, DEFAULT_OVERMUTE_THRESHOLD } from "../examples/src/worker/compactGraph";
@@ -307,6 +308,64 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
         hidden
       )
     ).toBe(true);
+  });
+
+  it("drops out-of-graph relay frames before JSON.parse via isRawEventRelevantToGraph", () => {
+    const hidden = new Set<string>([stranger]);
+    const header = (kind: number, pubkey: string) => ({
+      id: "0".repeat(64),
+      pubkey,
+      kind,
+      created_at: 1_700_000_000,
+    });
+    const frame = (ev: Record<string, unknown>) => JSON.stringify(["EVENT", "s1", ev]);
+
+    // Empty graph rejects everything.
+    expect(isRawEventRelevantToGraph(header(1, inGraphA), frame({ tags: [] }), new Map())).toBe(false);
+    // In-graph author accepted without scanning; hidden author rejected immediately.
+    expect(isRawEventRelevantToGraph(header(1, inGraphA), frame({ tags: [] }), index, hidden)).toBe(true);
+    expect(
+      isRawEventRelevantToGraph(header(1, stranger), frame({ tags: [["p", inGraphA]] }), index, hidden)
+    ).toBe(false);
+    // Stranger kind 0 rejected even if tags mention an in-graph user.
+    expect(
+      isRawEventRelevantToGraph(header(0, lnurlServer), frame({ tags: [["p", inGraphA]] }), index, hidden)
+    ).toBe(false);
+    expect(isRawEventRelevantToGraph(header(0, inGraphA), frame({ tags: [] }), index, hidden)).toBe(true);
+    // Stranger kind 1 without matching #p dropped pre-parse; with matching #p (incl. whitespace/uppercase) accepted.
+    expect(
+      isRawEventRelevantToGraph(header(1, lnurlServer), frame({ tags: [["p", "e".repeat(64)]] }), index, hidden)
+    ).toBe(false);
+    expect(
+      isRawEventRelevantToGraph(
+        header(1, lnurlServer),
+        `["EVENT","s1",{"tags":[["p" , "${inGraphB.toUpperCase()}"]]}]`,
+        index,
+        hidden
+      )
+    ).toBe(true);
+    // Kind 9735 checks p, P, and escaped description.pubkey in raw JSON.
+    expect(
+      isRawEventRelevantToGraph(header(9735, lnurlServer), frame({ tags: [["P", inGraphA]] }), index, hidden)
+    ).toBe(true);
+    expect(
+      isRawEventRelevantToGraph(
+        header(9735, lnurlServer),
+        frame({ tags: [["description", JSON.stringify({ pubkey: inGraphB })]] }),
+        index,
+        hidden
+      )
+    ).toBe(true);
+    expect(
+      isRawEventRelevantToGraph(
+        header(9735, lnurlServer),
+        frame({ tags: [["description", JSON.stringify({ pubkey: "e".repeat(64) })]] }),
+        index,
+        hidden
+      )
+    ).toBe(false);
+    // Non-relay sources (rawJson === undefined) pass through to beforeVerify for tag inspection.
+    expect(isRawEventRelevantToGraph(header(1, lnurlServer), undefined, index, hidden)).toBe(true);
   });
 });
 
