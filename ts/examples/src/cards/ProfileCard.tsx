@@ -332,9 +332,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       <div
         data-testid="profile-sticky-header"
         data-sheet-handle={embedded ? "true" : undefined}
+        onClick={(e) => {
+          if (!embedded) return;
+          if ((e.target as HTMLElement | null)?.closest("button, a")) return;
+          activeScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        title={embedded ? "Scroll to top" : undefined}
         className={
           embedded
-            ? "shrink-0 flex flex-row gap-2.5 justify-between items-center px-4 pt-1.5 md:pt-3.5 pb-3 border-b border-slate-700/55"
+            ? "shrink-0 flex flex-row gap-2.5 justify-between items-center px-4 pt-1.5 md:pt-3.5 pb-3 border-b border-slate-700/55 cursor-pointer"
             : "flex flex-row gap-2.5 justify-between items-start min-h-[48px]"
         }
       >

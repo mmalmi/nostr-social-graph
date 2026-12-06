@@ -118,6 +118,11 @@ const Main = () => {
 
   const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
   const [rootCardOpen, setRootCardOpen] = useState(false);
+  const [liveCardExpanded, setLiveCardExpanded] = useState<boolean>(
+    () =>
+      appSettings.liveFeedOpen ??
+      (typeof window === "undefined" || window.innerWidth >= 768)
+  );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);
   const [menuPage, setMenuPage] = useState<MenuPage>("root");
@@ -1124,6 +1129,7 @@ const Main = () => {
           onViewAsUser={handleViewAs}
           onResetToDefault={resetToDefault}
           onClickBackground={closePanel}
+          onLiveCardExpandedChange={setLiveCardExpanded}
         />
       </Suspense>
 
@@ -1152,8 +1158,20 @@ const Main = () => {
             panelMode === "root"
               ? "md:hidden"
               : panelMode === "profile"
-                ? "md:inset-x-auto md:bottom-11 md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:max-h-none md:rounded-2xl md:border md:pb-0 md:!transform-none"
-                : "md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:max-h-[calc(100dvh-7.25rem)] md:rounded-2xl md:border md:pb-0 md:!transform-none"
+                ? `md:inset-x-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:max-h-none ${
+                    liveCardExpanded
+                      ? signedInAccount && canWrite
+                        ? "md:bottom-[15.25rem]"
+                        : "md:bottom-[13rem]"
+                      : "md:bottom-[5.75rem]"
+                  } md:rounded-2xl md:border md:pb-0 md:!transform-none`
+                : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] ${
+                    liveCardExpanded
+                      ? signedInAccount && canWrite
+                        ? "md:max-h-[calc(100dvh-19.75rem)]"
+                        : "md:max-h-[calc(100dvh-17.5rem)]"
+                      : "md:max-h-[calc(100dvh-10.25rem)]"
+                  } md:rounded-2xl md:border md:pb-0 md:!transform-none`
           }`}
         >
           {/* Mobile bottom-sheet grab handle (tap or drag up/down) */}

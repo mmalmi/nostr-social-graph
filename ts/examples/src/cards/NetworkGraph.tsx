@@ -1084,12 +1084,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       )}
 
-      {/* Collapsible bottom-left Live activity card (shifts beside left panel when open so profile card fills full left column) */}
+      {/* Collapsible bottom-left Live activity card (aligned to left border, sharing left column below profile card) */}
       {!spotlight && !isEmptyGraph && (
         <div
-          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 ${
-            leftPanelOpen ? "md:left-[348px] xl:left-[376px]" : "md:left-4"
-          } transition-[left] duration-200 z-20 flex-col items-start text-left ${
+          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 md:left-4 z-20 flex-col items-start text-left ${
             liveActive && liveFeedOpen
               ? "w-[calc(100vw-5.25rem)] md:w-[320px] xl:w-[348px]"
               : "w-auto"
@@ -1388,9 +1386,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       {/* Click-spotlight directed connection summary pill */}
       {spotlight && !isEmptyGraph && (
         <div
-          className={`${hideOnMobileSheet} absolute bottom-11 left-3 ${
-            leftPanelOpen ? "md:left-[348px] xl:left-[376px]" : "md:left-4"
-          } transition-[left] duration-200 z-20 flex-wrap items-center gap-2.5 rounded-2xl border glass-panel px-3 py-2 text-xs max-w-[calc(100%-5rem)]`}
+          className={`${hideOnMobileSheet} absolute bottom-11 left-3 md:left-4 z-20 flex-wrap items-center gap-2.5 rounded-2xl border glass-panel px-3 py-2 text-xs max-w-[calc(100%-5rem)]`}
         >
           <Avatar
             width={26}
