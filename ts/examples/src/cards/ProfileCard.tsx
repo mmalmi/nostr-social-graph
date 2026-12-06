@@ -4,10 +4,12 @@ import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
+import { UserPostsFeed } from "../ui/UserPostsFeed";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
+import { resolveDisplayName } from "../utils/coolName";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
-import { settingsStore } from "../utils/settings";
+import { settingsStore, useAppSettings } from "../utils/settings";
 
 interface ProfileCardProps {
   pubKey: string;
@@ -42,6 +44,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   viewAsSelectedUser,
   onResetToDefault,
 }) => {
+  const settings = useAppSettings();
   const normalizedPubKey = pubKey.toLowerCase();
   const cachedSummary = ready ? graphClient.getCachedProfileSummary(normalizedPubKey) : undefined;
   const [summary, setSummary] = useState<ProfileSummary | null>(() => cachedSummary ?? null);
@@ -73,6 +76,17 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     setCopied(false);
     setAboutExpanded(false);
   }, [normalizedPubKey]);
+
+  const resolvedTitleName = resolveDisplayName(
+    displaySummary?.profile.name,
+    cardPubKey,
+    displaySummary?.profile.nip05
+  ).text;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = `${resolvedTitleName} - Nostr Social Graph`;
+  }, [resolvedTitleName]);
 
   useEffect(() => {
     if (!ready) return;
@@ -524,24 +538,31 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
                 ← Follows you
               </div>
             ) : null}
-            {displaySummary.isMutedByRoot ? (
-              <div className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-medium text-rose-200">
-                Muted by you
-              </div>
-            ) : displaySummary.isOvermuted ? (
-              <div className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-medium text-rose-200">
-                Overmuted
-              </div>
-            ) : null}
-            {displaySummary.mutedByCount > 0 && (
-              <div className="px-2.5 py-0.5 rounded-full bg-slate-800/55 border border-slate-700/60 text-[11px] text-slate-400">
-                Muted by {displaySummary.mutedByCount.toLocaleString()}
-              </div>
-            )}
-            {displaySummary.mutedByFriendsCount > 0 && (
-              <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] text-amber-200">
-                Muted by {displaySummary.mutedByFriendsCount} of your follows
-              </div>
+            {settings.showMutes && (
+              <>
+                {displaySummary.isMutedByRoot ? (
+                  <div className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-medium text-rose-200">
+                    Muted by you
+                  </div>
+                ) : displaySummary.isOvermuted ? (
+                  <div className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-medium text-rose-200">
+                    Overmuted
+                  </div>
+                ) : null}
+                {displaySummary.mutedByCount > 0 && (
+                  <div
+                    data-testid="profile-muted-by-badge"
+                    className="px-2.5 py-0.5 rounded-full bg-slate-800/55 border border-slate-700/60 text-[11px] text-slate-400"
+                  >
+                    Muted by {displaySummary.mutedByCount.toLocaleString()}
+                  </div>
+                )}
+                {displaySummary.mutedByFriendsCount > 0 && (
+                  <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] text-amber-200">
+                    Muted by {displaySummary.mutedByFriendsCount} of your follows
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -563,6 +584,30 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
               graphVersion={graphVersion}
               ready={ready}
             />
+            {settings.showMutes && (
+              <>
+                <div data-testid="profile-mute-list-strip">
+                  <FollowAvatarStrip
+                    pubKey={displaySummary.pubKey}
+                    relation="muted"
+                    label="Mute list"
+                    totalCount={displaySummary.mutedCount}
+                    graphVersion={graphVersion}
+                    ready={ready}
+                  />
+                </div>
+                <div data-testid="profile-muted-by-strip">
+                  <FollowAvatarStrip
+                    pubKey={displaySummary.pubKey}
+                    relation="mutedBy"
+                    label="Muted by"
+                    totalCount={displaySummary.mutedByCount}
+                    graphVersion={graphVersion}
+                    ready={ready}
+                  />
+                </div>
+              </>
+            )}
           </div>
         </>
       ) : (
@@ -684,6 +729,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           )}
         </button>
       </div>
+
+      <UserPostsFeed pubKey={cardPubKey} />
 
       {shareMenuOpen &&
         canNativeShare &&

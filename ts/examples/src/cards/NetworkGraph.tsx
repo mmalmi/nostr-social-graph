@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
@@ -174,7 +174,8 @@ const WhisperEventIcon: React.FC<{
 };
 
 const LIVE_WHISPER_DEDUP_MS = 4_000;
-const LIVE_WHISPER_MAX = 40;
+const LIVE_WHISPER_MAX = 60;
+const LIVE_WHISPER_SCROLLED_MAX = 160;
 
 export type MobileSheetState = "closed" | "compact" | "expanded";
 
@@ -255,7 +256,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const prevSyncedPubKeyRef = useRef<string>(selectedPubKey);
   const pendingCenterPubKeyRef = useRef<string | null>(null);
   const lastCenterSeqRef = useRef(0);
-  const whisperHoveredRef = useRef(false);
   const liveScrollRef = useRef<HTMLDivElement | null>(null);
   const liveStickToBottomRef = useRef(true);
 
@@ -270,6 +270,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   );
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
+  const [livePinned, setLivePinned] = useState(true);
+  const [liveUnreadCount, setLiveUnreadCount] = useState(0);
   const [liveNoteDraft, setLiveNoteDraft] = useState("");
   const [livePostError, setLivePostError] = useState<string | null>(null);
   const liveFeedSeqRef = useRef(0);
@@ -492,7 +494,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       dstIdx?: number,
       preview?: LiveEventPreview
     ) => {
-      if (whisperHoveredRef.current) return;
       const d = graphDataRef.current;
       if (!d || !d.pubKeys[srcIdx]) return;
       const srcPubKey = d.pubKeys[srcIdx];
@@ -510,9 +511,13 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const dstMutual = hasDst ? (d.mutualFriendCounts[dstIdx!] ?? 0) : undefined;
       const now = Date.now();
       const id = ++liveFeedSeqRef.current;
+      const maxKeep = liveStickToBottomRef.current ? LIVE_WHISPER_MAX : LIVE_WHISPER_SCROLLED_MAX;
+
+      if (!liveStickToBottomRef.current) {
+        setLiveUnreadCount((c) => c + 1);
+      }
 
       setLiveFeed((prev) => {
-        if (whisperHoveredRef.current) return prev;
         const filtered = prev.filter(
           (item) =>
             !(
@@ -545,7 +550,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             dstDistance,
             dstMutual,
           },
-        ].slice(-LIVE_WHISPER_MAX);
+        ].slice(-maxKeep);
       });
     };
 
@@ -609,16 +614,18 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   useEffect(() => {
     setLiveFeed([]);
     liveStickToBottomRef.current = true;
+    setLivePinned(true);
+    setLiveUnreadCount(0);
   }, [rootPubKey]);
 
-  // Keep upward-rolling live feed pinned to the newest bottom row unless user scrolled up or is hovering
-  useEffect(() => {
+  // Keep upward-rolling live feed pinned to the newest bottom row unless the user scrolled up
+  useLayoutEffect(() => {
     const el = liveScrollRef.current;
     if (!el || !liveFeedOpen) return;
-    if (liveStickToBottomRef.current && !whisperHoveredRef.current) {
+    if (liveStickToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [liveFeed.length, liveFeedOpen]);
+  }, [liveFeed, liveFeedOpen]);
 
   // Extract visual subgraph from graphWorker and either incrementally patch ONLY added/removed
   // nodes & links (keeping existing stars + camera rock-steady) or start a fresh layout on root/scale changes.
@@ -771,12 +778,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     []
   );
 
-  const handleWhisperMouseEnter = useCallback(() => {
-    whisperHoveredRef.current = true;
-  }, []);
-
-  const handleWhisperMouseLeave = useCallback(() => {
-    whisperHoveredRef.current = false;
+  const scrollLiveToBottom = useCallback(() => {
+    const el = liveScrollRef.current;
+    liveStickToBottomRef.current = true;
+    setLivePinned(true);
+    setLiveUnreadCount(0);
+    setLiveFeed((prev) =>
+      prev.length > LIVE_WHISPER_MAX ? prev.slice(-LIVE_WHISPER_MAX) : prev
+    );
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
   }, []);
 
   const handleSubmitLiveNote = useCallback(
@@ -807,6 +819,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const id = ++liveFeedSeqRef.current;
       const now = Date.now();
       liveStickToBottomRef.current = true;
+      setLivePinned(true);
+      setLiveUnreadCount(0);
       setLiveFeed((prev) =>
         [
           ...prev,
@@ -965,8 +979,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     <div className="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none">
       {/* Full-viewport interactive WebGL + Canvas2D overlay */}
       <div ref={containerRef} className="absolute inset-0">
-        <canvas ref={glCanvasRef} className="absolute inset-0 block" />
-        <canvas ref={labelCanvasRef} className="absolute inset-0 block touch-none" />
+        <canvas ref={glCanvasRef} className="absolute inset-0 block w-full h-full" />
+        <canvas ref={labelCanvasRef} className="absolute inset-0 block w-full h-full touch-none" />
       </div>
 
       {/* Floating Google-Maps / Iris-Maps style Top Bar (1-row desktop, 2-row mobile) */}
@@ -1021,8 +1035,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       {/* Collapsible bottom-left Live activity card (aligned to left border; heading toggles open/closed) */}
       {!spotlight && !isEmptyGraph && (
         <div
-          onMouseEnter={handleWhisperMouseEnter}
-          onMouseLeave={handleWhisperMouseLeave}
           className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 md:left-4 z-20 flex-col items-start text-left ${
             liveActive && liveFeedOpen
               ? "w-[calc(100vw-5.25rem)] md:w-[320px] xl:w-[348px]"
@@ -1074,32 +1086,36 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               </svg>
             </button>
 
-            {/* Fixed-size scrollable live event preview list (rolls upwards from bottom) */}
+            {/* Fixed-size scrollable live event preview list (slides in from bottom, pinned unless scrolled up) */}
             {liveActive && liveFeedOpen && (
-              <div
-                ref={liveScrollRef}
-                onScroll={() => {
-                  const el = liveScrollRef.current;
-                  if (!el) return;
-                  liveStickToBottomRef.current =
-                    el.scrollHeight - el.scrollTop - el.clientHeight <= 18;
-                }}
-                className="border-t border-slate-700/50 px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col items-stretch text-left"
-              >
-                {liveFeed.length === 0 ? (
-                  <div className="mt-auto px-1 py-0.5 text-[11px] text-slate-400">
-                    {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
-                  </div>
-                ) : (
-                  <div className="mt-auto flex flex-col items-stretch gap-0.5">
-                    {liveFeed.map((item, idx) => {
-                      const rowOpacity = idx >= liveFeed.length - 3 ? "opacity-100" : "opacity-85";
-                      return (
-                        <div
-                          key={item.id}
-                          className={`shrink-0 flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
-                          title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
-                        >
+              <div className="relative border-t border-slate-700/50">
+                <div
+                  ref={liveScrollRef}
+                  data-testid="live-feed-scroll"
+                  onScroll={() => {
+                    const el = liveScrollRef.current;
+                    if (!el) return;
+                    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 20;
+                    liveStickToBottomRef.current = atBottom;
+                    setLivePinned(atBottom);
+                    if (atBottom) setLiveUnreadCount(0);
+                  }}
+                  className="px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col items-stretch text-left"
+                >
+                  {liveFeed.length === 0 ? (
+                    <div className="mt-auto px-1 py-0.5 text-[11px] text-slate-400">
+                      {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
+                    </div>
+                  ) : (
+                    <div className="mt-auto flex flex-col items-stretch gap-0.5">
+                      {liveFeed.map((item, idx) => {
+                        const rowOpacity = idx >= liveFeed.length - 3 ? "opacity-100" : "opacity-85";
+                        return (
+                          <div
+                            key={item.id}
+                            className={`live-whisper-enter shrink-0 flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
+                            title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
+                          >
                           {item.preview?.irisUrl ? (
                             <a
                               href={item.preview.irisUrl}
@@ -1201,8 +1217,37 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                           ) : null}
                         </div>
                       );
-                    })}
-                  </div>
+                      })}
+                    </div>
+                  )}
+                </div>
+                {!livePinned && (
+                  <button
+                    type="button"
+                    data-testid="live-scroll-bottom"
+                    onClick={scrollLiveToBottom}
+                    aria-label="Scroll to latest live events"
+                    title="Back to latest"
+                    className="absolute bottom-2 right-2 z-10 inline-flex items-center justify-center gap-1 h-7 min-w-7 px-1.5 rounded-full border glass-popover text-slate-100 hover:text-white hover:border-violet-400/70 transition-colors cursor-pointer"
+                  >
+                    {liveUnreadCount > 0 && (
+                      <span className="text-[10px] font-semibold tabular-nums text-violet-200 pl-0.5">
+                        {liveUnreadCount > 99 ? "99+" : liveUnreadCount}
+                      </span>
+                    )}
+                    <svg
+                      viewBox="0 0 20 20"
+                      fill="currentColor"
+                      className="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fillRule="evenodd"
+                        d="M10 3a.75.75 0 0 1 .75.75v10.638l3.96-4.158a.75.75 0 1 1 1.08 1.04l-5.25 5.5a.75.75 0 0 1-1.08 0l-5.25-5.5a.75.75 0 1 1 1.08-1.04l3.96 4.158V3.75A.75.75 0 0 1 10 3Z"
+                        clipRule="evenodd"
+                      />
+                    </svg>
+                  </button>
                 )}
               </div>
             )}

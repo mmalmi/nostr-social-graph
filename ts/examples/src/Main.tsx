@@ -23,6 +23,7 @@ import {
   type GraphAccount,
 } from "./utils/auth";
 import {
+  emitLocalPostedNote,
   fetchLatestContactsEvent,
   fetchUserLiveFromRelays,
   publishSignedEvent,
@@ -104,7 +105,10 @@ const Main = () => {
   );
   viewAsRef.current = normalizedViewAs;
 
-  const isDefaultRoot = normalizedViewAs === DEFAULT_SOCIAL_GRAPH_ROOT;
+  const signedInHasFollows = viewerFollowedSet.size > 0;
+  const homeRoot =
+    signedInPubKey && signedInHasFollows ? signedInPubKey : DEFAULT_SOCIAL_GRAPH_ROOT;
+  const isHomeRoot = normalizedViewAs === homeRoot;
 
   const selectedUser = useMemo(
     () => decodeRouteUser(paramSelectedUser),
@@ -135,6 +139,9 @@ const Main = () => {
       });
     } else {
       setPanelMode((prev) => (prev === "profile" ? "none" : prev));
+      if (typeof document !== "undefined") {
+        document.title = "Nostr Social Graph";
+      }
     }
   }, [selectedUser]);
 
@@ -384,11 +391,11 @@ const Main = () => {
 
   const resetToDefault = useCallback(() => {
     manualViewAsRef.current = false;
-    setViewAs(DEFAULT_SOCIAL_GRAPH_ROOT);
+    setViewAs(homeRoot);
     setPanelMode("none");
     setSheetExpanded(false);
     navigate("/");
-  }, [setViewAs, navigate]);
+  }, [homeRoot, setViewAs, navigate]);
 
   const openSignInModal = useCallback((mode?: SignInModalMode) => {
     setSignInModalMode(mode);
@@ -422,12 +429,6 @@ const Main = () => {
     },
     [handleSignedOutCleanup]
   );
-
-  const handleViewAsMe = useCallback(() => {
-    if (!signedInPubKey) return;
-    manualViewAsRef.current = true;
-    setViewAs(signedInPubKey);
-  }, [signedInPubKey, setViewAs]);
 
   const flushBackgroundFollowPublish = useCallback(async (account: GraphAccount) => {
     if (followPublishInFlightRef.current) return;
@@ -580,6 +581,7 @@ const Main = () => {
         content: trimmed,
       };
       const signed = await signAccountEvent(signedInAccount, draft);
+      emitLocalPostedNote(signed);
       // Fire-and-forget relay publish: never wait for relays
       void publishSignedEvent(signed).catch(() => {});
       const nevent = nip19.neventEncode({
@@ -819,7 +821,6 @@ const Main = () => {
     />
   );
 
-  const signedInHasFollows = viewerFollowedSet.size > 0;
   const viewingAsSignedIn = Boolean(signedInPubKey && normalizedViewAs === signedInPubKey);
 
   const headerRight = (
@@ -1048,18 +1049,10 @@ const Main = () => {
           </div>
         </button>
         <div className="flex items-center gap-1.5 shrink-0">
-          {signedInAccount && !viewingAsSignedIn && signedInHasFollows && (
+          {!isHomeRoot && (
             <button
               type="button"
-              onClick={handleViewAsMe}
-              className="px-2.5 py-1 rounded-full glass-btn-primary text-[11px] font-semibold cursor-pointer"
-            >
-              View as me
-            </button>
-          )}
-          {!isDefaultRoot && (
-            <button
-              type="button"
+              data-testid="viewing-as-reset"
               onClick={resetToDefault}
               className="px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
             >
@@ -1087,7 +1080,7 @@ const Main = () => {
         <Explore
           pubKey={normalizedViewAs}
           selectedPubKey={selectedUser ?? undefined}
-          isDefaultRoot={isDefaultRoot}
+          isDefaultRoot={isHomeRoot}
           graphVersion={status.version}
           ready={status.ready}
           embedded={true}
@@ -1111,7 +1104,7 @@ const Main = () => {
           rootPubKey={normalizedViewAs}
           selectedPubKey={selectedUser ?? ""}
           centerRequest={centerRequest}
-          isDefaultRoot={isDefaultRoot}
+          isDefaultRoot={isHomeRoot}
           layoutVersion={status.layoutVersion}
           ready={status.ready}
           leftPanelOpen={panelMode === "profile" || panelMode === "menu"}
@@ -1196,7 +1189,7 @@ const Main = () => {
                 isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
                 followError={followError}
                 onToggleFollow={handleToggleFollow}
-                isDefaultRoot={isDefaultRoot}
+                isDefaultRoot={isHomeRoot}
                 graphVersion={status.version}
                 ready={status.ready}
                 embedded={true}
@@ -1380,15 +1373,12 @@ const Main = () => {
                   <SettingsPanel
                     auth={auth}
                     status={status}
-                    viewAsPubKey={normalizedViewAs}
-                    signedInHasFollows={signedInHasFollows}
                     onSelectUser={onSelect}
                     onOpenSignIn={openSignInModal}
                     onSwitchAccount={handleSignedIn}
                     onSignOut={handleSignOutPrompt}
-                    onViewAsMe={handleViewAsMe}
                     onResetToDefault={resetToDefault}
-                    isDefaultRoot={isDefaultRoot}
+                    isHomeRoot={isHomeRoot}
                   />
                 ) : menuPage === "data" ? (
                   <Stats status={status} embedded={true} />

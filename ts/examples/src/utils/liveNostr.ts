@@ -576,3 +576,138 @@ export async function publishSignedEvent(
     release();
   }
 }
+
+type LocalPostedNoteListener = (event: NostrEvent) => void;
+const localPostedNoteListeners = new Set<LocalPostedNoteListener>();
+
+export function emitLocalPostedNote(event: NostrEvent): void {
+  for (const fn of localPostedNoteListeners) {
+    fn(event);
+  }
+}
+
+export function subscribeLocalPostedNotes(fn: LocalPostedNoteListener): () => void {
+  localPostedNoteListeners.add(fn);
+  return () => localPostedNoteListeners.delete(fn);
+}
+
+export interface FetchUserPostsPageOptions {
+  until?: number;
+  limit?: number;
+  relays?: readonly string[];
+  timeoutMs?: number;
+  websocketImplementation?: typeof WebSocket;
+  onUpdate?: (posts: NostrEvent[]) => void;
+}
+
+/**
+ * Fetch a page of kind 1 text notes by `pubKey` from active Nostr relays (non-blocking,
+ * streams incremental updates via `onUpdate` as relays respond and resolves on EOSE/timeout).
+ */
+export function fetchUserPostsPage(
+  pubKey: string,
+  options?: FetchUserPostsPageOptions
+): { promise: Promise<NostrEvent[]>; cancel: () => void } {
+  const pk = pubKey.trim().toLowerCase();
+  if (!HEX_64.test(pk) || (typeof WebSocket === "undefined" && !options?.websocketImplementation)) {
+    return { promise: Promise.resolve([]), cancel: () => {} };
+  }
+
+  let settled = false;
+  let sub: RuntimeSubscription | null = null;
+  let releaseRuntime: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let emitTimer: ReturnType<typeof setTimeout> | null = null;
+  const byId = new Map<string, NostrEvent>();
+
+  const sortedPosts = () =>
+    Array.from(byId.values()).sort((a, b) =>
+      b.created_at !== a.created_at ? b.created_at - a.created_at : a.id.localeCompare(b.id)
+    );
+
+  let resolvePromise: (posts: NostrEvent[]) => void = () => {};
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    const activeSub = sub;
+    sub = null;
+    activeSub?.close();
+    const release = releaseRuntime;
+    releaseRuntime = null;
+    release?.();
+    resolvePromise(sortedPosts());
+  };
+
+  const promise = new Promise<NostrEvent[]>((resolve) => {
+    resolvePromise = resolve;
+
+    void (async () => {
+      try {
+        const timeoutMs = options?.timeoutMs ?? 3_500;
+        const limit = Math.max(1, Math.min(50, options?.limit ?? 12));
+        const { runtime, release } = await acquireLiveRuntime({
+          relays: options?.relays,
+          timeoutMs,
+          websocketImplementation: options?.websocketImplementation,
+        });
+        if (settled) {
+          release();
+          return;
+        }
+        releaseRuntime = release;
+        timer = setTimeout(finish, timeoutMs + 200);
+
+        const filter: { kinds: number[]; authors: string[]; limit: number; until?: number } = {
+          kinds: [1],
+          authors: [pk],
+          limit,
+        };
+        if (typeof options?.until === "number" && Number.isFinite(options.until)) {
+          filter.until = Math.floor(options.until);
+        }
+
+        const nextSub = runtime.subscribe(
+          [filter],
+          {
+            onEvent: (ev: NostrEvent) => {
+              if (settled || ev.kind !== 1 || ev.pubkey.toLowerCase() !== pk) return;
+              if (typeof filter.until === "number" && ev.created_at > filter.until) return;
+              if (byId.has(ev.id)) return;
+              byId.set(ev.id, {
+                ...ev,
+                tags: Array.isArray(ev.tags) ? ev.tags.map((t) => [...t]) : [],
+              });
+              if (options?.onUpdate && emitTimer === null) {
+                emitTimer = setTimeout(() => {
+                  emitTimer = null;
+                  if (!settled) options.onUpdate?.(sortedPosts());
+                }, 60);
+              }
+            },
+            onEose: () => finish(),
+            onError: () => {},
+          },
+          { cache: "network-only", deadline: Date.now() + timeoutMs }
+        );
+        if (settled) {
+          nextSub.close();
+        } else {
+          sub = nextSub;
+        }
+      } catch {
+        finish();
+      }
+    })();
+  });
+
+  return { promise, cancel: finish };
+}

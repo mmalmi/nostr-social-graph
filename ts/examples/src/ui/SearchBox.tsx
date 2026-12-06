@@ -174,8 +174,8 @@ function SearchBox({
           className="flex-1 min-w-0 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none pl-1.5 pr-1"
           placeholder={
             profileCount > 0
-              ? `Search ${profileCount >= 1000 ? `${Math.round(profileCount / 1000)}k` : profileCount} profiles or npub…`
-              : "Search Nostr or paste npub…"
+              ? `Search ${profileCount >= 1000 ? `${Math.round(profileCount / 1000)}k` : profileCount} profiles or user ID…`
+              : "Search Nostr or paste user ID…"
           }
           value={value}
           onKeyDown={handleKeyDown}

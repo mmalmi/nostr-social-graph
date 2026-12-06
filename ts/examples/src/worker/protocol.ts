@@ -50,7 +50,7 @@ export interface ProfileSummary {
   profile: ProfileEntry;
 }
 
-export type RelationKind = "following" | "followers";
+export type RelationKind = "following" | "followers" | "muted" | "mutedBy";
 
 export interface RelationUserItem extends ProfileEntry {
   distance: number;

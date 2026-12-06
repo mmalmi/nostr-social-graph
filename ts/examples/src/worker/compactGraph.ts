@@ -1380,10 +1380,13 @@ export class CompactSocialGraph {
   }
 
   /**
-   * Collect all non-overmuted followed or follower node IDs for `pubKey`, ordered by closeness
+   * Collect followed, follower, muted, or muter node IDs for `pubKey`, ordered by closeness
    * to the current root (follow distance ascending) then follower count descending.
    */
-  getSortedRelationIds(pubKey: string, relation: "following" | "followers"): Uint32Array {
+  getSortedRelationIds(
+    pubKey: string,
+    relation: "following" | "followers" | "muted" | "mutedBy"
+  ): Uint32Array {
     const id = this.idOf(pubKey);
     if (id === -1) return new Uint32Array(0);
     const ids: number[] = [];
@@ -1391,9 +1394,17 @@ export class CompactSocialGraph {
       this.forEachFollowedId(id, (tid) => {
         if (!this.isOvermutedById(tid)) ids.push(tid);
       });
-    } else {
+    } else if (relation === "followers") {
       this.forEachFollowerId(id, (fid) => {
         if (!this.isOvermutedById(fid)) ids.push(fid);
+      });
+    } else if (relation === "muted") {
+      this.forEachMutedId(id, (tid) => {
+        ids.push(tid);
+      });
+    } else {
+      this.forEachMuterId(id, (mid) => {
+        ids.push(mid);
       });
     }
     if (ids.length <= 1) return Uint32Array.from(ids);

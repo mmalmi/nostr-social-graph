@@ -17,6 +17,7 @@ export interface GraphAppSettings {
   enableP2P: boolean;
   refreshProfiles: boolean;
   relayGraphUpdates: boolean;
+  showMutes: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
@@ -25,6 +26,7 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   enableP2P: true,
   refreshProfiles: true,
   relayGraphUpdates: true,
+  showMutes: false,
 };
 
 export function normalizeRelayUrl(value: unknown): string | null {
@@ -71,6 +73,7 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     enableP2P: obj.enableP2P !== false,
     refreshProfiles: obj.refreshProfiles !== false,
     relayGraphUpdates: obj.relayGraphUpdates !== false,
+    showMutes: obj.showMutes === true,
   };
 }
 
@@ -81,6 +84,7 @@ function cloneSettings(s: GraphAppSettings): GraphAppSettings {
     enableP2P: s.enableP2P,
     refreshProfiles: s.refreshProfiles,
     relayGraphUpdates: s.relayGraphUpdates,
+    showMutes: s.showMutes,
   };
 }
 

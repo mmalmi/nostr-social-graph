@@ -1242,24 +1242,62 @@ export class NetworkGraphRenderer {
 
   resize(): void {
     const rect = this.glCanvas.parentElement?.getBoundingClientRect();
-    this.width = Math.max(200, Math.floor(rect?.width ?? 640));
-    this.height = Math.max(200, Math.floor(rect?.height ?? 420));
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const nextWidth = Math.max(200, Math.floor(rect?.width ?? 640));
+    const nextHeight = Math.max(200, Math.floor(rect?.height ?? 420));
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const nextPixelW = Math.floor(nextWidth * nextDpr);
+    const nextPixelH = Math.floor(nextHeight * nextDpr);
 
-    this.glCanvas.width = Math.floor(this.width * this.dpr);
-    this.glCanvas.height = Math.floor(this.height * this.dpr);
+    if (
+      this.width === nextWidth &&
+      this.height === nextHeight &&
+      this.dpr === nextDpr &&
+      this.glCanvas.width === nextPixelW &&
+      this.glCanvas.height === nextPixelH &&
+      this.labelCanvas.width === nextPixelW &&
+      this.labelCanvas.height === nextPixelH
+    ) {
+      return;
+    }
+
+    this.width = nextWidth;
+    this.height = nextHeight;
+    this.dpr = nextDpr;
+
+    this.glCanvas.width = nextPixelW;
+    this.glCanvas.height = nextPixelH;
     this.glCanvas.style.width = `${this.width}px`;
     this.glCanvas.style.height = `${this.height}px`;
 
-    this.labelCanvas.width = Math.floor(this.width * this.dpr);
-    this.labelCanvas.height = Math.floor(this.height * this.dpr);
+    this.labelCanvas.width = nextPixelW;
+    this.labelCanvas.height = nextPixelH;
     this.labelCanvas.style.width = `${this.width}px`;
     this.labelCanvas.style.height = `${this.height}px`;
 
     if (this.gl) {
       this.gl.viewport(0, 0, this.glCanvas.width, this.glCanvas.height);
     }
-    this.labelsDirty = true;
+
+    // Re-render synchronously right after resizing the canvas backing buffers so
+    // the browser never composites an intermediate cleared/blank frame during resize.
+    if (this.data && !this.destroyed) {
+      this.updateCameraMatrix(0);
+      if (this.gl && this.data.nodeCount > 15_000) {
+        this.projectOverlaySubset();
+      } else {
+        this.projectNodes();
+      }
+      const now = performance.now();
+      if (this.gl) {
+        this.renderWebGL((now - this.startTime) * 0.001);
+        this.renderOverlay(0, now);
+      } else {
+        this.renderCanvas2DFallback();
+      }
+      this.labelsDirty = false;
+    } else {
+      this.labelsDirty = true;
+    }
   }
 
   private nodeColorRgb(idx: number): [number, number, number] {

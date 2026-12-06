@@ -26,6 +26,11 @@ import {
   setHoveredGraphUser,
   subscribeHoveredGraphUser,
 } from "../examples/src/utils/hoverHighlight";
+import {
+  formatRelativeNoteTime,
+  isReplyEvent,
+  parseNoteContent,
+} from "../examples/src/utils/noteParser";
 
 const pk = (n: number) => n.toString(16).padStart(64, "0");
 
@@ -206,6 +211,10 @@ describe("examples settings store", () => {
 
     settingsStore.resetAll();
     expect(settingsStore.getActiveRelays()).toEqual([...DEFAULT_GRAPH_RELAYS]);
+    expect(settingsStore.getState().showMutes).toBe(false);
+
+    settingsStore.update({ showMutes: true });
+    expect(settingsStore.getState().showMutes).toBe(true);
 
     settingsStore.addRelay("relay.custom.test");
     expect(settingsStore.getActiveRelays()).toContain("wss://relay.custom.test");
@@ -267,10 +276,12 @@ describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () =
     expect(infSub.pubKeys).toContain(pk(8));
     expect(infSub.pubKeys).toContain(pk(9));
 
-    // Following pubkeys helper & top ranked helpers
+    // Following pubkeys helper & top ranked helpers & mute relations
     expect(g.getFollowingPubKeys(pk(1))).toEqual([pk(2)]);
     const topMuted = g.getTopRankedIds("muted", 5).map((r) => ({ pk: g.strOf(r.id), count: r.count }));
     expect(topMuted).toEqual([{ pk: pk(9), count: 1 }]);
+    expect(Array.from(g.getSortedRelationIds(pk(8), "muted")).map((id) => g.strOf(id))).toEqual([pk(9)]);
+    expect(Array.from(g.getSortedRelationIds(pk(9), "mutedBy")).map((id) => g.strOf(id))).toEqual([pk(8)]);
   });
 });
 
@@ -390,5 +401,25 @@ describe("computeCameraZoomBounds", () => {
     const halfW = halfH * 0.5;
     expect(halfW).toBeGreaterThanOrEqual(1600 * 1.15);
     expect(portrait.max2DDistance).toBeGreaterThan(portrait.overviewDistance * 4);
+  });
+});
+
+describe("noteParser", () => {
+  it("extracts image/video media, nostr mentions, links, hashtags, replies, and relative timestamps", () => {
+    const pub = pk(42);
+    const npub = nip19.npubEncode(pub);
+    const parsed = parseNoteContent(
+      `Hello nostr:${npub}! Check https://stack.iris.to, #nostr\nhttps://cdn.example.com/pic.jpg`
+    );
+    expect(parsed.media).toEqual([{ kind: "image", url: "https://cdn.example.com/pic.jpg" }]);
+    expect(parsed.segments.some((s) => s.type === "mention" && s.pubkey === pub)).toBe(true);
+    expect(parsed.segments.some((s) => s.type === "link" && s.url === "https://stack.iris.to")).toBe(true);
+    expect(parsed.segments.some((s) => s.type === "hashtag" && s.tag === "nostr")).toBe(true);
+
+    expect(isReplyEvent([["e", pk(1)]])).toBe(true);
+    expect(isReplyEvent([["e", pk(1), "", "mention"]])).toBe(false);
+    expect(formatRelativeNoteTime(1_000, 1_020)).toBe("now");
+    expect(formatRelativeNoteTime(1_000, 1_300)).toBe("5m");
+    expect(formatRelativeNoteTime(1_000, 8_200)).toBe("2h");
   });
 });
