@@ -1514,11 +1514,52 @@ export class CompactSocialGraph {
 
   /** Apply a live Nostr kind 3 (follow) or kind 10000 (mute) event cleanly via overlay. */
   applyEvent(event: NostrListEvent): boolean {
+    return this.applyEvents([event]);
+  }
+
+  /** Apply a batch of live Nostr kind 3 / kind 10000 events, recalculating distances once. */
+  applyEvents(events: readonly NostrListEvent[]): boolean {
+    let followChanged = false;
+    let muteChanged = false;
+    let rootMuteChanged = false;
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      const applied = this.applyEventToOverlay(ev);
+      if (applied === "follow") {
+        followChanged = true;
+      } else if (applied === "mute") {
+        muteChanged = true;
+        if (this.idOf(ev.pubkey) === this.rootId) {
+          rootMuteChanged = true;
+        }
+      }
+    }
+
+    if (!followChanged && !muteChanged) return false;
+
+    if (followChanged) {
+      this.recalculateDistances();
+    } else {
+      if (rootMuteChanged) {
+        const bitWords = (this.totalNodeCount + 31) >>> 5;
+        const muteBits = new Uint32Array(bitWords);
+        this.forEachMutedId(this.rootId, (v) => {
+          muteBits[v >>> 5] |= 1 << (v & 31);
+        });
+        this.rootMuteBits = muteBits;
+      }
+      this.rebuildOvermutedCache();
+    }
+    return true;
+  }
+
+  private applyEventToOverlay(event: NostrListEvent): "none" | "follow" | "mute" {
     if ((event.kind !== 3 && event.kind !== 10000) || !PUBKEY_HEX_RE.test(event.pubkey)) {
-      return false;
+      return "none";
     }
     const maxTs = Math.floor(Date.now() / 1000) + 600;
-    if (!Number.isFinite(event.created_at) || event.created_at > maxTs) return false;
+    if (!Number.isFinite(event.created_at) || event.created_at > maxTs) return "none";
 
     const owner = this.getOrCreateId(event.pubkey);
     const isFollow = event.kind === 3;
@@ -1526,7 +1567,7 @@ export class CompactSocialGraph {
       ? (this.followOverlayCreatedAt.get(owner) ?? (owner < this.baseNodeCount ? this.followCreatedAt[owner] : 0))
       : (this.muteOverlayCreatedAt.get(owner) ?? (owner < this.baseNodeCount ? this.muteCreatedAt[owner] : 0));
 
-    if (event.created_at <= prevTs) return false;
+    if (event.created_at <= prevTs) return "none";
 
     const targets: number[] = [];
     const seen = new Set<number>();
@@ -1584,23 +1625,13 @@ export class CompactSocialGraph {
       this.followOverlay.set(owner, nextArr);
       this.followOverlayCreatedAt.set(owner, event.created_at);
       this.followDelta += delta;
-      this.recalculateDistances();
+      return "follow";
     } else {
       this.muteOverlay.set(owner, nextArr);
       this.muteOverlayCreatedAt.set(owner, event.created_at);
       this.muteDelta += delta;
-      if (owner === this.rootId) {
-        const bitWords = (this.totalNodeCount + 31) >>> 5;
-        const muteBits = new Uint32Array(bitWords);
-        for (let i = 0; i < nextArr.length; i++) {
-          const v = nextArr[i];
-          muteBits[v >>> 5] |= 1 << (v & 31);
-        }
-        this.rootMuteBits = muteBits;
-      }
-      this.rebuildOvermutedCache();
+      return "mute";
     }
-    return true;
   }
 
   /** Merge another binary snapshot into this graph, keeping newer lists. */

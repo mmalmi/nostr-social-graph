@@ -13,7 +13,7 @@ import {
 import { warmupVerifier } from "nostr-pubsub/verify";
 import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import type { ProfileEntry } from "../worker/protocol";
+import type { NostrListEvent, ProfileEntry } from "../worker/protocol";
 import { DEFAULT_GRAPH_RELAYS, normalizeRelayUrl, settingsStore } from "./settings";
 import {
   publishLiveNetworkStatus,
@@ -42,6 +42,7 @@ export type LiveEventIcon =
   | "reaction"
   | "repost"
   | "follow"
+  | "mute"
   | "other";
 
 export interface LiveEventPreview {
@@ -70,7 +71,14 @@ export interface LiveActivityCallbacks {
     preview?: LiveEventPreview
   ) => void;
   onProfile?: (profile: ProfileEntry) => void;
+  onListEvent?: (event: NostrListEvent) => void;
   onStats?: (stats: LiveActivityStats) => void;
+}
+
+export interface LiveActivityStreamOptions {
+  relays?: readonly string[];
+  enableP2P?: boolean;
+  websocketImplementation?: typeof WebSocket;
 }
 
 // High-signal public relays + Iris discovery relay for nostr-pubsub.
@@ -84,8 +92,10 @@ const P2P_DISCOVERY_RELAYS = [
 ];
 
 const P2P_DISCOVERY_APP = "iris-social-v1";
-const SOCIAL_LIVE_KINDS = [0, 1, 6, 7, 16, 20, 21, 22, 1111, 9735, 30023, 30402];
-const P2P_ALLOWED_KINDS = [0, 1, 3, 6, 7, 16, 20, 21, 22, 1111, 9735, 30023, 30402, 37195];
+export const SOCIAL_LIVE_KINDS = [0, 1, 3, 6, 7, 16, 20, 21, 22, 1111, 9735, 10000, 30023, 30402];
+export const P2P_ALLOWED_KINDS = [
+  0, 1, 3, 6, 7, 16, 20, 21, 22, 1111, 9735, 10000, 30023, 30402, 37195,
+];
 const MAX_PROFILE_CONTENT_BYTES = 256_000;
 const MAX_SEEN_IDS = 2_048;
 const MAX_TARGETS_PER_EVENT = 3;
@@ -208,7 +218,7 @@ export function buildIrisEventUrl(
   const tags = Array.isArray(ev.tags) ? ev.tags : [];
   const kind = ev.kind;
 
-  if (kind === 0 || kind === 3) return undefined;
+  if (kind === 0 || kind === 3 || kind === 10000) return undefined;
 
   const encodeAddrTag = (addrVal: string): string | undefined => {
     const firstColon = addrVal.indexOf(":");
@@ -404,6 +414,10 @@ export function extractEventPreview(
     return { kind: ev.kind, icon: "follow", text: "updated follows" };
   }
 
+  if (ev.kind === 10000) {
+    return { kind: ev.kind, icon: "mute", text: "updated mutes" };
+  }
+
   return { kind: ev.kind, icon: "other", text: `kind ${ev.kind}` };
 }
 
@@ -448,6 +462,12 @@ export function extractEventActors(ev: Pick<NostrEvent, "kind" | "pubkey" | "tag
       }
     }
     if (zapSender) sender = zapSender;
+  }
+
+  // Contact lists (kind 3) and mute lists (kind 10000) hold full list memberships in #p tags,
+  // not conversational mentions — never fan out mention arcs to arbitrary list entries.
+  if (ev.kind === 3 || ev.kind === 10000) {
+    return { sender, mentions };
   }
 
   for (let i = 0; i < tags.length; i++) {
@@ -670,6 +690,7 @@ type QueuedEffect =
  */
 export class LiveNostrActivityStream {
   private callbacks: LiveActivityCallbacks;
+  private options?: LiveActivityStreamOptions;
   private pubKeyToIndex = new Map<string, number>();
   private hiddenPubKeys = new Set<string>();
   private mode: LiveStreamMode = "off";
@@ -691,23 +712,28 @@ export class LiveNostrActivityStream {
   private activeP2PEnabled = true;
   private unsubscribeSettings: (() => void) | null = null;
 
-  constructor(callbacks: LiveActivityCallbacks) {
+  constructor(callbacks: LiveActivityCallbacks, options?: LiveActivityStreamOptions) {
     this.callbacks = callbacks;
-    this.activeRelays = settingsStore.getActiveRelays();
-    this.activeP2PEnabled = settingsStore.getState().enableP2P;
-    this.unsubscribeSettings = settingsStore.subscribe(() => {
-      const nextRelays = settingsStore.getActiveRelays();
-      const nextP2P = settingsStore.getState().enableP2P;
-      const relaysChanged = nextRelays.join(",") !== this.activeRelays.join(",");
-      const p2pChanged = nextP2P !== this.activeP2PEnabled;
-      this.activeRelays = nextRelays;
-      this.activeP2PEnabled = nextP2P;
-      if (!this.destroyed && this.mode !== "off" && (relaysChanged || p2pChanged)) {
-        void this.restart();
-      } else if (!this.destroyed) {
-        this.emitStats();
-      }
-    });
+    this.options = options;
+    this.activeRelays = options?.relays ? [...options.relays] : settingsStore.getActiveRelays();
+    this.activeP2PEnabled = options?.enableP2P ?? settingsStore.getState().enableP2P;
+    if (!options?.relays || options.enableP2P === undefined) {
+      this.unsubscribeSettings = settingsStore.subscribe(() => {
+        const nextRelays = this.options?.relays
+          ? [...this.options.relays]
+          : settingsStore.getActiveRelays();
+        const nextP2P = this.options?.enableP2P ?? settingsStore.getState().enableP2P;
+        const relaysChanged = nextRelays.join(",") !== this.activeRelays.join(",");
+        const p2pChanged = nextP2P !== this.activeP2PEnabled;
+        this.activeRelays = nextRelays;
+        this.activeP2PEnabled = nextP2P;
+        if (!this.destroyed && this.mode !== "off" && (relaysChanged || p2pChanged)) {
+          void this.restart();
+        } else if (!this.destroyed) {
+          this.emitStats();
+        }
+      });
+    }
     void warmupVerifier().catch(() => {});
   }
 
@@ -746,8 +772,10 @@ export class LiveNostrActivityStream {
     }
 
     const useRelays = this.mode === "live" || this.mode === "all";
-    this.activeRelays = settingsStore.getActiveRelays();
-    this.activeP2PEnabled = settingsStore.getState().enableP2P;
+    this.activeRelays = this.options?.relays
+      ? [...this.options.relays]
+      : settingsStore.getActiveRelays();
+    this.activeP2PEnabled = this.options?.enableP2P ?? settingsStore.getState().enableP2P;
     const relays = useRelays ? [...this.activeRelays] : [];
 
     // Graph-aware pre-parse + pre-verification filters: drop out-of-graph relay frames
@@ -755,6 +783,7 @@ export class LiveNostrActivityStream {
     // accepted events still undergo full freestanding WASM signature verification in NostrRuntime.
     const runtime = new NostrRuntime({
       relays,
+      websocketImplementation: this.options?.websocketImplementation,
       beforeParse: (header, rawJson) =>
         isRawEventRelevantToGraph(header, rawJson, this.pubKeyToIndex, this.hiddenPubKeys),
       beforeVerify: (ev) => isEventRelevantToGraph(ev, this.pubKeyToIndex, this.hiddenPubKeys),
@@ -947,6 +976,18 @@ export class LiveNostrActivityStream {
         }
       }
       return;
+    }
+
+    // Live kind 3 (follow list) & kind 10000 (mute list): insert into the social graph
+    if (ev.kind === 3 || ev.kind === 10000) {
+      if (senderIdx >= 0 && typeof ev.created_at === "number" && Array.isArray(ev.tags)) {
+        this.callbacks.onListEvent?.({
+          kind: ev.kind,
+          pubkey: sender,
+          created_at: ev.created_at,
+          tags: ev.tags.filter(Array.isArray).map((t) => [...t]),
+        });
+      }
     }
 
     const category = classifyEventCategory(ev.kind);

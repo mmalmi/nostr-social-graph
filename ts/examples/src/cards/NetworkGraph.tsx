@@ -1,16 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import type { NostrEvent } from "nostr-pubsub";
 import { graphClient } from "../worker/graphClient";
-import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
+import type { GraphDirection, NostrListEvent, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
-import {
-  GLASS_PILL_BASE,
-  GLASS_PILL_IDLE,
-  GlassCheckboxChip,
-  GlassSelect,
-} from "../ui/GlassControls";
+import { GlassCheckboxChip, GlassSelect } from "../ui/GlassControls";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
@@ -156,6 +151,12 @@ const WhisperEventIcon: React.FC<{
           <path d="M11 5a3 3 0 11-6 0 3 3 0 016 0zM2.615 16.428a1.224 1.224 0 01-.569-1.175 6.002 6.002 0 0111.908 0c.058.467-.172.92-.57 1.174A9.953 9.953 0 018 18a9.953 9.953 0 01-5.385-1.572zM16.25 5.75a.75.75 0 00-1.5 0v2h-2a.75.75 0 000 1.5h2v2a.75.75 0 001.5 0v-2h2a.75.75 0 000-1.5h-2v-2z" />
         </svg>
       );
+    case "mute":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: "#fb7185" }} aria-hidden="true">
+          <path d="M10.047 3.062a.75.75 0 01.453.688v12.5a.75.75 0 01-1.264.546L5.203 13H2.667a.75.75 0 01-.7-.48A6.985 6.985 0 011.5 10c0-.887.165-1.737.468-2.52a.75.75 0 01.7-.48h2.535l4.033-3.796a.75.75 0 01.811-.142zM13.78 7.22a.75.75 0 10-1.06 1.06L14.44 10l-1.72 1.72a.75.75 0 101.06 1.06l1.72-1.72 1.72 1.72a.75.75 0 101.06-1.06L16.56 10l1.72-1.72a.75.75 0 10-1.06-1.06L15.5 8.94l-1.72-1.72z" />
+        </svg>
+      );
     case "note":
       return (
         <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: cat.color }} aria-hidden="true">
@@ -266,6 +267,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const liveStickToBottomRef = useRef(true);
   const liveProgrammaticScrollUntilRef = useRef(0);
   const pendingLiveRef = useRef<LiveWhisperItem[]>([]);
+  const pendingLiveListsRef = useRef<Map<string, NostrListEvent>>(new Map());
+  const liveListFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rootPubKeyRef = useRef<string>(rootPubKey.toLowerCase());
+  rootPubKeyRef.current = rootPubKey.toLowerCase();
   const liveOpenedAtRef = useRef<number>(Date.now());
 
   const settings = useAppSettings();
@@ -315,8 +320,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [liveNoteDraft, setLiveNoteDraft] = useState("");
   const [livePostError, setLivePostError] = useState<string | null>(null);
   const liveFeedSeqRef = useRef(0);
-  const [paused, setPaused] = useState(false);
-  const [settled, setSettled] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [fps, setFps] = useState(0);
   const [hasSelection, setHasSelection] = useState(false);
@@ -392,7 +395,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         renderer.setClusters(msg.clusterIds, msg.clusterCount, msg.clusterSizes);
       } else if (msg.type === "positions") {
         renderer.updatePositions(msg.positions);
-        setSettled(msg.settled);
         const pendingCenter = pendingCenterPubKeyRef.current;
         if (pendingCenter && renderer.focusPubKey(pendingCenter)) {
           pendingCenterPubKeyRef.current = null;
@@ -410,6 +412,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     return () => {
       unsubExternalHover();
       ro.disconnect();
+      if (liveListFlushTimerRef.current !== null) {
+        clearTimeout(liveListFlushTimerRef.current);
+        liveListFlushTimerRef.current = null;
+      }
+      pendingLiveListsRef.current.clear();
       liveStreamRef.current?.destroy();
       liveStreamRef.current = null;
       layoutWorker.postMessage({ type: "stop" });
@@ -627,6 +634,26 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             onProfile: (profile) => {
               void graphClient.upsertProfile(profile);
             },
+            onListEvent: (event) => {
+              if (!settingsStore.getState().relayGraphUpdates) return;
+              const key = `${event.kind}:${event.pubkey.toLowerCase()}`;
+              const prev = pendingLiveListsRef.current.get(key);
+              if (!prev || event.created_at > prev.created_at) {
+                pendingLiveListsRef.current.set(key, event);
+              }
+              if (liveListFlushTimerRef.current === null) {
+                liveListFlushTimerRef.current = setTimeout(() => {
+                  liveListFlushTimerRef.current = null;
+                  if (pendingLiveListsRef.current.size === 0) return;
+                  const batch = Array.from(pendingLiveListsRef.current.values());
+                  pendingLiveListsRef.current.clear();
+                  const affectsRoot = batch.some(
+                    (ev) => ev.pubkey.toLowerCase() === rootPubKeyRef.current
+                  );
+                  void graphClient.applyEvents(batch, affectsRoot);
+                }, 250);
+              }
+            },
             onStats: (stats) => setLiveStats(stats),
           });
           liveStreamRef.current = stream;
@@ -647,10 +674,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       cancelled = true;
     };
   }, [ready, effectiveLiveMode]);
-
-  useEffect(() => {
-    layoutWorkerRef.current?.postMessage({ type: "setPaused", paused });
-  }, [paused]);
 
   // Only reset live event history when the root perspective itself changes (never on user selection)
   useEffect(() => {
@@ -674,7 +697,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         rootPubKey.toLowerCase();
     if (!canTryPatch) {
       setExtracting(true);
-      setSettled(false);
       setHasSelection(false);
       setSpotlight(null);
     }
@@ -702,7 +724,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
         const patchPlan = canTryPatch ? rendererRef.current?.patchGraph(payload) ?? null : null;
         if (patchPlan) {
-          setSettled(!patchPlan.hasChanges);
           const distancesCopy = payload.distances.slice();
           const followersCopy = payload.followerCounts.slice();
           const edgesCopy = payload.edges.slice();
@@ -744,7 +765,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           return;
         }
 
-        setSettled(false);
         setHasSelection(false);
         setSpotlight(null);
         rendererRef.current?.clearLiveEffects();
@@ -1052,24 +1072,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onToggle={toggleClusterLabels}
         title="Always display representative user labels on clusters"
       />
-
-      <button
-        type="button"
-        onClick={() => setPaused((v) => !v)}
-        className={`${GLASS_PILL_BASE} ${GLASS_PILL_IDLE}`}
-        title={paused ? "Resume force layout" : "Pause force layout"}
-      >
-        {paused ? (
-          <svg viewBox="0 0 16 16" fill="currentColor" className="w-3 h-3 shrink-0" aria-hidden="true">
-            <path d="M3 3.732a1.5 1.5 0 0 1 2.305-1.265l6.706 4.267a1.5 1.5 0 0 1 0 2.531l-6.706 4.268A1.5 1.5 0 0 1 3 12.267V3.732Z" />
-          </svg>
-        ) : !settled ? (
-          <svg viewBox="0 0 16 16" fill="currentColor" className="w-3 h-3 shrink-0" aria-hidden="true">
-            <path d="M4.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5v-11a.5.5 0 0 0-.5-.5h-2ZM9.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5v-11a.5.5 0 0 0-.5-.5h-2Z" />
-          </svg>
-        ) : null}
-        <span>{paused ? "Play" : settled ? "Settled" : "Pause"}</span>
-      </button>
     </>
   );
 

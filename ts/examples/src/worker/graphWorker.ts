@@ -864,10 +864,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       case "applyEvents": {
         const rootBeforeFollows = graph.followingCountById(graph.getRootId());
-        let changed = false;
-        for (const ev of req.events) {
-          if (graph.applyEvent(ev)) changed = true;
-        }
+        const changed = graph.applyEvents(req.events);
         if (changed) {
           rawCurrentBytes = null;
           versionCounter++;

@@ -13,6 +13,8 @@ import {
   fetchUserLiveFromRelays,
   requestMissingProfiles,
 } from "../examples/src/utils/liveNostr";
+import { LiveNostrActivityStream } from "../examples/src/utils/liveActivityStream";
+import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import { requireValidSignature } from "../src/nostrIdentityJson";
 import type { NostrListEvent, ProfileEntry } from "../examples/src/worker/protocol";
 
@@ -23,6 +25,7 @@ async function startMockRelay(events: readonly unknown[]) {
   if (!address || typeof address === "string") {
     throw new Error("Mock relay did not bind to a TCP port");
   }
+  const receivedFilters: Record<string, unknown>[] = [];
 
   server.on("connection", (socket) => {
     socket.on("message", (raw) => {
@@ -35,6 +38,11 @@ async function startMockRelay(events: readonly unknown[]) {
       if (!Array.isArray(frame)) return;
       if (frame[0] === "REQ" && typeof frame[1] === "string") {
         const subId = frame[1];
+        for (let i = 2; i < frame.length; i++) {
+          if (frame[i] && typeof frame[i] === "object") {
+            receivedFilters.push(frame[i] as Record<string, unknown>);
+          }
+        }
         for (const event of events) {
           socket.send(JSON.stringify(["EVENT", subId, event]));
         }
@@ -45,6 +53,7 @@ async function startMockRelay(events: readonly unknown[]) {
 
   return {
     url: `ws://127.0.0.1:${address.port}`,
+    receivedFilters,
     close: () =>
       new Promise<void>((resolve) => {
         for (const client of server.clients) client.terminate();
@@ -264,6 +273,120 @@ describe("nostr-pubsub WASM verifier integration", () => {
         picture: undefined,
       });
     } finally {
+      await relay.close();
+    }
+  });
+
+  it("subscribes to live kind 3 and kind 10000 events and forwards verified in-graph list updates", async () => {
+    const rootSk = generateSecretKey();
+    const rootPk = getPublicKey(rootSk);
+    const friendSk = generateSecretKey();
+    const friendPk = getPublicKey(friendSk);
+    const newFollowPk = getPublicKey(generateSecretKey());
+    const mutedPk = getPublicKey(generateSecretKey());
+    const strangerSk = generateSecretKey();
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const validFollowList = finalizeEvent(
+      {
+        kind: 3,
+        created_at: nowSec,
+        tags: [["p", newFollowPk]],
+        content: "",
+      },
+      friendSk
+    );
+    const validMuteList = finalizeEvent(
+      {
+        kind: 10000,
+        created_at: nowSec,
+        tags: [["p", mutedPk]],
+        content: "",
+      },
+      rootSk
+    );
+    const forgedFollowList = {
+      ...finalizeEvent(
+        {
+          kind: 3,
+          created_at: nowSec + 5,
+          tags: [["p", mutedPk]],
+          content: "",
+        },
+        friendSk
+      ),
+      sig: "0".repeat(128),
+    };
+    const strangerFollowList = finalizeEvent(
+      {
+        kind: 3,
+        created_at: nowSec,
+        tags: [["p", rootPk]],
+        content: "",
+      },
+      strangerSk
+    );
+
+    const relay = await startMockRelay([
+      forgedFollowList,
+      strangerFollowList,
+      validFollowList,
+      validMuteList,
+    ]);
+    const receivedLists: NostrListEvent[] = [];
+    let mentionCount = 0;
+    const stream = new LiveNostrActivityStream(
+      {
+        onTwinkle: () => {},
+        onMention: () => {
+          mentionCount++;
+        },
+        onListEvent: (ev) => {
+          receivedLists.push(ev);
+        },
+      },
+      {
+        relays: [relay.url],
+        enableP2P: false,
+        websocketImplementation: WebSocket as unknown as typeof globalThis.WebSocket,
+      }
+    );
+
+    try {
+      stream.setGraphIndex([rootPk, friendPk, newFollowPk, mutedPk]);
+      stream.setMode("live");
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = setTimeout(
+          () => reject(new Error(`Timed out waiting for live list events (got ${receivedLists.length})`)),
+          4000
+        );
+        const poll = setInterval(() => {
+          if (receivedLists.length >= 2) {
+            clearInterval(poll);
+            clearTimeout(deadline);
+            resolve();
+          }
+        }, 25);
+      });
+
+      const subscribedKinds = relay.receivedFilters.flatMap((f) =>
+        Array.isArray(f.kinds) ? f.kinds : []
+      );
+      expect(subscribedKinds).toContain(3);
+      expect(subscribedKinds).toContain(10000);
+      expect(mentionCount).toBe(0);
+      expect(receivedLists).toHaveLength(2);
+
+      const graph = CompactSocialGraph.empty(rootPk);
+      graph.applyEvent({ kind: 3, pubkey: rootPk, created_at: nowSec - 10, tags: [["p", friendPk]] });
+      expect(graph.applyEvents(receivedLists)).toBe(true);
+      expect(graph.isFollowing(friendPk, newFollowPk)).toBe(true);
+      expect(graph.getFollowDistance(newFollowPk)).toBe(2);
+      expect(graph.isMuting(rootPk, mutedPk)).toBe(true);
+      expect(graph.isOvermuted(mutedPk)).toBe(true);
+    } finally {
+      stream.destroy();
       await relay.close();
     }
   });

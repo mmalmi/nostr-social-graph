@@ -12,10 +12,13 @@ import {
 } from "../examples/src/graph/palette";
 import {
   buildIrisEventUrl,
+  extractEventActors,
   extractEventPreview,
   isEventRelevantToGraph,
   isRawEventRelevantToGraph,
+  P2P_ALLOWED_KINDS,
   parseBolt11Sats,
+  SOCIAL_LIVE_KINDS,
 } from "../examples/src/utils/liveActivityStream";
 import { CompactSocialGraph, DEFAULT_OVERMUTE_THRESHOLD } from "../examples/src/worker/compactGraph";
 import { computeVoidReturnDirection, type CameraBasis3D } from "../examples/src/graph/webglRenderer";
@@ -212,6 +215,82 @@ describe("live Nostr event preview extraction (iris-social kinds)", () => {
     expect(articleUrl).toMatch(/^https:\/\/social\.iris\.to\/naddr1/);
 
     expect(buildIrisEventUrl({ id: noteId, kind: 3, pubkey: author, tags: [] })).toBeUndefined();
+    expect(buildIrisEventUrl({ id: noteId, kind: 10000, pubkey: author, tags: [] })).toBeUndefined();
+    expect(extractEventPreview({ kind: 3, content: "", tags: [] })).toEqual({
+      kind: 3,
+      icon: "follow",
+      text: "updated follows",
+    });
+    expect(extractEventPreview({ kind: 10000, content: "", tags: [] })).toEqual({
+      kind: 10000,
+      icon: "mute",
+      text: "updated mutes",
+    });
+  });
+
+  it("subscribes to follow and mute list kinds without treating list #p tags as mentions", () => {
+    expect(SOCIAL_LIVE_KINDS).toContain(3);
+    expect(SOCIAL_LIVE_KINDS).toContain(10000);
+    expect(P2P_ALLOWED_KINDS).toContain(3);
+    expect(P2P_ALLOWED_KINDS).toContain(10000);
+
+    const author = "a".repeat(64);
+    const target1 = "b".repeat(64);
+    const target2 = "c".repeat(64);
+    expect(
+      extractEventActors({
+        kind: 3,
+        pubkey: author,
+        tags: [
+          ["p", target1],
+          ["p", target2],
+        ],
+      })
+    ).toEqual({ sender: author, mentions: [] });
+    expect(
+      extractEventActors({
+        kind: 10000,
+        pubkey: author,
+        tags: [
+          ["p", target1],
+          ["p", target2],
+        ],
+      })
+    ).toEqual({ sender: author, mentions: [] });
+  });
+});
+
+describe("CompactSocialGraph batch applyEvents", () => {
+  it("applies batched kind 3 follow and kind 10000 mute updates once while ignoring stale lists", () => {
+    const pk = (n: number) => n.toString(16).padStart(64, "0");
+    const root = pk(1);
+    const friend = pk(2);
+    const friendOfFriend = pk(3);
+    const mutedUser = pk(4);
+
+    const g = CompactSocialGraph.empty(root);
+    expect(
+      g.applyEvents([
+        { kind: 3, pubkey: root, created_at: 200, tags: [["p", friend]] },
+        { kind: 3, pubkey: friend, created_at: 200, tags: [["p", friendOfFriend]] },
+        { kind: 10000, pubkey: root, created_at: 200, tags: [["p", mutedUser]] },
+      ])
+    ).toBe(true);
+
+    expect(g.isFollowing(root, friend)).toBe(true);
+    expect(g.getFollowDistance(friendOfFriend)).toBe(2);
+    expect(g.isMuting(root, mutedUser)).toBe(true);
+    expect(g.isOvermuted(mutedUser)).toBe(true);
+
+    // Older timestamps are rejected without mutating state
+    expect(
+      g.applyEvents([
+        { kind: 3, pubkey: root, created_at: 100, tags: [] },
+        { kind: 10000, pubkey: root, created_at: 100, tags: [] },
+      ])
+    ).toBe(false);
+    expect(g.isFollowing(root, friend)).toBe(true);
+    expect(g.isMuting(root, mutedUser)).toBe(true);
   });
 });
 
