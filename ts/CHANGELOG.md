@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.2.10 - 2026-12-06
+
+- Replace all barrel `nostr-tools` imports in `ts/src` with exact subpath imports (`nostr-tools/pure`, `nostr-tools/nip19`, `nostr-tools/nip44`, `nostr-tools/filter`) to reduce consumer bundle size and avoid pulling unused transport/pool modules.
+- Update dev/examples runtime pins to `nostr-pubsub` 0.5.50, `@hashtree/fips-transport` 0.5.11, and `@iris/identity` 0.5.5.
+
 ## 4.2.9 - 2026-12-06
 
 - Optimize binary codec (`SocialGraphBinary`):
