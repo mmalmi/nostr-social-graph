@@ -81,60 +81,60 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
       className={
         embedded
           ? "flex flex-col gap-4"
-          : "flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
+          : "flex flex-col gap-4 p-5 rounded-2xl border glass-panel"
       }
     >
       <div className="flex flex-row justify-between items-center gap-2">
-        <span className="uppercase text-xs text-base-content/55 font-bold tracking-wider">
+        <span className="uppercase text-[11px] text-slate-400 font-semibold tracking-wider">
           Stored Graph Data
         </span>
-        <span className="badge badge-outline badge-sm">
+        <span className="px-2.5 py-0.5 rounded-full glass-card text-[11px] font-medium text-slate-200">
           {status.datasetLabel}
         </span>
       </div>
 
       {/* Live metrics grid */}
-      <div className="grid grid-cols-2 gap-3 text-sm">
-        <div className="p-3 rounded-xl bg-base-200/70">
-          <div className="text-xs text-base-content/55">Users</div>
-          <div className="text-lg font-bold">
+      <div className="grid grid-cols-2 gap-2.5 text-sm">
+        <div className="p-3 rounded-xl glass-card">
+          <div className="text-xs text-slate-400">Users</div>
+          <div className="text-lg font-bold text-slate-100">
             {status.stats.users.toLocaleString()}
           </div>
           {status.stats.totalIdentities > status.stats.users && (
-            <div className="text-[11px] text-base-content/45">
+            <div className="text-[11px] text-slate-400">
               {status.stats.totalIdentities.toLocaleString()} total IDs
             </div>
           )}
         </div>
 
-        <div className="p-3 rounded-xl bg-base-200/70">
-          <div className="text-xs text-base-content/55">Follow relationships</div>
-          <div className="text-lg font-bold">
+        <div className="p-3 rounded-xl glass-card">
+          <div className="text-xs text-slate-400">Follow relationships</div>
+          <div className="text-lg font-bold text-slate-100">
             {status.stats.follows.toLocaleString()}
           </div>
-          <div className="text-[11px] text-base-content/45">
+          <div className="text-[11px] text-slate-400">
             {status.stats.mutes.toLocaleString()} mutes
           </div>
         </div>
 
-        <div className="p-3 rounded-xl bg-base-200/70">
-          <div className="text-xs text-base-content/55">Indexed profiles</div>
-          <div className="text-lg font-bold">
+        <div className="p-3 rounded-xl glass-card">
+          <div className="text-xs text-slate-400">Indexed profiles</div>
+          <div className="text-lg font-bold text-slate-100">
             {status.profileCount.toLocaleString()}
           </div>
-          <div className="text-[11px] text-base-content/45">
+          <div className="text-[11px] text-slate-400">
             {status.profilesSource === "full" || status.profilesSource === "full-cached"
               ? "Live Hashtree full"
               : "Starter set"}
           </div>
         </div>
 
-        <div className="p-3 rounded-xl bg-base-200/70">
-          <div className="text-xs text-base-content/55">Engine speed</div>
-          <div className="text-lg font-bold">
+        <div className="p-3 rounded-xl glass-card">
+          <div className="text-xs text-slate-400">Engine speed</div>
+          <div className="text-lg font-bold text-slate-100">
             {status.decodeMs > 0 ? `${status.decodeMs} ms` : "—"}
           </div>
-          <div className="text-[11px] text-base-content/45">
+          <div className="text-[11px] text-slate-400">
             {status.datasetBytes > 0 ? formatMB(status.datasetBytes) : ""}
             {status.bfsMs > 0 ? ` · BFS ${status.bfsMs} ms` : ""}
           </div>
@@ -143,7 +143,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
 
       {/* Download / Index progress bar */}
       {status.loading && status.progressStage && (
-        <div className="flex flex-col gap-1.5 p-3 rounded-xl bg-base-200">
+        <div className="flex flex-col gap-1.5 p-3 rounded-xl glass-card">
           <div className="flex items-center justify-between text-xs gap-2">
             <span className="font-medium truncate">{status.progressStage}</span>
             <div className="flex items-center gap-2 shrink-0">
@@ -184,10 +184,8 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
           <button
             type="button"
             disabled={isBusy}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50 ${
-              status.datasetTier === "mobile"
-                ? "bg-violet-500/32 border-violet-400/60 text-white"
-                : "bg-slate-800/60 border-slate-600/55 text-slate-200 hover:bg-slate-700/70"
+            className={`px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer disabled:opacity-50 ${
+              status.datasetTier === "mobile" ? "glass-btn-primary" : "glass-btn"
             }`}
             onClick={() => void runAction("mobile", () => graphClient.loadPreset("mobile"))}
           >
@@ -196,10 +194,8 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
           <button
             type="button"
             disabled={isBusy}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50 ${
-              status.datasetTier === "expanded"
-                ? "bg-violet-500/32 border-violet-400/60 text-white"
-                : "bg-slate-800/60 border-slate-600/55 text-slate-200 hover:bg-slate-700/70"
+            className={`px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer disabled:opacity-50 ${
+              status.datasetTier === "expanded" ? "glass-btn-primary" : "glass-btn"
             }`}
             onClick={() => void runAction("expanded", () => graphClient.loadPreset("expanded"))}
           >
@@ -208,18 +204,18 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         </div>
 
         {/* Full Nostr Graph (as large as possible!) */}
-        <div className="p-3 rounded-xl bg-violet-500/12 border border-violet-400/30 backdrop-blur-md flex flex-col gap-2 mt-1">
+        <div className="p-3 rounded-xl bg-violet-500/15 border border-violet-400/35 flex flex-col gap-2 mt-1">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
-              <div className="text-sm font-semibold">Full Nostr Graph (Live Hashtree)</div>
-              <div className="text-xs text-base-content/65">
+              <div className="text-sm font-semibold text-slate-100">Full Nostr Graph (Live Hashtree)</div>
+              <div className="text-xs text-slate-300/80">
                 ~363k+ users · ~17.4M+ follows ({fullGraphMB}, SHA-256 verified)
               </div>
             </div>
             <button
               type="button"
               disabled={isBusy}
-              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-violet-500/32 hover:bg-violet-500/45 border border-violet-400/60 text-white backdrop-blur-md transition-colors cursor-pointer disabled:opacity-50"
+              className="px-3.5 py-1.5 rounded-full text-xs font-semibold glass-btn-primary cursor-pointer disabled:opacity-50"
               onClick={() =>
                 void runAction("full", () => graphClient.loadFullSnapshot(includeProfiles))
               }
@@ -256,7 +252,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         <button
           type="button"
           disabled={!status.ready || isBusy}
-          className="btn btn-neutral btn-xs rounded-full"
+          className="px-3 py-1.5 rounded-full glass-btn text-xs font-medium cursor-pointer disabled:opacity-50"
           onClick={handleSaveToFile}
         >
           Save .bin
@@ -264,7 +260,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         <button
           type="button"
           disabled={isBusy}
-          className="btn btn-neutral btn-xs rounded-full"
+          className="px-3 py-1.5 rounded-full glass-btn text-xs font-medium cursor-pointer disabled:opacity-50"
           onClick={() => handleFileInput(false)}
         >
           Load .bin
@@ -272,7 +268,7 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         <button
           type="button"
           disabled={!status.ready || isBusy}
-          className="btn btn-neutral btn-xs rounded-full"
+          className="px-3 py-1.5 rounded-full glass-btn text-xs font-medium cursor-pointer disabled:opacity-50"
           onClick={() => handleFileInput(true)}
         >
           Load &amp; merge

@@ -15,7 +15,10 @@ import {
   settingsStore,
 } from "../examples/src/utils/settings";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
-import { planIncrementalGraphPatch } from "../examples/src/graph/webglRenderer";
+import {
+  computeCameraZoomBounds,
+  planIncrementalGraphPatch,
+} from "../examples/src/graph/webglRenderer";
 import {
   clearHoveredGraphUser,
   getHoveredGraphUser,
@@ -324,5 +327,47 @@ describe("hoverHighlight channel", () => {
       unsub();
       clearHoveredGraphUser();
     }
+  });
+});
+
+describe("computeCameraZoomBounds", () => {
+  it("scales 2D/3D zoom-out limits and far clip planes generously for large graphs and wide extents", () => {
+    const medium = computeCameraZoomBounds({
+      nodeCount: 25_000,
+      graphHalfWidth: 1200,
+      graphHalfHeight: 900,
+      graphRadius: 1500,
+      aspect: 16 / 9,
+    });
+    expect(medium.overviewDistance).toBeGreaterThanOrEqual(2000);
+    expect(medium.max2DDistance).toBeGreaterThanOrEqual(medium.overviewDistance * 4);
+    expect(medium.max3DRadius).toBeGreaterThanOrEqual(medium.overviewDistance * 5);
+    expect(medium.perspectiveFar).toBeGreaterThan(medium.max3DRadius * 2);
+
+    // Large 120k/363k graph whose extent far exceeds the old hardcoded 3400 / 4200 clamps
+    const huge = computeCameraZoomBounds({
+      nodeCount: 363_000,
+      graphHalfWidth: 4800,
+      graphHalfHeight: 4200,
+      graphRadius: 6200,
+      aspect: 1.5,
+    });
+    expect(huge.overviewDistance).toBeGreaterThan(9_000);
+    expect(huge.max2DDistance).toBeGreaterThan(45_000);
+    expect(huge.max3DRadius).toBeGreaterThan(55_000);
+    expect(huge.perspectiveFar).toBeGreaterThan(huge.max3DRadius * 2 + 6200);
+
+    // Narrow portrait mobile viewport still fits full graph width cleanly
+    const portrait = computeCameraZoomBounds({
+      nodeCount: 25_000,
+      graphHalfWidth: 1600,
+      graphHalfHeight: 1200,
+      graphRadius: 2000,
+      aspect: 0.5,
+    });
+    const halfH = portrait.overviewDistance * 0.52;
+    const halfW = halfH * 0.5;
+    expect(halfW).toBeGreaterThanOrEqual(1600 * 1.15);
+    expect(portrait.max2DDistance).toBeGreaterThan(portrait.overviewDistance * 4);
   });
 });

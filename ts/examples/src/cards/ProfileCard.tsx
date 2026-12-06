@@ -202,7 +202,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       className={
         embedded
           ? "flex flex-col gap-3 p-4"
-          : "flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
+          : "flex flex-col gap-4 p-5 rounded-2xl border glass-panel"
       }
     >
       <div className="flex flex-row gap-2.5 justify-between items-start min-h-[48px]">

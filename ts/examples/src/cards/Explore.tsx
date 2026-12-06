@@ -289,7 +289,7 @@ const Explore: React.FC<ExploreProps> = ({
       className={
         embedded
           ? "flex flex-col gap-2"
-          : "flex flex-col gap-3 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
+          : "flex flex-col gap-3 p-5 rounded-2xl border glass-panel"
       }
     >
       <div className="flex flex-row justify-between items-center gap-2">

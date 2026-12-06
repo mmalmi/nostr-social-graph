@@ -421,6 +421,43 @@ export function planIncrementalGraphPatch(
   };
 }
 
+export interface CameraZoomBounds {
+  overviewDistance: number;
+  max2DDistance: number;
+  max3DRadius: number;
+  perspectiveFar: number;
+  orthoHalfDepth: number;
+}
+
+export function computeCameraZoomBounds(params: {
+  nodeCount: number;
+  graphHalfWidth: number;
+  graphHalfHeight: number;
+  graphRadius: number;
+  aspect: number;
+}): CameraZoomBounds {
+  const N = Math.max(1, params.nodeCount);
+  const scale = Math.max(1, Math.pow(N / 450, 0.36));
+  const heuristicOverview = 590 * scale;
+  const safeAspect = Math.max(0.4, params.aspect || 1);
+  // 2D ortho maps halfH = distance * 0.52, halfW = halfH * aspect.
+  const fitH = params.graphHalfHeight > 0 ? (params.graphHalfHeight * 1.18) / 0.52 : 0;
+  const fitW = params.graphHalfWidth > 0 ? (params.graphHalfWidth * 1.18) / (0.52 * safeAspect) : 0;
+  const overviewDistance = Math.max(heuristicOverview, fitH, fitW);
+  const extent = Math.max(params.graphRadius, params.graphHalfWidth, params.graphHalfHeight, 300);
+  const max2DDistance = Math.max(12_000, overviewDistance * 5.0, extent * 8.0);
+  const max3DRadius = Math.max(16_000, overviewDistance * 6.0, extent * 10.0);
+  const perspectiveFar = Math.max(24_000, max3DRadius * 2.5 + extent * 2.0);
+  const orthoHalfDepth = Math.max(4_000, extent * 2.5);
+  return {
+    overviewDistance,
+    max2DDistance,
+    max3DRadius,
+    perspectiveFar,
+    orthoHalfDepth,
+  };
+}
+
 function colorForDistance(d: number): [number, number, number] {
   return DISTANCE_PALETTE_RGB[Math.min(d, DISTANCE_PALETTE_RGB.length - 1)];
 }
@@ -1003,6 +1040,12 @@ export class NetworkGraphRenderer {
   private screenR: Float32Array = new Float32Array(0);
   private rawScreenR: Float32Array = new Float32Array(0);
   private defaultDistance = 520;
+  private graphCenterX = 0;
+  private graphCenterY = 0;
+  private graphCenterZ = 0;
+  private graphHalfWidth = 0;
+  private graphHalfHeight = 0;
+  private graphRadius = 0;
   private topLabelIndices: number[] = [];
   private clusterRepIndices: number[] = [];
   private topAvatarIndices: number[] = [];
@@ -1363,8 +1406,14 @@ export class NetworkGraphRenderer {
       }
     }
 
-    // Fit camera cleanly to graph size with breathing margin around all 10 clusters
+    // Fit camera cleanly to graph size with breathing margin around all clusters
     const scale = Math.max(1, Math.pow(N / 450, 0.36));
+    this.graphCenterX = 0;
+    this.graphCenterY = 0;
+    this.graphCenterZ = 0;
+    this.graphHalfWidth = 0;
+    this.graphHalfHeight = 0;
+    this.graphRadius = 0;
     this.defaultDistance = 590 * scale;
     this.distance = this.defaultDistance;
     this.goalDistance = this.distance;
@@ -1570,6 +1619,9 @@ export class NetworkGraphRenderer {
       }
     }
 
+    const scale = Math.max(1, Math.pow(Math.max(1, N) / 450, 0.36));
+    this.defaultDistance = 590 * scale;
+    this.recomputeGraphBounds();
     this.syncEdgeGeometry();
     this.gpuBuffersDirty = true;
     this.labelsDirty = true;
@@ -1830,9 +1882,60 @@ export class NetworkGraphRenderer {
     return true;
   }
 
+  private recomputeGraphBounds(): void {
+    const N = this.data?.nodeCount ?? 0;
+    if (N === 0 || this.positions.length < N * 3) {
+      this.graphCenterX = 0;
+      this.graphCenterY = 0;
+      this.graphCenterZ = 0;
+      this.graphHalfWidth = 0;
+      this.graphHalfHeight = 0;
+      this.graphRadius = 0;
+      return;
+    }
+    const pos = this.positions;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let maxR2 = 0;
+    for (let i = 0; i < N; i++) {
+      const x = pos[i * 3];
+      const y = pos[i * 3 + 1];
+      const z = this.is3D ? pos[i * 3 + 2] : 0;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+      const r2 = x * x + y * y + z * z;
+      if (r2 > maxR2) maxR2 = r2;
+    }
+    this.graphCenterX = (minX + maxX) * 0.5;
+    this.graphCenterY = (minY + maxY) * 0.5;
+    this.graphCenterZ = this.is3D ? (minZ + maxZ) * 0.5 : 0;
+    this.graphHalfWidth = (maxX - minX) * 0.5;
+    this.graphHalfHeight = (maxY - minY) * 0.5;
+    this.graphRadius = Math.sqrt(maxR2);
+  }
+
+  private getCameraBounds(): CameraZoomBounds {
+    return computeCameraZoomBounds({
+      nodeCount: this.data?.nodeCount ?? 500,
+      graphHalfWidth: this.graphHalfWidth,
+      graphHalfHeight: this.graphHalfHeight,
+      graphRadius: this.graphRadius,
+      aspect: this.width / Math.max(1, this.height),
+    });
+  }
+
   updatePositions(positions: Float32Array): void {
     if (!this.data || positions.length !== this.data.nodeCount * 3) return;
     this.positions = positions;
+    this.recomputeGraphBounds();
     this.syncEdgeGeometry();
     this.rebuildHaloGeometry();
     this.gpuBuffersDirty = true;
@@ -1868,18 +1971,19 @@ export class NetworkGraphRenderer {
       this.goalPitch = 0;
     } else {
       // Return cleanly to 2D ortho map centered near what the 3D cockpit was looking at
+      const { max2DDistance } = this.getCameraBounds();
       const { fx, fy, fz } = this.getCameraBasis();
       const tPlane = Math.abs(fz) > 0.15 ? -this.camZ / fz : 0;
-      if (tPlane > 20 && tPlane < 3200) {
+      if (tPlane > 20 && tPlane < max2DDistance) {
         this.targetX = this.camX + fx * tPlane;
         this.targetY = this.camY + fy * tPlane;
-        this.distance = Math.max(40, Math.min(2800, tPlane));
+        this.distance = Math.max(40, Math.min(max2DDistance, tPlane));
       } else {
         this.targetX = this.camX;
         this.targetY = this.camY;
         this.distance = Math.max(
           80,
-          Math.min(2800, Math.hypot(this.camX, this.camY, this.camZ) || this.defaultDistance)
+          Math.min(max2DDistance, Math.hypot(this.camX, this.camY, this.camZ) || this.defaultDistance)
         );
       }
       this.targetZ = 0;
@@ -2356,16 +2460,14 @@ export class NetworkGraphRenderer {
   }
 
   resetCamera(): void {
-    const N = this.data?.nodeCount ?? 500;
-    const scale = Math.max(1, Math.pow(N / 450, 0.36));
-    const overviewDist = 590 * scale;
-    this.goalTargetX = 0;
-    this.goalTargetY = 0;
-    this.goalTargetZ = 0;
-    this.goalDistance = overviewDist;
-    this.goalCamX = 0;
-    this.goalCamY = 0;
-    this.goalCamZ = overviewDist * 1.04;
+    const { overviewDistance } = this.getCameraBounds();
+    this.goalTargetX = this.graphCenterX;
+    this.goalTargetY = this.graphCenterY;
+    this.goalTargetZ = this.is3D ? this.graphCenterZ : 0;
+    this.goalDistance = overviewDistance;
+    this.goalCamX = this.graphCenterX;
+    this.goalCamY = this.graphCenterY;
+    this.goalCamZ = this.graphCenterZ + overviewDistance * 1.04;
     this.goalYaw = 0;
     this.goalPitch = 0;
     this.animatingCamera = true;
@@ -2373,18 +2475,20 @@ export class NetworkGraphRenderer {
 
   zoomBy(factor: number, smooth = true): void {
     this.autoRotate = false;
+    const { max2DDistance, max3DRadius } = this.getCameraBounds();
     if (this.is3D) {
+      const refCap = max3DRadius * 0.75;
       if (!smooth) {
         this.animatingCamera = false;
         const { fx, fy, fz } = this.getCameraBasis();
-        const refDist = Math.max(120, Math.min(2500, Math.hypot(this.camX, this.camY, this.camZ)));
+        const refDist = Math.max(120, Math.min(refCap, Math.hypot(this.camX, this.camY, this.camZ)));
         const step = (1 - factor) * refDist * 0.9;
         this.camX += fx * step;
         this.camY += fy * step;
         this.camZ += fz * step;
         const r = Math.hypot(this.camX, this.camY, this.camZ);
-        if (r > 4200) {
-          const clamp = 4200 / r;
+        if (r > max3DRadius) {
+          const clamp = max3DRadius / r;
           this.camX *= clamp;
           this.camY *= clamp;
           this.camZ *= clamp;
@@ -2400,15 +2504,15 @@ export class NetworkGraphRenderer {
         const { fx, fy, fz } = this.getCameraBasis();
         const refDist = Math.max(
           120,
-          Math.min(2500, Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ))
+          Math.min(refCap, Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ))
         );
         const step = (1 - factor) * refDist * 0.9;
         this.goalCamX += fx * step;
         this.goalCamY += fy * step;
         this.goalCamZ += fz * step;
         const r = Math.hypot(this.goalCamX, this.goalCamY, this.goalCamZ);
-        if (r > 4200) {
-          const clamp = 4200 / r;
+        if (r > max3DRadius) {
+          const clamp = max3DRadius / r;
           this.goalCamX *= clamp;
           this.goalCamY *= clamp;
           this.goalCamZ *= clamp;
@@ -2417,7 +2521,7 @@ export class NetworkGraphRenderer {
       }
     } else if (!smooth) {
       this.animatingCamera = false;
-      this.distance = Math.max(25, Math.min(3400, this.distance * factor));
+      this.distance = Math.max(25, Math.min(max2DDistance, this.distance * factor));
     } else {
       if (!this.animatingCamera) {
         this.goalTargetX = this.targetX;
@@ -2425,7 +2529,7 @@ export class NetworkGraphRenderer {
         this.goalTargetZ = this.targetZ;
         this.goalDistance = this.distance;
       }
-      this.goalDistance = Math.max(25, Math.min(3400, this.goalDistance * factor));
+      this.goalDistance = Math.max(25, Math.min(max2DDistance, this.goalDistance * factor));
       this.animatingCamera = true;
     }
     this.labelsDirty = true;
@@ -2830,8 +2934,11 @@ export class NetworkGraphRenderer {
     }
 
     const aspect = this.width / Math.max(1, this.height);
+    const { perspectiveFar, orthoHalfDepth } = this.getCameraBounds();
     if (this.is3D) {
-      mat4Perspective(this.projMat, Math.PI / 3.4, aspect, 2, 9000);
+      const camDist = Math.hypot(this.camX, this.camY, this.camZ);
+      const near = Math.max(2, camDist * 0.0004);
+      mat4Perspective(this.projMat, Math.PI / 3.4, aspect, near, perspectiveFar);
       const { fx, fy, fz } = this.getCameraBasis();
       mat4LookAt(
         this.viewMat,
@@ -2852,8 +2959,8 @@ export class NetworkGraphRenderer {
         this.targetX + halfW,
         this.targetY - halfH,
         this.targetY + halfH,
-        -2000,
-        2000
+        -orthoHalfDepth,
+        orthoHalfDepth
       );
       this.mvpMat.set(this.projMat);
     }
@@ -4451,6 +4558,7 @@ export class NetworkGraphRenderer {
     let goalVy = 0;
     let goalVz = 0;
 
+    const { max2DDistance, max3DRadius } = this.getCameraBounds();
     if (this.is3D) {
       // Free-fly spaceship controls: W/S fly forward/back along look ray, A/D strafe, Q/E vertical
       let fwd = moveForwardOrUp - zoomDir;
@@ -4462,7 +4570,10 @@ export class NetworkGraphRenderer {
         str /= len;
         up /= len;
         const flySpeed =
-          Math.max(190, Math.min(1800, Math.hypot(this.camX, this.camY, this.camZ) * 0.72)) * boost;
+          Math.max(
+            190,
+            Math.min(max3DRadius * 0.65, Math.hypot(this.camX, this.camY, this.camZ) * 0.72)
+          ) * boost;
         const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
         goalVx = (fx * fwd + rx * str + ux * up) * flySpeed;
         goalVy = (fy * fwd + ry * str + uy * up) * flySpeed;
@@ -4481,8 +4592,8 @@ export class NetworkGraphRenderer {
         this.camY += this.panVelY * stepDt;
         this.camZ += this.panVelZ * stepDt;
         const r = Math.hypot(this.camX, this.camY, this.camZ);
-        if (r > 4200) {
-          const clamp = 4200 / r;
+        if (r > max3DRadius) {
+          const clamp = max3DRadius / r;
           this.camX *= clamp;
           this.camY *= clamp;
           this.camZ *= clamp;
@@ -4515,7 +4626,7 @@ export class NetworkGraphRenderer {
 
     if (zoomDir !== 0) {
       const factor = Math.exp(zoomDir * 1.45 * boost * Math.min(dtSec, 0.08));
-      this.distance = Math.max(25, Math.min(3400, this.distance * factor));
+      this.distance = Math.max(25, Math.min(max2DDistance, this.distance * factor));
     }
 
     const velMag = Math.hypot(this.panVelX, this.panVelY);
@@ -4670,7 +4781,8 @@ export class NetworkGraphRenderer {
             const worldX = this.targetX + ndcX * oldHalfW;
             const worldY = this.targetY + ndcY * oldHalfH;
 
-            this.distance = Math.max(25, Math.min(3400, this.distance * factor));
+            const { max2DDistance } = this.getCameraBounds();
+            this.distance = Math.max(25, Math.min(max2DDistance, this.distance * factor));
 
             const newHalfH = this.distance * 0.52;
             const newHalfW = newHalfH * aspect;
@@ -4714,8 +4826,10 @@ export class NetworkGraphRenderer {
           this.targetY += dy * unitsPerPx;
         } else if (this.dragButton === 2 || e.shiftKey) {
           // 3D cockpit strafe (right-drag or Shift+drag)
+          const { max3DRadius } = this.getCameraBounds();
           const strafeScale =
-            Math.max(140, Math.min(2400, Math.hypot(this.camX, this.camY, this.camZ))) * 0.0014;
+            Math.max(140, Math.min(max3DRadius * 0.75, Math.hypot(this.camX, this.camY, this.camZ))) *
+            0.0014;
           const { rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
           this.camX += (-rx * dx + ux * dy) * strafeScale;
           this.camY += (-ry * dx + uy * dy) * strafeScale;
@@ -4910,6 +5024,7 @@ export class NetworkGraphRenderer {
       const ndcX = (px / Math.max(1, this.width)) * 2 - 1;
       const ndcY = 1 - (py / Math.max(1, this.height)) * 2;
 
+      const { max2DDistance, max3DRadius } = this.getCameraBounds();
       if (this.is3D) {
         // 3D Free-fly: scroll flies camera forward/backward along the cursor ray with no center wall!
         const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
@@ -4922,14 +5037,17 @@ export class NetworkGraphRenderer {
         rayY /= rLen;
         rayZ /= rLen;
 
-        const refDist = Math.max(145, Math.min(2500, Math.hypot(this.camX, this.camY, this.camZ)));
+        const refDist = Math.max(
+          145,
+          Math.min(max3DRadius * 0.75, Math.hypot(this.camX, this.camY, this.camZ))
+        );
         const step = -e.deltaY * 0.0012 * refDist;
         this.camX += rayX * step;
         this.camY += rayY * step;
         this.camZ += rayZ * step;
         const r = Math.hypot(this.camX, this.camY, this.camZ);
-        if (r > 4200) {
-          const clamp = 4200 / r;
+        if (r > max3DRadius) {
+          const clamp = max3DRadius / r;
           this.camX *= clamp;
           this.camY *= clamp;
           this.camZ *= clamp;
@@ -4942,7 +5060,7 @@ export class NetworkGraphRenderer {
         const worldY = this.targetY + ndcY * oldHalfH;
 
         const factor = Math.exp(e.deltaY * 0.0012);
-        this.distance = Math.max(25, Math.min(3400, this.distance * factor));
+        this.distance = Math.max(25, Math.min(max2DDistance, this.distance * factor));
 
         const newHalfH = this.distance * 0.52;
         const newHalfW = newHalfH * aspect;

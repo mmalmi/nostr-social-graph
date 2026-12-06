@@ -913,7 +913,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       {/* Loading / subgraph building indicator */}
       {(!ready || extracting) && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/55 pointer-events-none">
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#0e1322]/92 border border-slate-700/80 text-xs text-slate-200 shadow-xl backdrop-blur-md">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-full border glass-popover text-xs text-slate-200">
             <span className="loading loading-spinner loading-xs text-violet-400" />
             <span>{!ready ? "Loading graph…" : "Building subgraph…"}</span>
           </div>
@@ -923,7 +923,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       {/* Empty-graph recovery */}
       {isEmptyGraph && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/75 p-4">
-          <div className="max-w-sm rounded-2xl bg-[#0e1322]/95 border border-slate-700/90 p-5 text-center shadow-2xl backdrop-blur-xl flex flex-col items-center gap-3">
+          <div className="max-w-sm rounded-2xl border glass-popover p-5 text-center flex flex-col items-center gap-3">
             <div className="text-sm font-semibold text-white">
               No follows found for this perspective
             </div>
@@ -935,7 +935,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               <button
                 type="button"
                 onClick={onResetToDefault}
-                className="px-4 py-2 rounded-full bg-violet-500/32 hover:bg-violet-500/44 border border-violet-400/60 text-white text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer"
               >
                 Reset to default graph
               </button>
@@ -956,10 +956,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           }`}
         >
           <div
-            className={`w-full overflow-hidden border shadow-xl backdrop-blur-xl transition-colors ${
-              liveActive && liveFeedOpen
-                ? "rounded-2xl bg-[#0c1120]/76 border-slate-600/55"
-                : "rounded-full bg-[#0e1322]/70 border-slate-600/50"
+            className={`w-full overflow-hidden border glass-control transition-colors ${
+              liveActive && liveFeedOpen ? "rounded-2xl" : "rounded-full"
             }`}
           >
             {/* Card heading / collapse toggle (closing pauses live subscriptions) */}
@@ -1141,7 +1139,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       {/* Click-spotlight directed connection summary pill */}
       {spotlight && !isEmptyGraph && (
         <div
-          className={`${hideOnMobileSheet} absolute bottom-11 left-3 md:left-4 z-20 flex-wrap items-center gap-2.5 rounded-2xl bg-[#0d1220]/84 border border-slate-600/60 px-3 py-2 text-xs shadow-2xl backdrop-blur-xl max-w-[calc(100%-5rem)]`}
+          className={`${hideOnMobileSheet} absolute bottom-11 left-3 md:left-4 z-20 flex-wrap items-center gap-2.5 rounded-2xl border glass-panel px-3 py-2 text-xs max-w-[calc(100%-5rem)]`}
         >
           <Avatar
             width={26}
@@ -1192,10 +1190,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               type="button"
               disabled={spotlight.followingCount === 0}
               onClick={() => onViewAsUser(spotlight.pubKey)}
-              className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium backdrop-blur-md transition-colors ${
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
                 spotlight.followingCount > 0
-                  ? "bg-violet-500/32 hover:bg-violet-500/45 border-violet-400/55 text-white cursor-pointer"
-                  : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
+                  ? "glass-btn-primary cursor-pointer"
+                  : "border border-slate-700/55 bg-slate-800/45 text-slate-400 opacity-60 cursor-not-allowed"
               }`}
               title={
                 spotlight.followingCount > 0
@@ -1228,7 +1226,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               : "flex bottom-11"
         }`}
       >
-        <div className="flex flex-col rounded-2xl bg-[#0e1322]/72 border border-slate-600/55 shadow-xl backdrop-blur-xl overflow-hidden">
+        <div className="flex flex-col rounded-2xl border glass-control overflow-hidden">
           <button
             type="button"
             onClick={() => rendererRef.current?.zoomBy(0.68)}
@@ -1261,7 +1259,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         <button
           type="button"
           onClick={() => rendererRef.current?.resetCamera()}
-          className="w-10 h-10 rounded-full bg-[#0e1322]/72 border border-slate-600/55 shadow-xl backdrop-blur-xl flex items-center justify-center text-slate-200 hover:text-white hover:bg-slate-700/60 transition-colors cursor-pointer"
+          className="w-10 h-10 rounded-full border glass-control glass-control-interactive flex items-center justify-center text-slate-200 hover:text-white transition-colors cursor-pointer"
           aria-label="Fit graph to view"
           title="Recenter & fit graph"
         >
@@ -1279,7 +1277,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       <div
         className={`${hideOnMobileSheet} pointer-events-none absolute bottom-2.5 left-3 md:left-4 right-3 md:right-4 z-10 items-center justify-between gap-2 text-[11px] text-slate-400`}
       >
-        <div className="bg-[#0c1120]/80 px-2.5 py-1 rounded-full border border-slate-800/80 backdrop-blur-sm truncate">
+        <div className="glass-control border border-slate-700/55 px-2.5 py-1 rounded-full truncate">
           {meta.nodeCount.toLocaleString()} stars · {formatCompact(meta.edgeCount)} links
           {colorMode === "clusters" && clusterCount > 1 ? ` · ${clusterCount} clusters` : ""}
           {liveActive && liveStats
@@ -1289,7 +1287,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             : ""}
           {fps > 0 ? ` · ${fps} fps` : ""}
         </div>
-        <div className="hidden lg:block bg-[#0c1120]/80 px-2.5 py-1 rounded-full border border-slate-800/80 backdrop-blur-sm shrink-0">
+        <div className="hidden lg:block glass-control border border-slate-700/55 px-2.5 py-1 rounded-full shrink-0">
           {spotlight
             ? "Click again to zoom · Esc to clear"
             : hasSelection

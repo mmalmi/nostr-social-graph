@@ -28,7 +28,7 @@ interface SettingsPanelProps {
 }
 
 const SECTION_BOX =
-  "rounded-2xl bg-slate-900/55 border border-slate-700/60 divide-y divide-slate-800/80 overflow-hidden";
+  "rounded-2xl glass-card divide-y divide-slate-800/75 overflow-hidden";
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   auth,
@@ -341,12 +341,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   setRelayError(null);
                 }}
                 placeholder="wss://relay.example"
-                className="min-w-0 flex-1 rounded-full bg-slate-950/75 border border-slate-700/70 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400/70"
+                className="min-w-0 flex-1 rounded-full glass-input px-3 py-1.5 text-xs placeholder:text-slate-500"
               />
               <button
                 type="submit"
                 data-testid="settings-relay-add"
-                className="px-3 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/55 text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer shrink-0"
               >
                 Add
               </button>
@@ -356,7 +356,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   settingsStore.resetRelays();
                   setRelayError(null);
                 }}
-                className="px-2.5 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/70 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+                className="px-2.5 py-1.5 rounded-full glass-btn text-xs font-medium cursor-pointer shrink-0"
               >
                 Reset
               </button>

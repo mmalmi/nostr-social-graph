@@ -2,13 +2,12 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export const GLASS_PILL_BASE =
-  "shrink-0 whitespace-nowrap h-9 md:h-11 px-3.5 rounded-full text-xs font-medium border shadow-xl backdrop-blur-xl transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 select-none";
+  "shrink-0 whitespace-nowrap h-9 md:h-11 px-3.5 rounded-full text-xs font-medium border transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 select-none";
 
 export const GLASS_PILL_IDLE =
-  "bg-transparent border-slate-600/55 text-slate-200 hover:bg-slate-800/75 hover:border-slate-500/70 hover:text-white";
+  "glass-control glass-control-interactive text-slate-200 hover:text-white";
 
-export const GLASS_PILL_OPEN =
-  "bg-violet-500/20 border-violet-400/60 text-white";
+export const GLASS_PILL_OPEN = "glass-control-active";
 
 export interface GlassSelectOption<T extends string | number> {
   value: T;
@@ -135,7 +134,7 @@ export function GlassSelect<T extends string | number>({
               left: menuPos.left,
               minWidth: menuPos.minWidth,
             }}
-            className="fixed z-50 rounded-2xl bg-[#0e1322]/90 border border-slate-600/60 shadow-2xl backdrop-blur-2xl p-1.5 flex flex-col gap-0.5 text-slate-100"
+            className="fixed z-50 rounded-2xl border glass-popover p-1.5 flex flex-col gap-0.5 text-slate-100"
           >
             {options.map((opt) => {
               const selected = opt.value === value;
@@ -210,7 +209,7 @@ export const GlassCheckboxChip: React.FC<GlassCheckboxChipProps> = ({
     title={title}
     className={`${GLASS_PILL_BASE} ${
       checked
-        ? "bg-transparent border-slate-500/65 text-slate-100 hover:bg-slate-800/75 hover:border-slate-400/75 hover:text-white"
+        ? "glass-control glass-control-interactive text-slate-100 hover:text-white"
         : GLASS_PILL_IDLE
     }`}
   >

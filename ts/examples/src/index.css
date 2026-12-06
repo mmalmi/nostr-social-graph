@@ -2,6 +2,126 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --app-bg: #090b13;
+  --app-fg: #f1f5f9;
+  --glass-bg: rgba(11, 16, 30, 0.62);
+  --glass-bg-elevated: rgba(12, 17, 32, 0.78);
+  --glass-bg-control: rgba(11, 16, 30, 0.2);
+  --glass-bg-card: rgba(15, 23, 42, 0.36);
+  --glass-bg-input: rgba(9, 13, 24, 0.52);
+  --glass-bg-hover: rgba(30, 41, 59, 0.58);
+  --glass-bg-accent: rgba(139, 92, 246, 0.24);
+  --glass-bg-accent-hover: rgba(139, 92, 246, 0.36);
+  --glass-border: rgba(100, 116, 139, 0.48);
+  --glass-border-subtle: rgba(71, 85, 105, 0.44);
+  --glass-border-hover: rgba(148, 163, 184, 0.62);
+  --glass-border-accent: rgba(167, 139, 250, 0.62);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --glass-shadow: 0 22px 48px rgba(0, 0, 0, 0.48);
+  --glass-shadow-sm: 0 12px 28px rgba(0, 0, 0, 0.36);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    background-color: var(--app-bg);
+    color: var(--app-fg);
+  }
+}
+
+@layer components {
+  /* Default floating frosted-glass panel (menu, profile, viewing-as sheet) */
+  .glass-panel {
+    background-color: var(--glass-bg);
+    border-color: var(--glass-border);
+    backdrop-filter: blur(24px) saturate(145%);
+    -webkit-backdrop-filter: blur(24px) saturate(145%);
+    box-shadow: var(--glass-highlight), var(--glass-shadow);
+  }
+
+  /* Elevated glass for dropdowns, search results, and modals */
+  .glass-popover {
+    background-color: var(--glass-bg-elevated);
+    border-color: var(--glass-border);
+    backdrop-filter: blur(24px) saturate(145%);
+    -webkit-backdrop-filter: blur(24px) saturate(145%);
+    box-shadow: var(--glass-highlight), var(--glass-shadow);
+  }
+
+  /* Airy frosted-glass controls floating over the graph canvas */
+  .glass-control {
+    background-color: var(--glass-bg-control);
+    border-color: var(--glass-border);
+    backdrop-filter: blur(20px) saturate(135%);
+    -webkit-backdrop-filter: blur(20px) saturate(135%);
+    box-shadow: var(--glass-highlight), var(--glass-shadow-sm);
+  }
+
+  .glass-control-interactive:hover {
+    background-color: var(--glass-bg-hover);
+    border-color: var(--glass-border-hover);
+  }
+
+  .glass-control-active {
+    background-color: var(--glass-bg-accent);
+    border-color: var(--glass-border-accent);
+    color: #ffffff;
+    backdrop-filter: blur(20px) saturate(140%);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    box-shadow: var(--glass-highlight), var(--glass-shadow-sm);
+  }
+
+  /* Nested grouped section / tile inside a glass panel */
+  .glass-card {
+    background-color: var(--glass-bg-card);
+    border: 1px solid var(--glass-border-subtle);
+    box-shadow: var(--glass-highlight);
+  }
+
+  /* Glass pill buttons and text inputs */
+  .glass-btn {
+    background-color: rgba(30, 41, 59, 0.5);
+    border: 1px solid var(--glass-border);
+    color: #e2e8f0;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .glass-btn:hover:not(:disabled) {
+    background-color: rgba(51, 65, 85, 0.68);
+    border-color: var(--glass-border-hover);
+    color: #ffffff;
+  }
+
+  .glass-btn-primary {
+    background-color: var(--glass-bg-accent);
+    border: 1px solid var(--glass-border-accent);
+    color: #ffffff;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .glass-btn-primary:hover:not(:disabled) {
+    background-color: var(--glass-bg-accent-hover);
+  }
+
+  .glass-input {
+    background-color: var(--glass-bg-input);
+    border: 1px solid var(--glass-border);
+    color: #f1f5f9;
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .glass-input:focus {
+    outline: none;
+    border-color: rgba(167, 139, 250, 0.75);
+  }
+}
+
 .no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;

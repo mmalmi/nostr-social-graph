@@ -139,18 +139,19 @@ function SearchBox({
 
   return (
     <div ref={containerRef} className="relative w-full pointer-events-auto">
-      <div className="flex items-center gap-1.5 h-10 md:h-11 rounded-full bg-[#0e1322]/74 border border-slate-600/55 shadow-xl backdrop-blur-xl px-1.5 focus-within:border-violet-400/70 transition-colors">
+      <div className="flex items-center gap-1.5 h-10 md:h-11 rounded-full border glass-control px-1.5 focus-within:border-violet-400/70 transition-colors">
         {onToggleMenu && (
           <button
             type="button"
+            data-testid="topbar-menu-btn"
             onClick={onToggleMenu}
             className={`inline-flex items-center justify-center w-8 h-8 md:w-9 md:h-9 rounded-full shrink-0 transition-colors cursor-pointer ${
               menuOpen
                 ? "bg-violet-500/30 text-violet-100"
                 : "text-slate-300 hover:bg-slate-700/60 hover:text-white"
             }`}
-            aria-label={menuOpen ? "Close menu" : "Explore and dataset menu"}
-            title={menuOpen ? "Close menu" : "Explore & dataset stats"}
+            aria-label={menuOpen ? "Close menu" : "Open menu"}
+            title={menuOpen ? "Close menu" : "Menu"}
           >
             {menuOpen ? (
               <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
@@ -203,7 +204,7 @@ function SearchBox({
       </div>
 
       {searchResults.length > 0 && (
-        <ul className="absolute left-0 right-0 top-full mt-2 rounded-2xl bg-[#0e1322]/88 border border-slate-600/60 shadow-2xl backdrop-blur-xl z-50 p-1.5 max-h-[min(60dvh,420px)] overflow-y-auto flex flex-col gap-0.5">
+        <ul className="absolute left-0 right-0 top-full mt-2 rounded-2xl border glass-popover z-50 p-1.5 max-h-[min(60dvh,420px)] overflow-y-auto flex flex-col gap-0.5">
           {searchResults.map((result, index) => (
             <li
               key={result.pubKey}

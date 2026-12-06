@@ -7,6 +7,7 @@ import ProfileCard from "./cards/ProfileCard";
 import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
 import { SettingsPanel } from "./cards/SettingsPanel";
+import { AboutPanel } from "./cards/AboutPanel";
 import { Avatar } from "./ui/Avatar";
 import { UserName } from "./ui/UserName";
 import { SignInModal, type SignInModalMode } from "./ui/SignInModal";
@@ -53,7 +54,13 @@ function decodeRouteUser(param?: string): string | null {
 }
 
 type PanelMode = "none" | "profile" | "menu" | "root";
-type MenuTab = "settings" | "data" | "explore";
+type MenuPage = "root" | "settings" | "data" | "about";
+
+const MENU_PAGE_TITLES: Record<Exclude<MenuPage, "root">, string> = {
+  settings: "Settings",
+  data: "Data",
+  about: "About",
+};
 
 function extractFollowedSetFromEvent(event: NostrEvent | null): Set<string> {
   const out = new Set<string>();
@@ -106,7 +113,7 @@ const Main = () => {
   );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);
-  const [menuTab, setMenuTab] = useState<MenuTab>("settings");
+  const [menuPage, setMenuPage] = useState<MenuPage>("root");
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const [sheetDragging, setSheetDragging] = useState(false);
@@ -439,8 +446,14 @@ const Main = () => {
     setPanelMode((prev) => {
       if (prev === "menu") return "none";
       setSheetExpanded(false);
+      setMenuPage("root");
       return "menu";
     });
+  }, []);
+
+  const navigateMenuPage = useCallback((next: MenuPage) => {
+    setMenuPage(next);
+    sheetBodyRef.current?.scrollTo({ top: 0 });
   }, []);
 
   const handleRootAvatarClick = useCallback(() => {
@@ -655,7 +668,7 @@ const Main = () => {
           type="button"
           data-testid="topbar-sign-in"
           onClick={() => openSignInModal("create-profile")}
-          className="pointer-events-auto inline-flex items-center justify-center h-10 md:h-11 px-3.5 rounded-full text-xs font-semibold border border-violet-400/55 bg-violet-500/20 hover:bg-violet-500/30 text-violet-100 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer whitespace-nowrap"
+          className="pointer-events-auto inline-flex items-center justify-center h-10 md:h-11 px-3.5 rounded-full text-xs font-semibold border glass-control-active hover:brightness-110 transition cursor-pointer whitespace-nowrap"
         >
           Sign in
         </button>
@@ -664,7 +677,7 @@ const Main = () => {
           type="button"
           data-testid="topbar-account-btn"
           onClick={() => openSignInModal("account")}
-          className="pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border border-violet-400/50 bg-violet-500/15 hover:bg-violet-500/25 shadow-xl backdrop-blur-xl transition-colors cursor-pointer text-left"
+          className="pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border glass-control-active hover:brightness-110 transition cursor-pointer text-left"
           title="Signed-in account — manage or sign out"
           aria-label="Manage signed-in account"
         >
@@ -698,10 +711,10 @@ const Main = () => {
         type="button"
         onClick={handleRootAvatarClick}
         aria-expanded={rootCardOpen || panelMode === "root"}
-        className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border shadow-xl backdrop-blur-xl px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left ${
+        className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left ${
           rootCardOpen || panelMode === "root"
-            ? "bg-violet-500/20 border-violet-400/60"
-            : "bg-transparent border-slate-600/55 hover:bg-slate-800/75 hover:border-slate-500/70"
+            ? "glass-control-active"
+            : "glass-control glass-control-interactive"
         }`}
         title={
           viewingAsSignedIn && canWrite
@@ -931,10 +944,12 @@ const Main = () => {
               ? "Profile details"
               : panelMode === "root"
                 ? "Viewing as follow distances"
-                : "Explore and dataset menu"
+                : menuPage === "root"
+                  ? "Menu"
+                  : MENU_PAGE_TITLES[menuPage]
           }
           style={sheetDragY !== 0 ? { transform: `translateY(${Math.round(sheetDragY)}px)` } : undefined}
-          className={`fixed z-30 flex flex-col bg-[#0d1220]/85 border-slate-600/55 backdrop-blur-2xl overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t shadow-[0_-14px_40px_rgba(0,0,0,0.68)] pb-[env(safe-area-inset-bottom)] ${
+          className={`fixed z-30 flex flex-col glass-panel overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)] ${
             sheetDragging
               ? "transition-none select-none"
               : "transition-[transform,max-height] duration-200 ease-out"
@@ -945,7 +960,7 @@ const Main = () => {
               ? "md:hidden"
               : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] ${
                   liveCardExpanded ? "md:max-h-[calc(100dvh-17.25rem)]" : "md:max-h-[calc(100dvh-9.25rem)]"
-                } md:rounded-2xl md:border md:shadow-2xl md:pb-0 md:!transform-none`
+                } md:rounded-2xl md:border md:pb-0 md:!transform-none`
           }`}
         >
           {/* Mobile bottom-sheet grab handle (tap or drag up/down) */}
@@ -993,56 +1008,54 @@ const Main = () => {
             renderViewingAsCardContent(closePanel)
           ) : (
             <>
-              {/* Menu overlay header with Settings / Data / Explore tabs */}
+              {/* Side menu with subpage navigation */}
               <div
                 data-sheet-handle="true"
-                className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-800/80"
+                className="shrink-0 flex items-center justify-between gap-2 px-4 pt-1.5 md:pt-3.5 pb-2.5 border-b border-slate-700/55"
               >
-                <div className="flex items-center gap-0.5 p-0.5 rounded-full bg-slate-900/75 border border-slate-700/60 backdrop-blur-md">
-                  <button
-                    type="button"
-                    data-testid="menu-tab-settings"
-                    onClick={() => setMenuTab("settings")}
-                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                      menuTab === "settings"
-                        ? "bg-violet-500/30 border-violet-400/55 text-white"
-                        : "border-transparent text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    Settings
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="menu-tab-data"
-                    onClick={() => setMenuTab("data")}
-                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1.5 ${
-                      menuTab === "data"
-                        ? "bg-violet-500/30 border-violet-400/55 text-white"
-                        : "border-transparent text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    <span>Data</span>
-                    {status.loading && (
-                      <span className="loading loading-spinner loading-xs" />
+                {menuPage === "root" ? (
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={`${import.meta.env.BASE_URL}icon-192.png`}
+                      alt=""
+                      width={24}
+                      height={24}
+                      className="w-6 h-6 rounded-lg shadow-sm shrink-0"
+                    />
+                    <span className="text-sm font-semibold text-white truncate">
+                      Nostr Social Graph
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      data-testid="menu-back"
+                      onClick={() => navigateMenuPage("root")}
+                      className="inline-flex items-center justify-center w-8 h-8 -ml-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/75 transition-colors cursor-pointer shrink-0"
+                      aria-label="Back to menu"
+                      title="Back to menu"
+                    >
+                      <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                        <path
+                          fillRule="evenodd"
+                          d="M17 10a.75.75 0 0 1-.75.75H5.612l4.158 3.96a.75.75 0 1 1-1.04 1.08l-5.5-5.25a.75.75 0 0 1 0-1.08l5.5-5.25a.75.75 0 1 1 1.04 1.08L5.612 9.25H16.25A.75.75 0 0 1 17 10Z"
+                          clipRule="evenodd"
+                        />
+                      </svg>
+                    </button>
+                    <span className="text-sm font-semibold text-white truncate">
+                      {MENU_PAGE_TITLES[menuPage]}
+                    </span>
+                    {menuPage === "data" && status.loading && (
+                      <span className="loading loading-spinner loading-xs text-violet-400 shrink-0" />
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="menu-tab-explore"
-                    onClick={() => setMenuTab("explore")}
-                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                      menuTab === "explore"
-                        ? "bg-violet-500/30 border-violet-400/55 text-white"
-                        : "border-transparent text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    Explore
-                  </button>
-                </div>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={closePanel}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
                   aria-label="Close menu"
                   title="Close (Esc)"
                 >
@@ -1053,7 +1066,116 @@ const Main = () => {
               </div>
 
               <div ref={sheetBodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-4">
-                {menuTab === "settings" ? (
+                {menuPage === "root" ? (
+                  <>
+                    <nav aria-label="Menu sections" className="rounded-2xl glass-card divide-y divide-slate-800/75 overflow-hidden">
+                      <button
+                        type="button"
+                        data-testid="menu-item-settings"
+                        onClick={() => navigateMenuPage("settings")}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-slate-800/45 transition-colors cursor-pointer group"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/25 text-violet-200 shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                              <path
+                                fillRule="evenodd"
+                                d="M7.84 1.804A1 1 0 0 1 8.82 1h2.36a1 1 0 0 1 .98.804l.331 1.652a6.993 6.993 0 0 1 1.929 1.115l1.598-.54a1 1 0 0 1 1.186.447l1.18 2.044a1 1 0 0 1-.205 1.251l-1.267 1.113a7.047 7.047 0 0 1 0 2.228l1.267 1.113a1 1 0 0 1 .206 1.25l-1.18 2.045a1 1 0 0 1-1.187.447l-1.598-.54a6.993 6.993 0 0 1-1.929 1.115l-.33 1.652a1 1 0 0 1-.98.804H8.82a1 1 0 0 1-.98-.804l-.331-1.652a6.993 6.993 0 0 1-1.929-1.115l-1.598.54a1 1 0 0 1-1.186-.447l-1.18-2.044a1 1 0 0 1 .205-1.251l1.267-1.114a7.05 7.05 0 0 1 0-2.227L1.821 7.773a1 1 0 0 1-.206-1.25l1.18-2.045a1 1 0 0 1 1.187-.447l1.598.54A6.992 6.992 0 0 1 7.51 3.456l.33-1.652ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"
+                                clipRule="evenodd"
+                              />
+                            </svg>
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-semibold text-slate-100 group-hover:text-white leading-tight">
+                              Settings
+                            </span>
+                            <span className="block text-[11px] text-slate-400 truncate mt-0.5">
+                              Account, relays, P2P &amp; graph
+                            </span>
+                          </span>
+                        </span>
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-slate-500 group-hover:text-slate-200 shrink-0 transition-colors" aria-hidden="true">
+                          <path
+                            fillRule="evenodd"
+                            d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+                            clipRule="evenodd"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="menu-item-data"
+                        onClick={() => navigateMenuPage("data")}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-slate-800/45 transition-colors cursor-pointer group"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/25 text-violet-200 shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                              <path d="M10 2C5.86 2 3 3.34 3 5v2c0 1.66 2.86 3 7 3s7-1.34 7-3V5c0-1.66-2.86-3-7-3Z" />
+                              <path d="M3 9.76V12c0 1.66 2.86 3 7 3s7-1.34 7-3V9.76c-1.62 1.08-4.18 1.74-7 1.74s-5.38-.66-7-1.74Z" />
+                              <path d="M3 14.76V16c0 1.66 2.86 3 7 3s7-1.34 7-3v-1.24c-1.62 1.08-4.18 1.74-7 1.74s-5.38-.66-7-1.74Z" />
+                            </svg>
+                          </span>
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-2 text-sm font-semibold text-slate-100 group-hover:text-white leading-tight">
+                              <span>Data</span>
+                              {status.loading && (
+                                <span className="loading loading-spinner loading-xs text-violet-400" />
+                              )}
+                            </span>
+                            <span className="block text-[11px] text-slate-400 truncate mt-0.5">
+                              {status.ready
+                                ? `${status.stats.users.toLocaleString()} users · ${status.stats.follows.toLocaleString()} follows`
+                                : status.progressStage || "Dataset presets & .bin import"}
+                            </span>
+                          </span>
+                        </span>
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-slate-500 group-hover:text-slate-200 shrink-0 transition-colors" aria-hidden="true">
+                          <path
+                            fillRule="evenodd"
+                            d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+                            clipRule="evenodd"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="menu-item-about"
+                        onClick={() => navigateMenuPage("about")}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-slate-800/45 transition-colors cursor-pointer group"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/25 text-violet-200 shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                              <path
+                                fillRule="evenodd"
+                                d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-7-4a1 1 0 1 1-2 0 1 1 0 0 1 2 0ZM9 9a.75.75 0 0 0 0 1.5h.253a.25.25 0 0 1 .244.304l-.459 2.066A1.75 1.75 0 0 0 10.747 15H11a.75.75 0 0 0 0-1.5h-.253a.25.25 0 0 1-.244-.304l.459-2.066A1.75 1.75 0 0 0 9.253 9H9Z"
+                                clipRule="evenodd"
+                              />
+                            </svg>
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-semibold text-slate-100 group-hover:text-white leading-tight">
+                              About
+                            </span>
+                            <span className="block text-[11px] text-slate-400 truncate mt-0.5">
+                              Web of trust, repos &amp; stack.iris.to
+                            </span>
+                          </span>
+                        </span>
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-slate-500 group-hover:text-slate-200 shrink-0 transition-colors" aria-hidden="true">
+                          <path
+                            fillRule="evenodd"
+                            d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+                            clipRule="evenodd"
+                          />
+                        </svg>
+                      </button>
+                    </nav>
+                  </>
+                ) : menuPage === "settings" ? (
                   <SettingsPanel
                     auth={auth}
                     status={status}
@@ -1065,53 +1187,11 @@ const Main = () => {
                     onResetToDefault={resetToDefault}
                     isDefaultRoot={isDefaultRoot}
                   />
-                ) : menuTab === "explore" ? (
-                  <Explore
-                    pubKey={normalizedViewAs}
-                    selectedPubKey={selectedUser ?? undefined}
-                    isDefaultRoot={isDefaultRoot}
-                    graphVersion={status.version}
-                    ready={status.ready}
-                    embedded={true}
-                    onResetToDefault={resetToDefault}
-                  />
-                ) : (
+                ) : menuPage === "data" ? (
                   <Stats status={status} embedded={true} />
+                ) : (
+                  <AboutPanel />
                 )}
-
-                <footer className="pt-3 border-t border-slate-800/80 text-xs text-slate-400 flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-3">
-                    <a
-                      href="https://github.com/mmalmi/nostr-social-graph"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="hover:text-white transition-colors"
-                    >
-                      GitHub
-                    </a>
-                    <a
-                      href="https://www.npmjs.com/package/nostr-social-graph"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="hover:text-white transition-colors"
-                    >
-                      npm
-                    </a>
-                    <a
-                      href="https://mmalmi.github.io/nostr-social-graph/docs/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="hover:text-white transition-colors"
-                    >
-                      API Docs
-                    </a>
-                  </div>
-                  <span className="text-[11px] text-slate-500">
-                    {status.ready
-                      ? `${status.stats.users.toLocaleString()} users · ${status.stats.follows.toLocaleString()} follows`
-                      : status.progressStage || "Loading…"}
-                  </span>
-                </footer>
               </div>
             </>
           )}
@@ -1122,7 +1202,7 @@ const Main = () => {
       {rootCardOpen && (
         <aside
           aria-label="Viewing as follow distances"
-          className="hidden md:flex fixed z-30 right-4 top-[4.75rem] w-[332px] max-h-[calc(100dvh-16rem)] flex-col rounded-2xl bg-[#0d1220]/85 border border-slate-600/55 shadow-2xl backdrop-blur-2xl overflow-hidden"
+          className="hidden md:flex fixed z-30 right-4 top-[4.75rem] w-[332px] max-h-[calc(100dvh-16rem)] flex-col rounded-2xl border glass-panel overflow-hidden"
         >
           {renderViewingAsCardContent(() => setRootCardOpen(false))}
         </aside>

@@ -26,11 +26,11 @@ interface SignInModalProps {
 const PRIMARY_BTN =
   "inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-t from-violet-700 to-violet-500 px-5 text-sm font-semibold text-white shadow-lg shadow-violet-950/50 transition hover:brightness-110 disabled:opacity-55 cursor-pointer";
 const NEUTRAL_BTN =
-  "inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 px-5 text-sm font-semibold text-slate-100 transition disabled:opacity-55 cursor-pointer";
+  "inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full glass-btn px-5 text-sm font-semibold disabled:opacity-55 cursor-pointer";
 const SMALL_NEUTRAL_BTN =
-  "inline-flex min-h-9 items-center justify-center rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 px-4 text-xs font-semibold text-slate-100 transition cursor-pointer";
+  "inline-flex min-h-9 items-center justify-center rounded-full glass-btn px-4 text-xs font-semibold cursor-pointer";
 const FIELD_CLASS =
-  "w-full rounded-full bg-slate-900/85 border border-slate-600/65 px-4 py-2.5 text-center text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400/75 transition-colors";
+  "w-full rounded-full glass-input px-4 py-2.5 text-center text-sm placeholder:text-slate-400";
 
 const AppIcon: React.FC = () => (
   <img
@@ -317,7 +317,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
         className="absolute inset-0 bg-black/75 backdrop-blur-sm cursor-default"
       />
 
-      <div className="relative z-10 w-full max-w-[24rem] max-h-[90dvh] overflow-y-auto rounded-3xl bg-[#0d1220]/95 border border-slate-600/60 p-6 shadow-2xl backdrop-blur-2xl text-slate-100">
+      <div className="relative z-10 w-full max-w-[24rem] max-h-[90dvh] overflow-y-auto rounded-3xl border glass-popover p-6 text-slate-100">
         <button
           type="button"
           onClick={onClose}
