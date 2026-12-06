@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import * as nip19 from "nostr-tools/nip19";
+import { parseAccountInput } from "../examples/src/utils/auth";
+import { buildReplyEventDraft, parseNoteContent } from "../examples/src/utils/noteParser";
 import {
   formatDisplayName,
   hasRealDisplayName,
@@ -814,5 +817,53 @@ describe("3D void-return directional arrow math", () => {
     expect(shuffleA1).not.toEqual(defaultFollows);
     expect(shuffleA1).not.toEqual(shuffleB);
     expect(shuffleA1).not.toEqual(shuffleFollowers);
+  });
+});
+
+describe("@npub and @nprofile mention support (graph.iris.to)", () => {
+  it("parses @npub and @nprofile mentions in notes and bios without breaking emails or URLs", () => {
+    const aliceHex = "a".repeat(64);
+    const bobHex = "b".repeat(64);
+    const aliceNpub = nip19.npubEncode(aliceHex);
+    const bobNprofile = nip19.nprofileEncode({ pubkey: bobHex, relays: ["wss://relay.iris.to"] });
+
+    const parsed = parseNoteContent(
+      `gm @${aliceNpub}, cc (@${bobNprofile})! email user@${aliceNpub} https://iris.to/@${aliceNpub}`
+    );
+    expect(parsed.segments.filter((s) => s.type === "mention")).toEqual([
+      { type: "mention", pubkey: aliceHex, bech32: aliceNpub },
+      { type: "mention", pubkey: bobHex, bech32: bobNprofile },
+    ]);
+    expect(parsed.segments.filter((s) => s.type === "link")).toEqual([
+      expect.objectContaining({ type: "link", url: `https://iris.to/@${aliceNpub}` }),
+    ]);
+
+    const bio = parseNoteContent(`Building with @${aliceNpub} https://cdn.example.com/pic.png`, undefined, {
+      liftMedia: false,
+    });
+    expect(bio.media).toEqual([]);
+    expect(bio.segments.some((s) => s.type === "mention" && s.pubkey === aliceHex)).toBe(true);
+    expect(bio.segments.some((s) => s.type === "link" && s.url === "https://cdn.example.com/pic.png")).toBe(true);
+
+    const preview = extractEventPreview({
+      kind: 1,
+      content: `hello @${aliceNpub} world`,
+      tags: [],
+    });
+    expect(preview).toEqual({ kind: 1, icon: "note", text: "hello world" });
+
+    const reply = buildReplyEventDraft(
+      { id: "1".repeat(64), pubkey: bobHex, tags: [] },
+      `thanks @${aliceNpub}!`,
+      null,
+      100
+    );
+    expect(reply.tags).toEqual(expect.arrayContaining([["p", bobHex], ["p", aliceHex]]));
+
+    const parsedAccount = parseAccountInput(`@${aliceNpub}`);
+    expect(parsedAccount.kind).toBe("account");
+    if (parsedAccount.kind === "account") {
+      expect(parsedAccount.account.pubkey).toBe(aliceHex);
+    }
   });
 });

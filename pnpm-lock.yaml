@@ -74,6 +74,9 @@ importers:
       '@hashtree/nostr':
         specifier: https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.67/hashtree-nostr-0.2.14.tgz
         version: https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.67/hashtree-nostr-0.2.14.tgz(typescript@5.9.3)
+      '@iris/nostr-content':
+        specifier: https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.24/iris-nostr-content-0.1.0.tgz
+        version: https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.24/iris-nostr-content-0.1.0.tgz
       '@iris/svelte-ui':
         specifier: https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.20/iris-svelte-ui-0.1.8.tgz
         version: https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.20/iris-svelte-ui-0.1.8.tgz(svelte@5.60.2(@typescript-eslint/types@8.64.0))
@@ -600,6 +603,10 @@ packages:
   '@humanwhocodes/retry@0.4.3':
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
+
+  '@iris/nostr-content@https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.24/iris-nostr-content-0.1.0.tgz':
+    resolution: {tarball: https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.24/iris-nostr-content-0.1.0.tgz}
+    version: 0.1.0
 
   '@iris/profile-events@https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.15/iris-profile-events-0.2.0.tgz':
     resolution: {tarball: https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.15/iris-profile-events-0.2.0.tgz}
@@ -2686,6 +2693,8 @@ snapshots:
   '@humanwhocodes/module-importer@1.0.1': {}
 
   '@humanwhocodes/retry@0.4.3': {}
+
+  '@iris/nostr-content@https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.24/iris-nostr-content-0.1.0.tgz': {}
 
   '@iris/profile-events@https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.15/iris-profile-events-0.2.0.tgz': {}
 

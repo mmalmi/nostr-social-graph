@@ -1,3 +1,4 @@
+import { stripNostrReferences } from "@iris/nostr-content/references";
 import { MemoryStore } from "@hashtree/core";
 import {
   FipsNostrPubsubClient,
@@ -193,9 +194,8 @@ function cleanSnippet(raw: string, maxChars = 46): string | undefined {
   const hasImage = /https?:\/\/\S+\.(?:jpg|jpeg|png|webp|gif|avif)(?:\?\S*)?/i.test(raw);
   const hasVideo = /https?:\/\/\S+\.(?:mp4|mov|webm|m3u8)(?:\?\S*)?/i.test(raw);
 
-  // Strip nostr: bech32 references and bare URLs when readable text exists beside them
-  const withoutRefs = raw
-    .replace(/(?:nostr:)?(?:npub|nprofile|note|nevent|naddr)1[a-z0-9]{20,}/gi, " ")
+  // Strip nostr: and @ bech32 references and bare URLs when readable text exists beside them
+  const withoutRefs = stripNostrReferences(raw, { includeBare: true })
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\s+/g, " ")
     .trim();

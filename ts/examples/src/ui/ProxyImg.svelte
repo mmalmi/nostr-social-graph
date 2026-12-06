@@ -103,9 +103,9 @@
   $effect(() => {
     const el = imgEl;
     const url = resolvedSrc;
-    if (el && url && el.complete && el.naturalWidth > 0) {
+    if (el && url && rawSrc && el.complete && el.naturalWidth > 0) {
       markProxyUrlLoaded(url);
-      rememberLoadedImageThumbnail(src, {
+      rememberLoadedImageThumbnail(rawSrc, {
         src: url,
         width: el.naturalWidth,
         height: el.naturalHeight,
@@ -133,9 +133,9 @@
 
   function handleLoad(ev: Event) {
     const img = ev.currentTarget as HTMLImageElement;
-    if (resolvedSrc && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    if (resolvedSrc && rawSrc && img.naturalWidth > 0 && img.naturalHeight > 0) {
       markProxyUrlLoaded(resolvedSrc);
-      rememberLoadedImageThumbnail(src, {
+      rememberLoadedImageThumbnail(rawSrc, {
         src: resolvedSrc,
         width: img.naturalWidth,
         height: img.naturalHeight,

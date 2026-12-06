@@ -7,6 +7,7 @@
   import DistanceAvatarStrip from "../ui/DistanceAvatarStrip.svelte";
   import FollowAvatarStrip from "../ui/FollowAvatarStrip.svelte";
   import MediaModal from "../ui/MediaModal.svelte";
+  import NoteRichSegments from "../ui/NoteRichSegments.svelte";
   import UserName from "../ui/UserName.svelte";
   import UserPostsFeed from "../ui/UserPostsFeed.svelte";
   import ZapModal, { type ZapModalTarget } from "../ui/ZapModal.svelte";
@@ -15,6 +16,7 @@
   import { fetchUserLiveFromRelays } from "../utils/liveNostr";
   import type { MediaModalItem } from "../utils/mediaModal";
   import type { FocusedPostRequest } from "../utils/noteEngagementCache";
+  import { parseNoteContent } from "../utils/noteParser";
   import { settingsStore } from "../utils/settings";
   import { appSettings } from "../utils/stores";
   import { graphClient } from "../worker/graphClient";
@@ -352,6 +354,14 @@
 
   const aboutRaw = $derived(headerAbout?.trim() || "");
   const aboutCollapsed = $derived(aboutRaw ? aboutRaw.replace(/\s+/g, " ") : "");
+  const aboutExpandedText = $derived(
+    aboutRaw.length > 1500 ? `${aboutRaw.slice(0, 1500)}…` : aboutRaw
+  );
+  const aboutSegments = $derived(
+    parseNoteContent(aboutExpanded ? aboutExpandedText : aboutCollapsed, undefined, {
+      liftMedia: false,
+    }).segments
+  );
 
   $effect(() => {
     const expanded = aboutExpanded;
@@ -807,10 +817,8 @@
             : "h-[57px] overflow-hidden line-clamp-3"
         }`}
       >
-        {#if aboutExpanded}
-          {aboutRaw.slice(0, 1500)}{#if aboutRaw.length > 1500}…{/if}
-        {:else}
-          {aboutCollapsed}
+        {#if aboutSegments.length > 0}
+          <NoteRichSegments segments={aboutSegments} compact={true} />
         {/if}
       </div>
       <div class="h-[18px] flex items-center justify-between gap-2 text-xs">

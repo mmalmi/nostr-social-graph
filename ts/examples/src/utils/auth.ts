@@ -1,3 +1,4 @@
+import { stripNostrReferencePrefix } from "@iris/nostr-content/references";
 import * as nip19 from "nostr-tools/nip19";
 import {
   finalizeEvent,
@@ -130,7 +131,7 @@ export function parseAccountInput(raw: string): ParsedKeyInput {
     return { kind: "bunker", input: trimmed };
   }
 
-  const stripped = trimmed.replace(/^nostr:/i, "");
+  const stripped = stripNostrReferencePrefix(trimmed);
   if (HEX_64.test(stripped)) {
     const pk = stripped.toLowerCase();
     return {

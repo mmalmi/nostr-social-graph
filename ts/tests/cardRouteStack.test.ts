@@ -29,8 +29,20 @@ describe("cardRouteStack", () => {
       key: `profile:${pubKey}`,
       pubKey,
     });
+    expect(decodeCardRoute(`@${nip19.npubEncode(pubKey)}`)).toEqual({
+      kind: "profile",
+      key: `profile:${pubKey}`,
+      pubKey,
+    });
     expect(
       decodeCardRoute(nip19.nprofileEncode({ pubkey: pubKey, relays: ["wss://relay.iris.to"] }))
+    ).toEqual({
+      kind: "profile",
+      key: `profile:${pubKey}`,
+      pubKey,
+    });
+    expect(
+      decodeCardRoute(`@${nip19.nprofileEncode({ pubkey: pubKey, relays: ["wss://relay.iris.to"] })}`)
     ).toEqual({
       kind: "profile",
       key: `profile:${pubKey}`,

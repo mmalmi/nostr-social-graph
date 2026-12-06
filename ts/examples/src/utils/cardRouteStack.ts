@@ -1,3 +1,4 @@
+import { stripNostrReferencePrefix } from "@iris/nostr-content/references";
 import * as nip19 from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-pubsub";
 
@@ -26,7 +27,7 @@ export type CardRoute =
  */
 export function decodeCardRoute(param?: string | null): CardRoute | null {
   if (!param) return null;
-  const trimmed = param.trim().replace(/^nostr:/i, "");
+  const trimmed = stripNostrReferencePrefix(param);
   if (!trimmed) return null;
 
   if (HEX_64.test(trimmed)) {

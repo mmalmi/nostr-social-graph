@@ -1,5 +1,15 @@
+import { encodeNote } from "@iris/nostr-content/bech32";
+import { createNoteEmbedFromImeta, formatLinkLabel as formatSharedLinkLabel } from "@iris/nostr-content/embeds";
+import {
+  extractCustomEmojiMap,
+  extractReactionDisplay,
+  type ReactionDisplay,
+} from "@iris/nostr-content/emoji";
+import { tokenizeNostrContent } from "@iris/nostr-content/parser";
+import { buildContentReferenceTags, shortenNostrBech32 } from "@iris/nostr-content/references";
 import * as nip19 from "nostr-tools/nip19";
-import { isValidBlurhash, parseImetaDim } from "./blurhash";
+
+export { extractCustomEmojiMap, extractReactionDisplay, type ReactionDisplay };
 
 export type NoteSegment =
   | { type: "text"; text: string }
@@ -24,141 +34,20 @@ export interface ParsedNoteContent {
   media: NoteMedia[];
 }
 
-const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "avif"]);
-const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "m4v"]);
-
-const TOKEN_RE =
-  /(nostr:(?:npub1[a-z0-9]{58}|nprofile1[a-z0-9]+|note1[a-z0-9]{58}|nevent1[a-z0-9]+|naddr1[a-z0-9]+))|(https?:\/\/[^\s<>'"]+)|((?:^|[\s(])#[a-zA-Z0-9_\u0080-\uFFFF]+)/gi;
-
-function trimUrlTrailingPunctuation(raw: string): { url: string; trailing: string } {
-  let url = raw;
-  let trailing = "";
-  while (url.length > 0) {
-    const last = url[url.length - 1];
-    if (last === "." || last === "," || last === ";" || last === ":" || last === "!" || last === "?") {
-      trailing = last + trailing;
-      url = url.slice(0, -1);
-    } else if (last === ")" && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) {
-      trailing = last + trailing;
-      url = url.slice(0, -1);
-    } else if (last === "]" && (url.match(/\[/g)?.length ?? 0) < (url.match(/\]/g)?.length ?? 0)) {
-      trailing = last + trailing;
-      url = url.slice(0, -1);
-    } else {
-      break;
-    }
-  }
-  return { url, trailing };
-}
-
-function urlExtension(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    const seg = parsed.pathname.split("/").pop() || "";
-    const dot = seg.lastIndexOf(".");
-    if (dot < 0) return "";
-    return seg.slice(dot + 1).toLowerCase();
-  } catch {
-    return "";
-  }
-}
-
-function formatLinkLabel(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.replace(/^www\./, "");
-    const path = `${parsed.pathname}${parsed.search}`.replace(/\/+$/, "");
-    const full = path ? `${host}${path}` : host;
-    return full.length > 42 ? `${full.slice(0, 41)}…` : full;
-  } catch {
-    return rawUrl.length > 42 ? `${rawUrl.slice(0, 41)}…` : rawUrl;
-  }
-}
-
-function decodeMentionPubkey(bech32: string): string | null {
-  try {
-    const decoded = nip19.decode(bech32);
-    if (decoded.type === "npub" && typeof decoded.data === "string") {
-      return decoded.data.toLowerCase();
-    }
-    if (decoded.type === "nprofile" && typeof decoded.data?.pubkey === "string") {
-      return decoded.data.pubkey.toLowerCase();
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function shortenBech32(value: string): string {
-  if (value.length <= 18) return value;
-  return `${value.slice(0, 10)}…${value.slice(-6)}`;
-}
-
-const CUSTOM_EMOJI_SHORTCODE_RE = /^[a-zA-Z0-9_-]{1,50}$/;
-const CUSTOM_EMOJI_INLINE_RE = /:([a-zA-Z0-9_-]{1,50}):/g;
-
-function safeExternalHttpUrl(raw: string): string | null {
-  try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return parsed.href;
-  } catch {
-    return null;
-  }
-}
-
-export function extractCustomEmojiMap(tags?: readonly string[][]): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!Array.isArray(tags)) return map;
-  for (const tag of tags) {
-    if (tag[0] !== "emoji" || typeof tag[1] !== "string" || typeof tag[2] !== "string") continue;
-    const shortcode = tag[1];
-    if (!CUSTOM_EMOJI_SHORTCODE_RE.test(shortcode) || map.has(shortcode)) continue;
-    const url = safeExternalHttpUrl(tag[2]);
-    if (url) map.set(shortcode, url);
-  }
-  return map;
-}
-
-export type ReactionDisplay =
-  | { kind: "default-like" }
-  | { kind: "custom-emoji"; shortcode: string; url: string }
-  | { kind: "text"; text: string };
-
-/**
- * Resolve a kind 7 reaction's display representation (matching iris-social):
- * - empty or `"+"` -> default heart like
- * - `:shortcode:` backed by a NIP-30 `["emoji", shortcode, url]` tag -> custom emoji image
- * - any other emoji or short reaction string -> actual reaction text
- */
-export function extractReactionDisplay(
-  content: string,
-  tags?: readonly string[][]
-): ReactionDisplay {
-  const trimmed = typeof content === "string" ? content.trim() : "";
-  if (!trimmed || trimmed === "+") {
-    return { kind: "default-like" };
-  }
-  const match = /^:([a-zA-Z0-9_-]{1,50}):$/.exec(trimmed);
-  if (match) {
-    const shortcode = match[1];
-    const url = extractCustomEmojiMap(tags).get(shortcode);
-    if (url) {
-      return { kind: "custom-emoji", shortcode, url };
-    }
-  }
-  return { kind: "text", text: trimmed };
+export interface ParseNoteContentOptions {
+  /** Lift inline image/video URLs into `media` (default `true`; `false` for profile bios). */
+  liftMedia?: boolean;
 }
 
 export function parseNoteContent(
   content: string,
-  tags?: readonly string[][]
+  tags?: readonly string[][],
+  options: ParseNoteContentOptions = {}
 ): ParsedNoteContent {
+  const liftMedia = options.liftMedia ?? true;
   const segments: NoteSegment[] = [];
   const media: NoteMedia[] = [];
   const seenMedia = new Set<string>();
-  const customEmojis = extractCustomEmojiMap(tags);
 
   const pushRawText = (text: string) => {
     if (!text) return;
@@ -170,101 +59,53 @@ export function parseNoteContent(
     }
   };
 
-  const pushText = (text: string) => {
-    if (!text) return;
-    if (customEmojis.size === 0 || !text.includes(":")) {
-      pushRawText(text);
-      return;
-    }
-    let lastIdx = 0;
-    CUSTOM_EMOJI_INLINE_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = CUSTOM_EMOJI_INLINE_RE.exec(text)) !== null) {
-      const shortcode = m[1];
-      const url = customEmojis.get(shortcode);
-      if (!url) continue;
-      if (m.index > lastIdx) {
-        pushRawText(text.slice(lastIdx, m.index));
-      }
-      segments.push({ type: "custom-emoji", shortcode, url });
-      lastIdx = m.index + m[0].length;
-    }
-    if (lastIdx < text.length) {
-      pushRawText(text.slice(lastIdx));
-    }
-  };
+  const tokens = tokenizeNostrContent(content, {
+    tags,
+    allowBareReferences: false,
+    allowHashtreeAttachments: false,
+    allowCustomEmoji: true,
+    allowHashtags: true,
+  });
 
-  let cursor = 0;
-  TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = TOKEN_RE.exec(content)) !== null) {
-    const start = match.index;
-    const raw = match[0];
-    if (start > cursor) {
-      pushText(content.slice(cursor, start));
-    }
-    cursor = start + raw.length;
-
-    if (match[1]) {
-      const bech32 = match[1].slice("nostr:".length);
-      const lower = bech32.toLowerCase();
-      if (lower.startsWith("npub1") || lower.startsWith("nprofile1")) {
-        const pk = decodeMentionPubkey(bech32);
-        if (pk) {
-          segments.push({ type: "mention", pubkey: pk, bech32 });
-        } else {
-          pushText(raw);
+  for (const token of tokens) {
+    if (token.type === "text") {
+      pushRawText(token.text);
+    } else if (token.type === "mention") {
+      segments.push({ type: "mention", pubkey: token.pubkey, bech32: token.bech32 });
+    } else if (token.type === "event-ref") {
+      const normalized =
+        token.entityType === "nevent" && token.eventId ? encodeNote(token.eventId) : token.bech32;
+      segments.push({
+        type: "event-ref",
+        bech32: normalized,
+        irisUrl: `https://social.iris.to/${normalized}`,
+        label: shortenNostrBech32(normalized, 10, 6),
+      });
+    } else if (token.type === "url") {
+      if (
+        liftMedia &&
+        token.embed &&
+        (token.embed.kind === "image" || token.embed.kind === "video") &&
+        media.length < 4
+      ) {
+        if (!seenMedia.has(token.url)) {
+          seenMedia.add(token.url);
+          media.push({ kind: token.embed.kind, url: token.url });
         }
       } else {
-        let normalized = bech32;
-        if (lower.startsWith("nevent1")) {
-          try {
-            const decoded = nip19.decode(bech32);
-            if (decoded.type === "nevent" && decoded.data?.id && HEX_64.test(decoded.data.id)) {
-              normalized = nip19.noteEncode(decoded.data.id.toLowerCase());
-            }
-          } catch {
-            // preserve original if invalid
-          }
-        }
         segments.push({
-          type: "event-ref",
-          bech32: normalized,
-          irisUrl: `https://social.iris.to/${normalized}`,
-          label: shortenBech32(normalized),
+          type: "link",
+          url: token.url,
+          label: formatSharedLinkLabel(token.url, { maxLength: 42, stripWww: true }),
         });
       }
-    } else if (match[2]) {
-      const { url, trailing } = trimUrlTrailingPunctuation(match[2]);
-      const ext = urlExtension(url);
-      if (IMAGE_EXTS.has(ext) && media.length < 4) {
-        if (!seenMedia.has(url)) {
-          seenMedia.add(url);
-          media.push({ kind: "image", url });
-        }
-        pushText(trailing);
-      } else if (VIDEO_EXTS.has(ext) && media.length < 4) {
-        if (!seenMedia.has(url)) {
-          seenMedia.add(url);
-          media.push({ kind: "video", url });
-        }
-        pushText(trailing);
-      } else {
-        segments.push({ type: "link", url, label: formatLinkLabel(url) });
-        pushText(trailing);
-      }
-    } else if (match[3]) {
-      const hashIdx = match[3].indexOf("#");
-      if (hashIdx > 0) {
-        pushText(match[3].slice(0, hashIdx));
-      }
-      const tag = match[3].slice(hashIdx + 1);
-      segments.push({ type: "hashtag", tag });
+    } else if (token.type === "hashtag") {
+      segments.push({ type: "hashtag", tag: token.tag });
+    } else if (token.type === "emoji") {
+      segments.push({ type: "custom-emoji", shortcode: token.shortcode, url: token.url });
+    } else if (token.type === "timestamp") {
+      pushRawText(token.raw);
     }
-  }
-
-  if (cursor < content.length) {
-    pushText(content.slice(cursor));
   }
 
   // Collapse excess blank lines left behind when media URLs were lifted out of text
@@ -319,69 +160,20 @@ export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMe
   const media: NoteMedia[] = [];
   const seen = new Set<string>();
   for (const tag of tags) {
-    if (tag[0] !== "imeta") continue;
-    let url = "";
-    let mime = "";
-    let blurhash: string | undefined;
-    let width: number | undefined;
-    let height: number | undefined;
-    let alt: string | undefined;
-
-    const applyField = (key: string, value: string) => {
-      if (!value) return;
-      if (key === "url") {
-        if (!url) url = value;
-      } else if (key === "m") {
-        if (!mime) mime = value.toLowerCase();
-      } else if (key === "blurhash") {
-        if (!blurhash && isValidBlurhash(value)) blurhash = value;
-      } else if (key === "dim") {
-        if (width === undefined) {
-          const parsedDim = parseImetaDim(value);
-          if (parsedDim) {
-            width = parsedDim.width;
-            height = parsedDim.height;
-          }
-        }
-      } else if (key === "alt") {
-        if (!alt) alt = value;
-      }
-    };
-
-    const rawFields = tag.slice(1).filter((p: unknown): p is string => typeof p === "string");
-    if (rawFields.length === 1) {
-      const tokens = rawFields[0].trim().split(/\s+/);
-      for (let i = 0; i + 1 < tokens.length; i += 2) {
-        applyField(tokens[i].toLowerCase(), tokens[i + 1]);
-      }
-    } else {
-      for (const raw of rawFields) {
-        const trimmed = raw.trim();
-        const sep = trimmed.search(/\s/);
-        if (sep <= 0) continue;
-        applyField(trimmed.slice(0, sep).toLowerCase(), trimmed.slice(sep).trim());
-      }
-    }
-
-    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
-    const ext = urlExtension(url);
-    let kind: "image" | "video" | null = null;
-    if (mime.startsWith("image/") || IMAGE_EXTS.has(ext)) {
-      kind = "image";
-    } else if (mime.startsWith("video/") || VIDEO_EXTS.has(ext)) {
-      kind = "video";
-    }
-    if (kind) {
-      seen.add(url);
-      media.push({
-        kind,
-        url,
-        ...(blurhash ? { blurhash } : {}),
-        ...(width !== undefined && height !== undefined ? { width, height } : {}),
-        ...(alt ? { alt } : {}),
-      });
-      if (media.length >= 4) break;
-    }
+    const embed = createNoteEmbedFromImeta(tag);
+    if (!embed || (embed.kind !== "image" && embed.kind !== "video") || embed.isHashtree) continue;
+    if (!/^https?:\/\//i.test(embed.url) || seen.has(embed.url)) continue;
+    seen.add(embed.url);
+    media.push({
+      kind: embed.kind,
+      url: embed.url,
+      ...(embed.blurhash ? { blurhash: embed.blurhash } : {}),
+      ...(embed.width !== undefined && embed.height !== undefined
+        ? { width: embed.width, height: embed.height }
+        : {}),
+      ...(embed.label ? { alt: embed.label } : {}),
+    });
+    if (media.length >= 4) break;
   }
   return media;
 }
@@ -942,11 +734,12 @@ export function buildReplyEventDraft(
     tags.push(["p", pk]);
   }
 
+  const trimmedContent = content.trim();
   return {
     kind: 1,
     created_at: createdAt,
-    tags,
-    content: content.trim(),
+    tags: buildContentReferenceTags(trimmedContent, tags),
+    content: trimmedContent,
   };
 }
 
