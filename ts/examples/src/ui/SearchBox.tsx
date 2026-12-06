@@ -3,7 +3,7 @@ import * as nip19 from "nostr-tools/nip19";
 import { SearchIcon } from "./Icons";
 import { Avatar } from "./Avatar";
 import { Badge } from "./Badge";
-import { resolveDisplayName } from "../utils/coolName";
+import { UserName } from "./UserName";
 import { graphClient } from "../worker/graphClient";
 import type { SearchHit } from "../worker/protocol";
 
@@ -33,11 +33,13 @@ function decodePubKeyInput(raw: string): string | null {
 function SearchBox({
   onSelect,
   profileCount,
+  graphVersion = 0,
   menuOpen = false,
   onToggleMenu,
 }: {
   onSelect?: (pubKey: string) => void;
   profileCount: number;
+  graphVersion?: number;
   menuOpen?: boolean;
   onToggleMenu?: () => void;
 }) {
@@ -75,7 +77,7 @@ function SearchBox({
     }, 25);
 
     return () => clearTimeout(timer);
-  }, [value, onSelect, profileCount]);
+  }, [value, onSelect, profileCount, graphVersion]);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
@@ -201,62 +203,58 @@ function SearchBox({
 
       {searchResults.length > 0 && (
         <ul className="absolute left-0 right-0 top-full mt-2 rounded-2xl bg-[#0e1322]/88 border border-slate-600/60 shadow-2xl backdrop-blur-xl z-50 p-1.5 max-h-[min(60dvh,420px)] overflow-y-auto flex flex-col gap-0.5">
-          {searchResults.map((result, index) => {
-            const resolved = resolveDisplayName(result.name, result.pubKey, result.nip05);
-            return (
-              <li
-                key={result.pubKey}
-                className={`cursor-pointer rounded-xl transition-colors ${
-                  index === activeResult ? "bg-slate-800/95" : "hover:bg-slate-800/65"
-                }`}
-                onClick={() => handleSelect(result.pubKey)}
-              >
-                <div className="flex flex-row items-center justify-between gap-3 py-2 px-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar
-                      width={34}
-                      showBadge={false}
-                      pubKey={result.pubKey}
-                      name={result.name}
-                      picture={result.picture}
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`truncate text-sm ${
-                            resolved.isPlaceholder
-                              ? "italic font-normal text-slate-400"
-                              : "font-medium text-slate-100"
-                          }`}
-                        >
-                          {highlightMatch(resolved.text, value)}
-                        </span>
-                        <Badge
-                          distance={result.distance}
-                          followedByFriendsCount={result.followedByFriendsCount}
-                        />
-                      </div>
-                      {result.nip05 && (
-                        <div className="text-xs text-slate-400 truncate">
-                          {result.nip05}
-                        </div>
-                      )}
+          {searchResults.map((result, index) => (
+            <li
+              key={result.pubKey}
+              className={`cursor-pointer rounded-xl transition-colors ${
+                index === activeResult ? "bg-slate-800/95" : "hover:bg-slate-800/65"
+              }`}
+              onClick={() => handleSelect(result.pubKey)}
+            >
+              <div className="flex flex-row items-center justify-between gap-3 py-2 px-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Avatar
+                    width={34}
+                    showBadge={false}
+                    pubKey={result.pubKey}
+                    name={result.name}
+                    nip05={result.nip05}
+                    picture={result.picture}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <UserName
+                        pubKey={result.pubKey}
+                        name={result.name}
+                        nip05={result.nip05}
+                        className="truncate text-sm"
+                        renderText={(text) => highlightMatch(text, value)}
+                      />
+                      <Badge
+                        distance={result.distance}
+                        followedByFriendsCount={result.followedByFriendsCount}
+                      />
                     </div>
-                  </div>
-                  <div className="text-right text-[11px] text-slate-400 shrink-0">
-                    {result.followedByFriendsCount > 0 && (
-                      <div className="text-violet-300 font-medium">
-                        {result.followedByFriendsCount} mutual
+                    {result.nip05 && (
+                      <div className="text-xs text-slate-400 truncate">
+                        {result.nip05}
                       </div>
-                    )}
-                    {result.followerCount > 0 && (
-                      <div>{result.followerCount.toLocaleString()} followers</div>
                     )}
                   </div>
                 </div>
-              </li>
-            );
-          })}
+                <div className="text-right text-[11px] text-slate-400 shrink-0">
+                  {result.followedByFriendsCount > 0 && (
+                    <div className="text-violet-300 font-medium">
+                      {result.followedByFriendsCount} mutual
+                    </div>
+                  )}
+                  {result.followerCount > 0 && (
+                    <div>{result.followerCount.toLocaleString()} followers</div>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
         </ul>
       )}
     </div>

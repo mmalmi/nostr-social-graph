@@ -56,6 +56,148 @@ export interface ClusterSummary {
   colorCss: string;
 }
 
+export interface VoidReturnIndicator {
+  /** Normalized screen-space 2D direction (+x right, +y down) pointing toward the shortest turn back to the graph. */
+  dirX: number;
+  dirY: number;
+  /** Screen-space rotation angle in radians (0 = right, +pi/2 = down, -pi/2 = up, pi = left). */
+  angle: number;
+  /** World-space point on the graph in that direction (for click-to-turn). */
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+}
+
+export interface CameraBasis3D {
+  fx: number;
+  fy: number;
+  fz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  ux: number;
+  uy: number;
+  uz: number;
+}
+
+/**
+ * In 3D free-fly mode, detects when the viewport is facing empty void (no graph nodes in frustum)
+ * and computes the shortest screen-space turning direction to bring the graph back into view.
+ */
+export function computeVoidReturnDirection(
+  positions: Float32Array,
+  nodeCount: number,
+  mvpMat: Float32Array,
+  camX: number,
+  camY: number,
+  camZ: number,
+  basis: CameraBasis3D,
+  extraTargets?: readonly { cx: number; cy: number; cz: number }[]
+): VoidReturnIndicator | null {
+  if (nodeCount <= 0 || positions.length < 3) return null;
+
+  const m0 = mvpMat[0], m1 = mvpMat[1], m2 = mvpMat[2], m3 = mvpMat[3];
+  const m4 = mvpMat[4], m5 = mvpMat[5], m6 = mvpMat[6], m7 = mvpMat[7];
+  const m8 = mvpMat[8], m9 = mvpMat[9], m10 = mvpMat[10], m11 = mvpMat[11];
+  const m12 = mvpMat[12], m13 = mvpMat[13], m14 = mvpMat[14], m15 = mvpMat[15];
+
+  let bestDot = -2;
+  let bestX = 0;
+  let bestY = 0;
+  let bestZ = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let sumZ = 0;
+  let sampleCount = 0;
+
+  const inspectPoint = (x: number, y: number, z: number, includeInCentroid: boolean): boolean => {
+    const cw = m3 * x + m7 * y + m11 * z + m15;
+    if (cw > 2.0) {
+      const invW = 1 / cw;
+      const ndcX = (m0 * x + m4 * y + m8 * z + m12) * invW;
+      const ndcY = (m1 * x + m5 * y + m9 * z + m13) * invW;
+      const ndcZ = (m2 * x + m6 * y + m10 * z + m14) * invW;
+      if (Math.abs(ndcX) <= 1.02 && Math.abs(ndcY) <= 1.02 && ndcZ >= -1.0 && ndcZ <= 1.0) {
+        return true;
+      }
+    }
+    if (includeInCentroid) {
+      sumX += x;
+      sumY += y;
+      sumZ += z;
+      sampleCount++;
+    }
+    const dx = x - camX;
+    const dy = y - camY;
+    const dz = z - camZ;
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 1e-3) {
+      const dot = (dx * basis.fx + dy * basis.fy + dz * basis.fz) / len;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestX = x;
+        bestY = y;
+        bestZ = z;
+      }
+    }
+    return false;
+  };
+
+  if (extraTargets) {
+    for (let i = 0; i < extraTargets.length; i++) {
+      const t = extraTargets[i];
+      if (inspectPoint(t.cx, t.cy, t.cz, false)) return null;
+    }
+  }
+
+  const maxIdx = Math.min(nodeCount, Math.floor(positions.length / 3));
+  const step = maxIdx <= 1200 ? 1 : Math.max(1, Math.floor(maxIdx / 512));
+  for (let i = 0; i < maxIdx; i += step) {
+    const o = i * 3;
+    if (inspectPoint(positions[o], positions[o + 1], positions[o + 2], true)) {
+      return null;
+    }
+  }
+
+  if (sampleCount === 0 || bestDot <= -1.5) return null;
+
+  const centX = sumX / sampleCount;
+  const centY = sumY / sampleCount;
+  const centZ = sumZ / sampleCount;
+
+  // Point at the nearest graph edge when turning slightly brings it into view;
+  // when the entire graph is well behind the camera, aim steadily at the graph centroid.
+  const useNearestEdge = bestDot > -0.35;
+  const targetX = useNearestEdge ? bestX : centX;
+  const targetY = useNearestEdge ? bestY : centY;
+  const targetZ = useNearestEdge ? bestZ : centZ;
+
+  const dx = targetX - camX;
+  const dy = targetY - camY;
+  const dz = targetZ - camZ;
+  const vx = dx * basis.rx + dy * basis.ry + dz * basis.rz;
+  const vy = dx * basis.ux + dy * basis.uy + dz * basis.uz;
+  let dirX = vx;
+  let dirY = -vy;
+  const len2D = Math.hypot(dirX, dirY);
+  if (len2D < 1e-4) {
+    dirX = 1;
+    dirY = 0;
+  } else {
+    dirX /= len2D;
+    dirY /= len2D;
+  }
+
+  return {
+    dirX,
+    dirY,
+    angle: Math.atan2(dirY, dirX),
+    targetX,
+    targetY,
+    targetZ,
+  };
+}
+
 function truncateCodePoints(str: string, maxChars: number): string {
   const chars = Array.from(str);
   return chars.length > maxChars ? chars.slice(0, maxChars - 1).join("").trimEnd() + "…" : str;
@@ -700,6 +842,19 @@ export class NetworkGraphRenderer {
     liveOverlay?: { css: string; glyph: string };
   }[] = [];
   private drawnClusterBoxes: { x: number; y: number; w: number; h: number; clusterId: number }[] = [];
+  private voidArrowAlpha = 0;
+  private voidArrowAngle = 0;
+  private voidArrowHasAngle = false;
+  private voidArrowAnimating = false;
+  private voidArrowHovered = false;
+  private voidArrowPos: {
+    x: number;
+    y: number;
+    r: number;
+    targetX: number;
+    targetY: number;
+    targetZ: number;
+  } | null = null;
   private dragging = false;
   private dragButton = 0;
   private dragMoved = false;
@@ -1252,6 +1407,13 @@ export class NetworkGraphRenderer {
     this.panVelX = 0;
     this.panVelY = 0;
     this.panVelZ = 0;
+    if (!is3D) {
+      this.voidArrowAlpha = 0;
+      this.voidArrowHasAngle = false;
+      this.voidArrowAnimating = false;
+      this.voidArrowHovered = false;
+      this.voidArrowPos = null;
+    }
     if (is3D) {
       // Seamlessly enter 3D free-fly right in front of the current 2D viewport
       this.yaw = 0;
@@ -1343,6 +1505,30 @@ export class NetworkGraphRenderer {
     this.goalYaw = Math.atan2(-fx, -fz);
     this.animatingCamera = true;
     this.autoRotate = false;
+  }
+
+  private turnTowardPoint(tx: number, ty: number, tz: number): void {
+    const dx = tx - this.camX;
+    const dy = ty - this.camY;
+    const dz = tz - this.camZ;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-3) return;
+    const fx = dx / len;
+    const fy = dy / len;
+    const fz = dz / len;
+    this.goalCamX = this.camX;
+    this.goalCamY = this.camY;
+    this.goalCamZ = this.camZ;
+    this.goalPitch = Math.max(-1.42, Math.min(1.42, Math.asin(Math.max(-1, Math.min(1, -fy)))));
+    this.goalYaw = Math.atan2(-fx, -fz);
+    this.animatingCamera = true;
+    this.autoRotate = false;
+  }
+
+  private pickVoidArrow(x: number, y: number): boolean {
+    const pos = this.voidArrowPos;
+    if (!pos || this.voidArrowAlpha < 0.12) return false;
+    return Math.hypot(x - pos.x, y - pos.y) <= pos.r;
   }
 
   setColorMode(mode: GraphColorMode): void {
@@ -1631,6 +1817,22 @@ export class NetworkGraphRenderer {
       this.rebuildHighlights();
     }
     this.callbacks.onSelectionChange?.(this.selectedIndex);
+  }
+
+  focusPubKey(pubKey: string): boolean {
+    if (!this.data) return false;
+    const idx = this.data.pubKeys.indexOf(pubKey.toLowerCase());
+    if (idx < 0) return false;
+    const nextSel = idx !== this.data.rootIndex ? idx : -1;
+    this.selectedIndex = nextSel;
+    if (this.spotlightIndex !== -1) {
+      this.setSpotlight(-1, false);
+    } else {
+      this.rebuildHighlights();
+    }
+    this.callbacks.onSelectionChange?.(this.selectedIndex);
+    this.focusNode(idx);
+    return true;
   }
 
   clearSelection(): void {
@@ -3671,6 +3873,120 @@ export class NetworkGraphRenderer {
       deferredHoveredPaint();
     }
 
+    // 3D void-return indicator: when facing empty space, point along the shortest turn back to the graph.
+    if (this.is3D && this.positions.length >= 3) {
+      const basis = this.getCameraBasis();
+      const indicator = computeVoidReturnDirection(
+        this.positions,
+        data.nodeCount,
+        this.mvpMat,
+        this.camX,
+        this.camY,
+        this.camZ,
+        basis,
+        this.clusterInfos
+      );
+      const targetAlpha = indicator ? 1 : 0;
+      const alphaK = 1 - Math.exp(-Math.min(dtSec, 0.08) * 12);
+      this.voidArrowAlpha += (targetAlpha - this.voidArrowAlpha) * alphaK;
+      if (this.voidArrowAlpha < 0.01 && targetAlpha === 0) {
+        this.voidArrowAlpha = 0;
+      }
+
+      if (indicator) {
+        if (!this.voidArrowHasAngle || this.voidArrowAlpha < 0.06) {
+          this.voidArrowAngle = indicator.angle;
+          this.voidArrowHasAngle = true;
+        } else {
+          const angleDiff = Math.atan2(
+            Math.sin(indicator.angle - this.voidArrowAngle),
+            Math.cos(indicator.angle - this.voidArrowAngle)
+          );
+          this.voidArrowAngle += angleDiff * (1 - Math.exp(-Math.min(dtSec, 0.08) * 18));
+        }
+      }
+
+      this.voidArrowAnimating = Boolean(indicator) || this.voidArrowAlpha > 0.01;
+
+      if (this.voidArrowAlpha > 0.015) {
+        const angle = this.voidArrowAngle;
+        const nx = Math.cos(angle);
+        const ny = Math.sin(angle);
+        const cx = this.width * 0.5;
+        const cy = this.height * 0.5;
+        const rx = Math.max(48, cx - 50);
+        const ry = Math.max(48, cy - 82);
+        // Smooth squircle perimeter keeps the arrow clear of top/bottom HUD bars and corner controls.
+        const denom = Math.pow(
+          Math.pow(Math.abs(nx) / rx, 3) + Math.pow(Math.abs(ny) / ry, 3),
+          1 / 3
+        );
+        const distToEdge = denom > 1e-6 ? 1 / denom : Math.min(rx, ry);
+        const ax = cx + nx * distToEdge;
+        const ay = cy + ny * distToEdge;
+
+        const prevTarget = this.voidArrowPos;
+        this.voidArrowPos = {
+          x: ax,
+          y: ay,
+          r: 28,
+          targetX: indicator ? indicator.targetX : (prevTarget?.targetX ?? 0),
+          targetY: indicator ? indicator.targetY : (prevTarget?.targetY ?? 0),
+          targetZ: indicator ? indicator.targetZ : (prevTarget?.targetZ ?? 0),
+        };
+
+        const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.0045);
+        const alpha = this.voidArrowAlpha;
+        const hovered = this.voidArrowHovered;
+        const pillR = hovered ? 23 : 21;
+
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.globalAlpha = alpha;
+
+        // Soft outer aura
+        const glowR = pillR + 10 + pulse * 4;
+        const grad = ctx.createRadialGradient(0, 0, pillR * 0.6, 0, 0, glowR);
+        grad.addColorStop(0, hovered ? "rgba(139, 92, 246, 0.34)" : "rgba(56, 189, 248, 0.24)");
+        grad.addColorStop(1, "rgba(14, 19, 34, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Glassy circular button surface
+        ctx.fillStyle = hovered ? "rgba(30, 41, 68, 0.88)" : "rgba(14, 19, 34, 0.8)";
+        ctx.beginPath();
+        ctx.arc(0, 0, pillR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = hovered
+          ? "rgba(167, 139, 250, 0.9)"
+          : `rgba(125, 211, 252, ${(0.52 + pulse * 0.24).toFixed(2)})`;
+        ctx.lineWidth = hovered ? 1.75 : 1.35;
+        ctx.stroke();
+
+        // Bold filled directional arrow pointing along (nx, ny)
+        ctx.rotate(angle);
+        ctx.fillStyle = hovered ? "#ffffff" : "#e0f2fe";
+        ctx.beginPath();
+        ctx.moveTo(9.5, 0);
+        ctx.lineTo(-4.5, -7.2);
+        ctx.lineTo(-1.8, 0);
+        ctx.lineTo(-4.5, 7.2);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.restore();
+      } else {
+        this.voidArrowPos = null;
+        this.voidArrowHovered = false;
+      }
+    } else {
+      this.voidArrowPos = null;
+      this.voidArrowHovered = false;
+      this.voidArrowAnimating = false;
+    }
+
     ctx.restore();
   }
 
@@ -3809,6 +4125,7 @@ export class NetworkGraphRenderer {
         this.gpuBuffersDirty ||
         this.labelsDirty ||
         this.animatingAvatars ||
+        this.voidArrowAnimating ||
         hasLiveFx ||
         this.hadLiveFx
       ) {
@@ -3973,6 +4290,16 @@ export class NetworkGraphRenderer {
         return;
       }
 
+      const overVoidArrow = this.pickVoidArrow(x, y);
+      if (overVoidArrow !== this.voidArrowHovered) {
+        this.voidArrowHovered = overVoidArrow;
+        this.labelsDirty = true;
+      }
+      if (overVoidArrow) {
+        el.style.cursor = "pointer";
+        return;
+      }
+
       // Check visible name pills & visible/appearing avatars immediately (O(90)), before cluster badges or N stars
       const wasLabelHovered = this.hoveredLabelIndex !== -1;
       const labelHitBox = this.pickLabelBox(x, y);
@@ -4094,6 +4421,14 @@ export class NetworkGraphRenderer {
         const rect = el.getBoundingClientRect();
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
+        if (this.pickVoidArrow(px, py) && this.voidArrowPos) {
+          this.turnTowardPoint(
+            this.voidArrowPos.targetX,
+            this.voidArrowPos.targetY,
+            this.voidArrowPos.targetZ
+          );
+          return;
+        }
         const labelHit = this.pickLabel(px, py);
         if (labelHit >= 0) {
           handleNodeClick(labelHit);

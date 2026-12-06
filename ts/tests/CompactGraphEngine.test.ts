@@ -78,11 +78,13 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(loaded.size().follows).toBe(4);
     expect(loaded.size().mutes).toBe(1);
 
-    // Subgraph extraction
+    // Subgraph extraction hides muted/overmuted node `d` altogether
     const sub = g.extractVisualSubgraph({ maxDistance: 2, nodeLimit: 50, direction: "outbound" });
-    expect(sub.nodeCount).toBe(4);
-    expect(sub.edgeCount).toBe(4);
+    expect(sub.nodeCount).toBe(3);
+    expect(sub.edgeCount).toBe(3);
     expect(sub.rootIndex).toBe(0);
+    expect(sub.pubKeys).not.toContain(d);
+    expect(sub.overmutedPubKeys).toContain(d);
   });
 
   it("indexes and ranks profiles accurately with FastProfileStore", () => {

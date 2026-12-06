@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
+import { UserName } from "../ui/UserName";
 import FollowedBy from "../ui/FollowedBy";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
-import { resolveDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
 import { fetchUserLiveFromRelays } from "../utils/liveNostr";
@@ -48,20 +48,31 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   viewAsSelectedUser,
   onResetToDefault,
 }) => {
-  const [summary, setSummary] = useState<ProfileSummary | null>(null);
+  const normalizedPubKey = pubKey.toLowerCase();
+  const cachedSummary = ready ? graphClient.getCachedProfileSummary(normalizedPubKey) : undefined;
+  const [summary, setSummary] = useState<ProfileSummary | null>(() => cachedSummary ?? null);
   const [copied, setCopied] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
   const [lookingUpFollows, setLookingUpFollows] = useState(false);
 
-  const normalizedPubKey = pubKey.toLowerCase();
+  // Use synchronous cached summary when switching between users so the card never flashes empty
+  // or triggers redundant missing-profile lookups during the ~2ms worker round-trip.
+  const activeSummary =
+    summary !== null && summary.pubKey === normalizedPubKey
+      ? summary
+      : cachedSummary ?? null;
+  const displaySummary = activeSummary ?? summary;
+  const cardPubKey = displaySummary?.pubKey ?? normalizedPubKey;
+  const summaryMatchesUser = activeSummary !== null;
+  const missingFollows = summaryMatchesUser && activeSummary.followingCount === 0;
 
   const npub = useMemo(() => {
     try {
-      return nip19.npubEncode(pubKey);
+      return nip19.npubEncode(cardPubKey);
     } catch {
-      return pubKey;
+      return cardPubKey;
     }
-  }, [pubKey]);
+  }, [cardPubKey]);
 
   useEffect(() => {
     setCopied(false);
@@ -71,6 +82,10 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
+    const cached = graphClient.getCachedProfileSummary(normalizedPubKey);
+    if (cached) {
+      setSummary(cached);
+    }
     graphClient
       .getProfileSummary(normalizedPubKey)
       .then((res) => {
@@ -103,9 +118,6 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     });
   }, [normalizedPubKey]);
 
-  const summaryMatchesUser = summary !== null && summary.pubKey === normalizedPubKey;
-  const missingFollows = summaryMatchesUser && summary.followingCount === 0;
-
   // Live kind 0 & kind 3 refresh from Nostr relays; force lookup if we don't have their follow list yet
   useEffect(() => {
     if (!ready || !summaryMatchesUser) return;
@@ -116,11 +128,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     const stop = fetchUserLiveFromRelays(
       normalizedPubKey,
       {
-        onProfile: async (liveProfile) => {
-          await graphClient.upsertProfile(liveProfile);
-          if (cancelled) return;
-          const fresh = await graphClient.getProfileSummary(normalizedPubKey);
-          if (!cancelled) setSummary(fresh);
+        onProfile: (liveProfile) => {
+          void graphClient.upsertProfile(liveProfile);
         },
         onListEvent: async (event) => {
           await graphClient.applyEvents([event]);
@@ -145,7 +154,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   }, [normalizedPubKey, ready, summaryMatchesUser, missingFollows]);
 
   const website = useMemo(() => {
-    const raw = summary?.profile.website?.trim();
+    const raw = displaySummary?.profile.website?.trim();
     if (!raw) return null;
     try {
       const normalized =
@@ -154,18 +163,16 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     } catch {
       return null;
     }
-  }, [summary?.profile.website]);
-
-  const resolvedName = resolveDisplayName(summary?.profile.name, pubKey, summary?.profile.nip05);
+  }, [displaySummary?.profile.website]);
 
   const aboutInfo = useMemo(() => {
-    const raw = summary?.profile.about?.trim();
+    const raw = displaySummary?.profile.about?.trim();
     if (!raw) return null;
     return abbreviateAbout(raw);
-  }, [summary?.profile.about]);
+  }, [displaySummary?.profile.about]);
 
-  const hasFollows = summaryMatchesUser && summary.followingCount > 0;
-  const checkingFollows = !summaryMatchesUser || (!hasFollows && lookingUpFollows);
+  const hasFollows = displaySummary !== null && displaySummary.followingCount > 0;
+  const checkingFollows = summaryMatchesUser && !hasFollows && lookingUpFollows;
 
   const copyNpub = async () => {
     try {
@@ -185,44 +192,41 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           : "flex flex-col gap-4 p-5 rounded-2xl bg-base-100 border border-base-300/60 shadow-sm"
       }
     >
-      <div className="flex flex-row gap-2.5 justify-between items-start">
+      <div className="flex flex-row gap-2.5 justify-between items-start min-h-[48px]">
         <div className="flex flex-row gap-3 items-center min-w-0">
           <Avatar
             width={48}
-            pubKey={pubKey}
-            name={summary?.profile.name}
-            picture={summary?.profile.picture}
-            distance={summary?.distance}
-            followedByFriendsCount={summary?.followedByFriendsCount}
+            pubKey={cardPubKey}
+            name={displaySummary?.profile.name}
+            nip05={displaySummary?.profile.nip05}
+            picture={displaySummary?.profile.picture}
+            distance={displaySummary?.distance}
+            followedByFriendsCount={displaySummary?.followedByFriendsCount}
+            lookupIfMissing={displaySummary !== null}
           />
           <div className="min-w-0">
-            <div
-              className={`text-base sm:text-lg truncate ${
-                resolvedName.isPlaceholder
-                  ? "italic font-normal text-slate-400"
-                  : "font-semibold text-slate-100"
-              }`}
-              title={
-                resolvedName.isPlaceholder
-                  ? `${resolvedName.text} (generated placeholder name)`
-                  : resolvedName.text
-              }
-            >
-              {resolvedName.text}
+            <div className="text-base sm:text-lg truncate">
+              <UserName
+                pubKey={cardPubKey}
+                name={displaySummary?.profile.name}
+                nip05={displaySummary?.profile.nip05}
+                realClassName="font-semibold text-slate-100"
+                placeholderClassName="italic font-normal text-slate-400"
+                showTitle={true}
+                lookupIfMissing={displaySummary !== null}
+              />
             </div>
-            {summary?.profile.nip05 && (
-              <div className="text-xs text-slate-400 truncate">
-                {summary.profile.nip05}
-              </div>
-            )}
+            <div className="text-xs text-slate-400 truncate min-h-[16px]">
+              {displaySummary?.profile.nip05 || ""}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {normalizedPubKey !== currentUser.toLowerCase() ? (
+          {cardPubKey !== currentUser.toLowerCase() ? (
             <button
               type="button"
               disabled={!hasFollows}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
+              className={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
                 hasFollows
                   ? "bg-violet-500/32 hover:bg-violet-500/45 border-violet-400/60 text-white cursor-pointer"
                   : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
@@ -271,8 +275,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         <div className="text-xs leading-relaxed text-slate-300/90 break-words [overflow-wrap:anywhere]">
           {aboutExpanded ? (
             <span className="whitespace-pre-wrap">
-              {summary?.profile.about?.slice(0, 1500)}
-              {(summary?.profile.about?.length ?? 0) > 1500 && "…"}
+              {displaySummary?.profile.about?.slice(0, 1500)}
+              {(displaySummary?.profile.about?.length ?? 0) > 1500 && "…"}
             </span>
           ) : (
             <span>{aboutInfo.preview}</span>
@@ -302,44 +306,53 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       )}
 
-      {summaryMatchesUser ? (
+      {displaySummary ? (
         <>
           <FollowedBy
-            distance={summary.distance}
-            followedByFriendsCount={summary.followedByFriendsCount}
-            followedByFriends={summary.followedByFriends}
+            distance={displaySummary.distance}
+            followedByFriendsCount={displaySummary.followedByFriendsCount}
+            followedByFriends={displaySummary.followedByFriends}
           />
 
           {/* Compact relationship & distance badges */}
-          <div className="flex flex-row flex-wrap gap-1.5 items-center">
-            {summary.distance < 1000 && (
+          <div className="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px]">
+            {displaySummary.distance < 1000 && (
               <div className="px-2.5 py-0.5 rounded-full bg-slate-800/65 border border-slate-700/70 text-[11px] text-slate-200">
-                Distance: <b className="text-white">{summary.distance}°</b>
+                Distance: <b className="text-white">{displaySummary.distance}°</b>
               </div>
             )}
-            {normalizedPubKey !== currentUser.toLowerCase() &&
-            summary.isFollowedByRoot &&
-            summary.isFollowingRoot ? (
+            {displaySummary.pubKey !== currentUser.toLowerCase() &&
+            displaySummary.isFollowedByRoot &&
+            displaySummary.isFollowingRoot ? (
               <div className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[11px] font-medium text-emerald-200">
                 ↔ Mutual follow
               </div>
-            ) : normalizedPubKey !== currentUser.toLowerCase() && summary.isFollowedByRoot ? (
+            ) : displaySummary.pubKey !== currentUser.toLowerCase() && displaySummary.isFollowedByRoot ? (
               <div className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200">
                 → You follow
               </div>
-            ) : summary.isFollowingRoot ? (
+            ) : displaySummary.isFollowingRoot ? (
               <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] font-medium text-amber-200">
                 ← Follows you
               </div>
             ) : null}
-            {summary.mutedByCount > 0 && (
+            {displaySummary.isMutedByRoot ? (
+              <div className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-medium text-rose-200">
+                Muted by you
+              </div>
+            ) : displaySummary.isOvermuted ? (
+              <div className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-medium text-rose-200">
+                Overmuted
+              </div>
+            ) : null}
+            {displaySummary.mutedByCount > 0 && (
               <div className="px-2.5 py-0.5 rounded-full bg-slate-800/55 border border-slate-700/60 text-[11px] text-slate-400">
-                Muted by {summary.mutedByCount.toLocaleString()}
+                Muted by {displaySummary.mutedByCount.toLocaleString()}
               </div>
             )}
-            {summary.mutedByFriendsCount > 0 && (
+            {displaySummary.mutedByFriendsCount > 0 && (
               <div className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] text-amber-200">
-                Muted by {summary.mutedByFriendsCount} of your follows
+                Muted by {displaySummary.mutedByFriendsCount} of your follows
               </div>
             )}
           </div>
@@ -347,27 +360,31 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           {/* Infinite horizontal-scrollable Following & Known followers strips (with counts preserved) */}
           <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-800/75">
             <FollowAvatarStrip
-              pubKey={normalizedPubKey}
+              pubKey={displaySummary.pubKey}
               relation="following"
               label="Following"
-              totalCount={summary.followingCount}
+              totalCount={displaySummary.followingCount}
               graphVersion={graphVersion}
               ready={ready}
             />
             <FollowAvatarStrip
-              pubKey={normalizedPubKey}
+              pubKey={displaySummary.pubKey}
               relation="followers"
               label="Known followers"
-              totalCount={summary.followerCount}
+              totalCount={displaySummary.followerCount}
               graphVersion={graphVersion}
               ready={ready}
             />
           </div>
         </>
       ) : (
-        <div className="flex gap-2">
-          <div className="skeleton h-6 w-28 rounded-full" />
-          <div className="skeleton h-6 w-36 rounded-full" />
+        <div className="flex flex-col gap-3 min-h-[168px]">
+          <div className="flex gap-2">
+            <div className="skeleton h-6 w-28 rounded-full" />
+            <div className="skeleton h-6 w-36 rounded-full" />
+          </div>
+          <div className="skeleton h-12 w-full rounded-xl" />
+          <div className="skeleton h-12 w-full rounded-xl" />
         </div>
       )}
 

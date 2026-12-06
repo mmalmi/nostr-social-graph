@@ -41,6 +41,7 @@ export interface ProfileSummary {
   isFollowingRoot: boolean;
   isFollowedByRoot: boolean;
   isMutedByRoot: boolean;
+  isOvermuted: boolean;
   followedByFriendsCount: number;
   followedByFriends: ProfileEntry[];
   mutedByFriendsCount: number;
@@ -94,6 +95,14 @@ export type WorkerRequest =
       relation: RelationKind;
       offset: number;
       limit: number;
+    }
+  | {
+      id: number;
+      type: "getDistanceUsersPage";
+      distance: number;
+      offset: number;
+      limit: number;
+      shuffleSeed?: number;
     }
   | { id: number; type: "getExploreSummary"; sampleCount: number; reshuffle?: boolean }
   | { id: number; type: "search"; query: string; limit: number }

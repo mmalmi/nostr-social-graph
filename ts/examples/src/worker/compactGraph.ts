@@ -156,6 +156,13 @@ export interface VisualSubgraphOptions {
   focusPubKey?: string;
 }
 
+/**
+ * Default overmute ratio threshold (matching iris-social / iris-client):
+ * a user is overmuted when, at the closest follow distance from root with any
+ * follower or muter opinion, `muters * threshold > followers` (or root mutes them directly).
+ */
+export const DEFAULT_OVERMUTE_THRESHOLD = 3;
+
 export interface VisualSubgraphData {
   nodeCount: number;
   edgeCount: number;
@@ -163,6 +170,8 @@ export interface VisualSubgraphData {
   focusIndex: number;
   /** Compact node pubkey strings (only for the visible subgraph nodes). */
   pubKeys: string[];
+  /** Overmuted/muted pubkeys excluded from the visual graph (used to drop spam in live stream). */
+  overmutedPubKeys: string[];
   distances: Uint8Array;
   followerCounts: Uint32Array;
   followingCounts: Uint32Array;
@@ -228,6 +237,10 @@ export class CompactSocialGraph {
   private maxDistance = 0;
   private rootFollowBits: Uint32Array = new Uint32Array(0);
   private rootMuteBits: Uint32Array = new Uint32Array(0);
+  private overmutedBits: Uint32Array = new Uint32Array(0);
+  private overmutedIds: number[] = [];
+  private visibleCountByDistance: Uint32Array = new Uint32Array(0);
+  private visibleReachableCount = 0;
 
   private constructor(
     baseNodeCount: number,
@@ -837,8 +850,171 @@ export class CompactSocialGraph {
     });
     this.rootFollowBits = followBits;
     this.rootMuteBits = muteBits;
+    this.rebuildOvermutedCache();
 
     return performance.now() - t0;
+  }
+
+  private computeOvermutedById(id: number, threshold: number): boolean {
+    if (id < 0 || id >= this.totalNodeCount || id === this.rootId) return false;
+    if (this.mutedByCountById(id) === 0) return false;
+    if (this.isMutingById(this.rootId, id)) return true;
+
+    const distances = this.distances;
+    const distLen = distances.length;
+    let minDist = Infinity;
+    let mutersAtMin = 0;
+
+    this.forEachMuterId(id, (m) => {
+      if (m === this.rootId) {
+        minDist = -1;
+        return;
+      }
+      if (minDist === -1) return;
+      const d = m < distLen ? distances[m] : -1;
+      if (d < 0) return;
+      if (d < minDist) {
+        minDist = d;
+        mutersAtMin = 1;
+      } else if (d === minDist) {
+        mutersAtMin++;
+      }
+    });
+    if (minDist === -1) return true;
+    const maxFollowers = mutersAtMin * threshold;
+    if (mutersAtMin === 0 || !(maxFollowers > 0)) return false;
+
+    let overriddenByFollowers = false;
+    let followersAtMin = 0;
+    this.forEachFollowerId(id, (f) => {
+      if (overriddenByFollowers) return;
+      const d = f < distLen ? distances[f] : -1;
+      if (d < 0) return;
+      if (d < minDist) {
+        overriddenByFollowers = true;
+        return;
+      }
+      if (d === minDist && ++followersAtMin >= maxFollowers) {
+        overriddenByFollowers = true;
+      }
+    });
+    return !overriddenByFollowers;
+  }
+
+  private rebuildOvermutedCache(): void {
+    const total = this.totalNodeCount;
+    const bitWords = (total + 31) >>> 5;
+    const bits = new Uint32Array(bitWords);
+    const overmutedIds: number[] = [];
+
+    const visByDist = new Uint32Array(this.maxDistance + 1);
+    let visReachable = 0;
+    for (let d = 0; d <= this.maxDistance; d++) {
+      const c = this.distanceOffsets[d + 1] - this.distanceOffsets[d];
+      visByDist[d] = c;
+      visReachable += c;
+    }
+
+    const markIfOvermuted = (id: number) => {
+      if (id < 0 || id >= total || id === this.rootId) return;
+      if (((bits[id >>> 5] >>> (id & 31)) & 1) === 1) return;
+      if (!this.computeOvermutedById(id, DEFAULT_OVERMUTE_THRESHOLD)) return;
+      bits[id >>> 5] |= 1 << (id & 31);
+      overmutedIds.push(id);
+      if (id < this.distances.length) {
+        const d = this.distances[id];
+        if (d >= 0 && d <= this.maxDistance && visByDist[d] > 0) {
+          visByDist[d]--;
+          visReachable--;
+        }
+      }
+    };
+
+    const baseN = this.baseNodeCount;
+    for (let id = 0; id < baseN; id++) {
+      if (this.muterOffsets[id + 1] > this.muterOffsets[id]) {
+        markIfOvermuted(id);
+      }
+    }
+    if (this.addedMuters.size > 0) {
+      for (const [id, muters] of this.addedMuters) {
+        if (muters.size > 0) {
+          markIfOvermuted(id);
+        }
+      }
+    }
+
+    this.overmutedBits = bits;
+    this.overmutedIds = overmutedIds;
+    this.visibleCountByDistance = visByDist;
+    this.visibleReachableCount = visReachable;
+  }
+
+  /**
+   * Whether `id` is hidden/overmuted under the current root's perspective:
+   * directly muted by root, or `muters * threshold > followers` at the nearest
+   * reachable follow distance with any follower or muter opinion.
+   */
+  isOvermutedById(id: number, threshold = DEFAULT_OVERMUTE_THRESHOLD): boolean {
+    if (id < 0 || id === this.rootId) return false;
+    if (threshold === DEFAULT_OVERMUTE_THRESHOLD) {
+      const word = id >>> 5;
+      if (word >= this.overmutedBits.length) return false;
+      return ((this.overmutedBits[word] >>> (id & 31)) & 1) === 1;
+    }
+    return this.computeOvermutedById(id, threshold);
+  }
+
+  isOvermuted(pubKey: string, threshold = DEFAULT_OVERMUTE_THRESHOLD): boolean {
+    const id = this.idOf(pubKey);
+    return id !== -1 && this.isOvermutedById(id, threshold);
+  }
+
+  getOvermutedPubKeys(): string[] {
+    const out = new Array<string>(this.overmutedIds.length);
+    for (let i = 0; i < this.overmutedIds.length; i++) {
+      out[i] = this.strOf(this.overmutedIds[i]);
+    }
+    return out;
+  }
+
+  visibleFollowingCountById(id: number): number {
+    if (id < 0) return 0;
+    let count = 0;
+    this.forEachFollowedId(id, (tid) => {
+      if (!this.isOvermutedById(tid)) count++;
+    });
+    return count;
+  }
+
+  visibleFollowerCountById(id: number): number {
+    if (id < 0) return 0;
+    let count = 0;
+    this.forEachFollowerId(id, (fid) => {
+      if (!this.isOvermutedById(fid)) count++;
+    });
+    return count;
+  }
+
+  visibleUserCountByDistance(distance: number): number {
+    if (distance < 0 || distance >= this.visibleCountByDistance.length) return 0;
+    return this.visibleCountByDistance[distance];
+  }
+
+  /** Reachable graph stats excluding overmuted users (used for UI counts & Explore). */
+  visibleSize(): CompactGraphSize {
+    const sizeByDistance: Record<number, number> = {};
+    for (let d = 0; d <= this.maxDistance; d++) {
+      const c = this.visibleCountByDistance[d] ?? 0;
+      if (c > 0) sizeByDistance[d] = c;
+    }
+    return {
+      users: this.visibleReachableCount,
+      totalIdentities: Math.max(0, this.totalNodeCount - this.overmutedIds.length),
+      follows: this.baseFollowCount + this.followDelta,
+      mutes: this.baseMuteCount + this.muteDelta,
+      sizeByDistance,
+    };
   }
 
   private forEachFollowedId(owner: number, fn: (target: number) => void): void {
@@ -956,7 +1132,7 @@ export class CompactSocialGraph {
 
   isFollowingById(follower: number, target: number): boolean {
     if (follower < 0 || target < 0) return false;
-    if (follower === this.rootId && target < this.distances.length) {
+    if (follower === this.rootId && (target >>> 5) < this.rootFollowBits.length) {
       return ((this.rootFollowBits[target >>> 5] >>> (target & 31)) & 1) === 1;
     }
     const over = this.followOverlay.size > 0 ? this.followOverlay.get(follower) : undefined;
@@ -976,7 +1152,7 @@ export class CompactSocialGraph {
 
   isMutingById(muter: number, target: number): boolean {
     if (muter < 0 || target < 0) return false;
-    if (muter === this.rootId && target < this.distances.length) {
+    if (muter === this.rootId && (target >>> 5) < this.rootMuteBits.length) {
       return ((this.rootMuteBits[target >>> 5] >>> (target & 31)) & 1) === 1;
     }
     const over = this.muteOverlay.size > 0 ? this.muteOverlay.get(muter) : undefined;
@@ -1013,7 +1189,7 @@ export class CompactSocialGraph {
     if (targetFollowers > rootFollows * 3) {
       // Iterate root's smaller follow list and binary-search each friend's follows.
       this.forEachFollowedId(this.rootId, (f) => {
-        if (this.isFollowingById(f, target)) count++;
+        if (!this.isOvermutedById(f) && this.isFollowingById(f, target)) count++;
       });
       return count;
     }
@@ -1021,7 +1197,7 @@ export class CompactSocialGraph {
     const bits = this.rootFollowBits;
     const maxLen = this.distances.length;
     this.forEachFollowerId(target, (f) => {
-      if (f < maxLen && ((bits[f >>> 5] >>> (f & 31)) & 1) === 1) {
+      if (f < maxLen && ((bits[f >>> 5] >>> (f & 31)) & 1) === 1 && !this.isOvermutedById(f)) {
         count++;
       }
     });
@@ -1039,6 +1215,7 @@ export class CompactSocialGraph {
     const topScores: number[] = [];
 
     const consider = (f: number) => {
+      if (this.isOvermutedById(f)) return;
       count++;
       const score = this.followerCountById(f);
       if (topIds.length < maxSample) {
@@ -1080,7 +1257,7 @@ export class CompactSocialGraph {
     let count = 0;
     const sampleIds: number[] = [];
     this.forEachMuterId(target, (m) => {
-      if (m < maxLen && ((bits[m >>> 5] >>> (m & 31)) & 1) === 1) {
+      if (m < maxLen && ((bits[m >>> 5] >>> (m & 31)) & 1) === 1 && !this.isOvermutedById(m)) {
         count++;
         if (sampleIds.length < maxSample) sampleIds.push(m);
       }
@@ -1103,32 +1280,101 @@ export class CompactSocialGraph {
     };
   }
 
-  /** O(k) unique random sampling directly from the contiguous BFS distance slice. */
+  /** O(k) unique random sampling directly from the contiguous BFS distance slice, excluding overmuted users. */
   sampleUsersByDistance(distance: number, count: number): number[] {
-    if (distance < 0 || distance > this.maxDistance) return [];
+    if (distance < 0 || distance > this.maxDistance || count <= 0) return [];
     const start = this.distanceOffsets[distance];
     const end = this.distanceOffsets[distance + 1];
     const bucketLen = end - start;
-    if (bucketLen === 0) return [];
-    if (bucketLen <= count) {
+    const visibleLen = this.visibleCountByDistance[distance] ?? 0;
+    if (bucketLen === 0 || visibleLen === 0) return [];
+    if (visibleLen <= count) {
       const out: number[] = [];
-      for (let i = start; i < end; i++) out.push(this.bfsOrder[i]);
+      for (let i = start; i < end; i++) {
+        const id = this.bfsOrder[i];
+        if (!this.isOvermutedById(id)) out.push(id);
+      }
       return out;
     }
-    // Floyd's algorithm for unbiased O(k) sampling without replacement.
+    // Fast rejection sampling when most of the bucket is visible; falls back to exact Floyd sampling.
     const chosen = new Set<number>();
     const out: number[] = [];
-    for (let j = bucketLen - count; j < bucketLen; j++) {
-      const r = Math.floor(Math.random() * (j + 1));
-      const pick = chosen.has(r) ? j : r;
-      chosen.add(pick);
-      out.push(this.bfsOrder[start + pick]);
+    const maxAttempts = Math.min(bucketLen * 2, count * 12);
+    for (let attempt = 0; attempt < maxAttempts && out.length < count; attempt++) {
+      const idx = start + Math.floor(Math.random() * bucketLen);
+      if (chosen.has(idx)) continue;
+      chosen.add(idx);
+      const id = this.bfsOrder[idx];
+      if (!this.isOvermutedById(id)) {
+        out.push(id);
+      }
     }
-    return out;
+    if (out.length === count) return out;
+
+    const visible: number[] = [];
+    for (let i = start; i < end; i++) {
+      const id = this.bfsOrder[i];
+      if (!this.isOvermutedById(id)) visible.push(id);
+    }
+    if (visible.length <= count) return visible;
+    const floydChosen = new Set<number>();
+    const exactOut: number[] = [];
+    for (let j = visible.length - count; j < visible.length; j++) {
+      const r = Math.floor(Math.random() * (j + 1));
+      const pick = floydChosen.has(r) ? j : r;
+      floydChosen.add(pick);
+      exactOut.push(visible[pick]);
+    }
+    return exactOut;
   }
 
   /**
-   * Collect all followed or follower node IDs for `pubKey`, ordered by closeness
+   * Collect all non-overmuted node IDs at `distance`.
+   * When `shuffleSeed === 0`, orders by follower count descending;
+   * when `shuffleSeed !== 0` (and `distance > 0`), applies a deterministic seeded shuffle
+   * so horizontal infinite scroll pages through every user at that distance without duplicates.
+   */
+  getDistanceUserIds(distance: number, shuffleSeed = 0): Uint32Array {
+    if (distance < 0 || distance > this.maxDistance) return new Uint32Array(0);
+    const start = this.distanceOffsets[distance];
+    const end = this.distanceOffsets[distance + 1];
+    const visibleLen = this.visibleCountByDistance[distance] ?? 0;
+    if (visibleLen === 0 || end <= start) return new Uint32Array(0);
+
+    const out = new Uint32Array(visibleLen);
+    let n = 0;
+    for (let i = start; i < end; i++) {
+      const id = this.bfsOrder[i];
+      if (!this.isOvermutedById(id)) {
+        out[n++] = id;
+      }
+    }
+    const result = n === visibleLen ? out : out.subarray(0, n);
+    if (result.length <= 1) return result;
+
+    if (shuffleSeed !== 0 && distance > 0) {
+      // Deterministic mulberry32 PRNG Fisher-Yates shuffle keyed by (shuffleSeed, distance).
+      let state = (shuffleSeed ^ Math.imul(distance + 1, 0x9e3779b1)) >>> 0;
+      for (let i = result.length - 1; i > 0; i--) {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        const r = ((t ^ (t >>> 14)) >>> 0) % (i + 1);
+        const tmp = result[i];
+        result[i] = result[r];
+        result[r] = tmp;
+      }
+      return result;
+    }
+
+    // Order by follower count descending so recognizable users appear first.
+    const arr = Array.from(result);
+    arr.sort((a, b) => this.followerCountById(b) - this.followerCountById(a));
+    return Uint32Array.from(arr);
+  }
+
+  /**
+   * Collect all non-overmuted followed or follower node IDs for `pubKey`, ordered by closeness
    * to the current root (follow distance ascending) then follower count descending.
    */
   getSortedRelationIds(pubKey: string, relation: "following" | "followers"): Uint32Array {
@@ -1136,9 +1382,13 @@ export class CompactSocialGraph {
     if (id === -1) return new Uint32Array(0);
     const ids: number[] = [];
     if (relation === "following") {
-      this.forEachFollowedId(id, (tid) => ids.push(tid));
+      this.forEachFollowedId(id, (tid) => {
+        if (!this.isOvermutedById(tid)) ids.push(tid);
+      });
     } else {
-      this.forEachFollowerId(id, (fid) => ids.push(fid));
+      this.forEachFollowerId(id, (fid) => {
+        if (!this.isOvermutedById(fid)) ids.push(fid);
+      });
     }
     if (ids.length <= 1) return Uint32Array.from(ids);
 
@@ -1153,15 +1403,16 @@ export class CompactSocialGraph {
     return Uint32Array.from(ids);
   }
 
-  /** Top followed users at a given distance (used for meaningful previews). */
+  /** Top followed non-overmuted users at a given distance (used for meaningful previews). */
   topUsersAtDistance(distance: number, count: number): number[] {
-    if (distance < 0 || distance > this.maxDistance) return [];
+    if (distance < 0 || distance > this.maxDistance || count <= 0) return [];
     const start = this.distanceOffsets[distance];
     const end = this.distanceOffsets[distance + 1];
     const topIds: number[] = [];
     const topScores: number[] = [];
     for (let i = start; i < end; i++) {
       const id = this.bfsOrder[i];
+      if (this.isOvermutedById(id)) continue;
       const score = this.followerCountById(id);
       if (topIds.length < count) {
         let pos = topIds.length;
@@ -1266,6 +1517,7 @@ export class CompactSocialGraph {
         }
         this.rootMuteBits = muteBits;
       }
+      this.rebuildOvermutedCache();
     }
     return true;
   }
@@ -1473,7 +1725,7 @@ export class CompactSocialGraph {
     const userCountByDistance: number[] = [];
     const displayMaxDist = Math.min(this.maxDistance, 6);
     for (let d = 0; d <= displayMaxDist; d++) {
-      userCountByDistance.push(this.distanceOffsets[d + 1] - this.distanceOffsets[d]);
+      userCountByDistance.push(this.visibleCountByDistance[d] ?? 0);
     }
 
     const selectedIds: number[] = [this.rootId];
@@ -1488,7 +1740,7 @@ export class CompactSocialGraph {
       return idx;
     };
 
-    if (focusGraphId !== -1 && focusGraphId !== this.rootId) {
+    if (focusGraphId !== -1 && focusGraphId !== this.rootId && !this.isOvermutedById(focusGraphId)) {
       addNode(focusGraphId);
     }
 
@@ -1497,9 +1749,7 @@ export class CompactSocialGraph {
     const remainingTotal = Math.max(0, nodeLimit - selectedIds.length);
     const availablePerDist: number[] = [];
     for (let d = 1; d <= maxDist; d++) {
-      availablePerDist.push(
-        d <= this.maxDistance ? this.distanceOffsets[d + 1] - this.distanceOffsets[d] : 0
-      );
+      availablePerDist.push(d <= this.maxDistance ? (this.visibleCountByDistance[d] ?? 0) : 0);
     }
 
     const quotaPerDist: number[] = new Array(maxDist).fill(0);
@@ -1537,7 +1787,7 @@ export class CompactSocialGraph {
       }
     }
 
-    // Score & pick top nodes at each distance without sorting the entire 164k bucket.
+    // Score & pick top non-overmuted nodes at each distance without sorting the entire 164k bucket.
     const rootBits = this.rootFollowBits;
     const maxLen = this.distances.length;
     for (let d = 1; d <= maxDist; d++) {
@@ -1545,22 +1795,26 @@ export class CompactSocialGraph {
       if (want <= 0 || d > this.maxDistance) continue;
       const start = this.distanceOffsets[d];
       const end = this.distanceOffsets[d + 1];
-      const bucketLen = end - start;
+      const visibleLen = this.visibleCountByDistance[d] ?? 0;
+      if (visibleLen === 0) continue;
 
-      if (bucketLen <= want) {
+      if (visibleLen <= want) {
         for (let i = start; i < end; i++) {
           if (selectedIds.length >= nodeLimit) break;
-          addNode(this.bfsOrder[i]);
+          const gid = this.bfsOrder[i];
+          if (this.isOvermutedById(gid)) continue;
+          addNode(gid);
         }
         continue;
       }
 
-      // Compute importance scores and pick top `want` via partial quickselect / bucketed pass.
-      const candidates = new Uint32Array(bucketLen);
-      const scores = new Float32Array(bucketLen);
-      for (let i = 0; i < bucketLen; i++) {
-        const gid = this.bfsOrder[start + i];
-        candidates[i] = gid;
+      // Compute importance scores for non-overmuted candidates and pick top `want`.
+      const candidates = new Uint32Array(visibleLen);
+      const scores = new Float32Array(visibleLen);
+      let candCount = 0;
+      for (let i = start; i < end; i++) {
+        const gid = this.bfsOrder[i];
+        if (this.isOvermutedById(gid)) continue;
         const followers = this.followerCountById(gid);
         let s = Math.log1p(followers) * 2.5;
         if (d === 1) {
@@ -1575,31 +1829,36 @@ export class CompactSocialGraph {
           const step = fe - fs > 400 ? Math.ceil((fe - fs) / 400) : 1;
           for (let p = fs; p < fe; p += step) {
             const f = this.followerSources[p];
-            if (f < maxLen && ((rootBits[f >>> 5] >>> (f & 31)) & 1) === 1) mutual += step;
+            if (f < maxLen && ((rootBits[f >>> 5] >>> (f & 31)) & 1) === 1 && !this.isOvermutedById(f)) {
+              mutual += step;
+            }
           }
           s += Math.log1p(mutual) * 5.0;
         }
-        scores[i] = s;
+        candidates[candCount] = gid;
+        scores[candCount] = s;
+        candCount++;
       }
+      if (candCount === 0) continue;
 
       // Fast threshold estimation via sampling 512 items -> linear filter -> sort small candidate set.
-      const sampleCount = Math.min(512, bucketLen);
+      const sampleCount = Math.min(512, candCount);
       const sampleScores = new Float32Array(sampleCount);
       for (let i = 0; i < sampleCount; i++) {
-        sampleScores[i] = scores[Math.floor((i * bucketLen) / sampleCount)];
+        sampleScores[i] = scores[Math.floor((i * candCount) / sampleCount)];
       }
       sampleScores.sort();
-      const targetQuantile = Math.max(0, 1 - (want * 1.35) / bucketLen);
+      const targetQuantile = Math.max(0, 1 - (want * 1.35) / candCount);
       const threshold = sampleScores[Math.min(sampleCount - 1, Math.floor(targetQuantile * sampleCount))];
 
       const finalists: number[] = [];
-      for (let i = 0; i < bucketLen; i++) {
+      for (let i = 0; i < candCount; i++) {
         if (scores[i] >= threshold) finalists.push(i);
       }
       if (finalists.length < want) {
         // Fallback: take all indices and sort
         finalists.length = 0;
-        for (let i = 0; i < bucketLen; i++) finalists.push(i);
+        for (let i = 0; i < candCount; i++) finalists.push(i);
       }
       finalists.sort((a, b) => scores[b] - scores[a]);
       for (let i = 0; i < finalists.length && selectedIds.length < nodeLimit && i < want; i++) {
@@ -1624,8 +1883,9 @@ export class CompactSocialGraph {
     }
 
     // Compute exact followedByFriendsCount for ALL selected nodes in one single fast pass
-    // over root's direct follows (O(sum of deg(rootFollows)) instead of O(nodeCount * maxFollowers)).
+    // over root's non-overmuted direct follows.
     this.forEachFollowedId(this.rootId, (friendId) => {
+      if (this.isOvermutedById(friendId)) return;
       this.forEachFollowedId(friendId, (targetId) => {
         const idx = selectedMap.get(targetId);
         if (idx !== undefined && idx !== 0) {
@@ -1816,6 +2076,7 @@ export class CompactSocialGraph {
       rootIndex: 0,
       focusIndex: focusGraphId !== -1 ? (selectedMap.get(focusGraphId) ?? -1) : -1,
       pubKeys,
+      overmutedPubKeys: this.getOvermutedPubKeys(),
       distances,
       followerCounts,
       followingCounts,

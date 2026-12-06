@@ -205,8 +205,11 @@ export class FastProfileStore {
 
       if (lex <= 0) continue;
 
-      // Fast social boost for tie-breaking among lexical candidates.
+      // Hide overmuted/muted users altogether from search results.
       const gid = graph.idOf(this.pubKeys[i]);
+      if (gid !== -1 && graph.isOvermutedById(gid)) continue;
+
+      // Fast social boost for tie-breaking among lexical candidates.
       let social = 0;
       if (gid !== -1) {
         const dist = graph.getDistanceById(gid);

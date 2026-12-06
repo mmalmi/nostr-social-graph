@@ -1,38 +1,59 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import MinidenticonImg from "./MinidenticonImg";
 import ProxyImg from "./ProxyImg";
 import { Badge } from "./Badge";
-import { formatDisplayName } from "../utils/coolName";
+import { useLiveProfile } from "../hooks/useLiveProfile";
+
+const loadedImgUrls = new Set<string>();
+const MAX_LOADED_IMG_CACHE = 2000;
+
+function markImgLoaded(src: string): void {
+  if (loadedImgUrls.size >= MAX_LOADED_IMG_CACHE) {
+    const oldest = loadedImgUrls.values().next().value;
+    if (oldest !== undefined) loadedImgUrls.delete(oldest);
+  }
+  loadedImgUrls.add(src);
+}
 
 export const Avatar: React.FC<{
   width?: number;
   pubKey: string;
   name?: string;
+  nip05?: string;
   picture?: string;
   distance?: number;
   followedByFriendsCount?: number;
   showBadge?: boolean;
   showTooltip?: boolean;
+  lookupIfMissing?: boolean;
 }> = React.memo(
   ({
     width = 44,
     pubKey,
     name,
+    nip05,
     picture,
     distance,
     followedByFriendsCount,
     showBadge = true,
     showTooltip = true,
+    lookupIfMissing = true,
   }) => {
-    const [loaded, setLoaded] = useState(false);
-    const [failed, setFailed] = useState(false);
+    const { picture: effectivePicture, resolved } = useLiveProfile(
+      pubKey,
+      { name, nip05, picture },
+      lookupIfMissing
+    );
+    const [loadedSrc, setLoadedSrc] = useState<string | null>(() =>
+      effectivePicture && loadedImgUrls.has(effectivePicture) ? effectivePicture : null
+    );
+    const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
-    useEffect(() => {
-      setLoaded(false);
-      setFailed(false);
-    }, [picture, pubKey]);
-
-    const tooltip = showTooltip ? formatDisplayName(name, pubKey) : "";
+    const isLoaded =
+      Boolean(effectivePicture) &&
+      (loadedSrc === effectivePicture || loadedImgUrls.has(effectivePicture!));
+    const isFailed = Boolean(effectivePicture) && failedSrc === effectivePicture;
+    const tooltip = showTooltip ? resolved.text : "";
 
     return (
       <div
@@ -51,17 +72,21 @@ export const Avatar: React.FC<{
           title={tooltip}
         >
           <MinidenticonImg username={pubKey} className="w-full h-full object-cover" />
-          {picture && !failed && (
+          {effectivePicture && !isFailed && (
             <ProxyImg
+              key={effectivePicture}
               width={width}
               square={true}
-              src={picture}
+              src={effectivePicture}
               alt=""
-              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
-                loaded ? "opacity-100" : "opacity-0 pointer-events-none"
+              className={`absolute inset-0 w-full h-full object-cover ${
+                isLoaded ? "opacity-100" : "opacity-0 pointer-events-none transition-opacity duration-150"
               }`}
-              onLoad={() => setLoaded(true)}
-              onError={() => setFailed(true)}
+              onLoad={() => {
+                markImgLoaded(effectivePicture);
+                setLoadedSrc(effectivePicture);
+              }}
+              onError={() => setFailedSrc(effectivePicture)}
               hideBroken={true}
             />
           )}

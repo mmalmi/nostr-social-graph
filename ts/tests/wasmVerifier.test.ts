@@ -11,6 +11,7 @@ import {
   clearFetchedLiveUsers,
   closeLiveUserFetcher,
   fetchUserLiveFromRelays,
+  requestMissingProfiles,
 } from "../examples/src/utils/liveNostr";
 import { requireValidSignature } from "../src/nostrIdentityJson";
 import type { NostrListEvent, ProfileEntry } from "../examples/src/worker/protocol";
@@ -185,6 +186,82 @@ describe("nostr-pubsub WASM verifier integration", () => {
         pubkey,
         created_at: 1_700_000_200,
         tags: [["p", friend]],
+      });
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it("batches and verifies missing kind 0 profiles with requestMissingProfiles", async () => {
+    const skA = generateSecretKey();
+    const pkA = getPublicKey(skA);
+    const skB = generateSecretKey();
+    const pkB = getPublicKey(skB);
+
+    const profileA = finalizeEvent(
+      {
+        kind: 0,
+        created_at: 1_700_000_300,
+        tags: [],
+        content: JSON.stringify({ display_name: "Batched Alice", picture: "https://example.com/a.png" }),
+      },
+      skA
+    );
+    const profileB = finalizeEvent(
+      {
+        kind: 0,
+        created_at: 1_700_000_301,
+        tags: [],
+        content: JSON.stringify({ name: "Batched Bob", nip05: "bob@example.com" }),
+      },
+      skB
+    );
+    const forgedB = {
+      ...finalizeEvent(
+        {
+          kind: 0,
+          created_at: 1_700_000_999,
+          tags: [],
+          content: JSON.stringify({ name: "Forged Bob" }),
+        },
+        skB
+      ),
+      sig: "0".repeat(128),
+    };
+
+    const relay = await startMockRelay([forgedB, profileA, profileB]);
+    try {
+      const received = new Map<string, { name: string; nip05?: string; picture?: string }>();
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("Timed out waiting for batched profiles")), 4000);
+        const stop = requestMissingProfiles(
+          [pkA, pkB],
+          (p) => {
+            received.set(p.pubKey, { name: p.name, nip05: p.nip05, picture: p.picture });
+            if (received.size === 2) {
+              clearTimeout(timeout);
+              stop();
+              resolve();
+            }
+          },
+          {
+            relays: [relay.url],
+            timeoutMs: 3000,
+            websocketImplementation: WebSocket as unknown as typeof globalThis.WebSocket,
+            force: true,
+          }
+        );
+      });
+
+      expect(received.get(pkA)).toEqual({
+        name: "Batched Alice",
+        nip05: undefined,
+        picture: "https://example.com/a.png",
+      });
+      expect(received.get(pkB)).toEqual({
+        name: "Batched Bob",
+        nip05: "bob@example.com",
+        picture: undefined,
       });
     } finally {
       await relay.close();

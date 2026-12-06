@@ -31,6 +31,10 @@ class GraphWorkerClient {
   >();
   private listeners = new Set<Listener>();
   private profileListeners = new Set<ProfileListener>();
+  private liveProfiles = new Map<string, ProfileEntry>();
+  private summaryCache = new Map<string, ProfileSummary>();
+  private firstRelationsCache = new Map<string, RelationsPage>();
+  private cacheKeyPrefix = "";
   private currentStatus: GraphStatusSnapshot = {
     ready: false,
     loading: true,
@@ -65,6 +69,12 @@ class GraphWorkerClient {
     this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       const msg = event.data;
       if ("status" in msg) {
+        const nextPrefix = `${msg.status.root}:${msg.status.version}`;
+        if (nextPrefix !== this.cacheKeyPrefix) {
+          this.cacheKeyPrefix = nextPrefix;
+          this.summaryCache.clear();
+          this.firstRelationsCache.clear();
+        }
         this.currentStatus = msg.status;
         for (const fn of this.listeners) fn(msg.status);
         return;
@@ -92,6 +102,20 @@ class GraphWorkerClient {
   subscribeProfiles(listener: ProfileListener): () => void {
     this.profileListeners.add(listener);
     return () => this.profileListeners.delete(listener);
+  }
+
+  getCachedProfile(pubKey: string): ProfileEntry | undefined {
+    return this.liveProfiles.get(pubKey.toLowerCase());
+  }
+
+  getCachedProfileSummary(pubKey: string): ProfileSummary | undefined {
+    if (!this.cacheKeyPrefix) return undefined;
+    return this.summaryCache.get(`${this.cacheKeyPrefix}:${pubKey.toLowerCase()}`);
+  }
+
+  getCachedFirstRelationsPage(pubKey: string, relation: RelationKind): RelationsPage | undefined {
+    if (!this.cacheKeyPrefix) return undefined;
+    return this.firstRelationsCache.get(`${this.cacheKeyPrefix}:${pubKey.toLowerCase()}:${relation}`);
   }
 
   private call<T>(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<T> {
@@ -140,17 +164,52 @@ class GraphWorkerClient {
     return this.call({ type: "setRoot", root });
   }
 
-  getProfileSummary(pubKey: string): Promise<ProfileSummary> {
-    return this.call({ type: "getProfileSummary", pubKey });
+  async getProfileSummary(pubKey: string): Promise<ProfileSummary> {
+    const pk = pubKey.toLowerCase();
+    const prefix = this.cacheKeyPrefix;
+    const res = await this.call<ProfileSummary>({ type: "getProfileSummary", pubKey: pk });
+    if (prefix && prefix === this.cacheKeyPrefix) {
+      if (this.summaryCache.size >= 64) {
+        const oldest = this.summaryCache.keys().next().value;
+        if (oldest !== undefined) this.summaryCache.delete(oldest);
+      }
+      this.summaryCache.set(`${prefix}:${pk}`, res);
+    }
+    return res;
   }
 
-  getRelationsPage(
+  async getRelationsPage(
     pubKey: string,
     relation: RelationKind,
     offset = 0,
     limit = 32
   ): Promise<RelationsPage> {
-    return this.call({ type: "getRelationsPage", pubKey, relation, offset, limit });
+    const pk = pubKey.toLowerCase();
+    const prefix = this.cacheKeyPrefix;
+    const res = await this.call<RelationsPage>({
+      type: "getRelationsPage",
+      pubKey: pk,
+      relation,
+      offset,
+      limit,
+    });
+    if (offset === 0 && prefix && prefix === this.cacheKeyPrefix) {
+      if (this.firstRelationsCache.size >= 64) {
+        const oldest = this.firstRelationsCache.keys().next().value;
+        if (oldest !== undefined) this.firstRelationsCache.delete(oldest);
+      }
+      this.firstRelationsCache.set(`${prefix}:${pk}:${relation}`, res);
+    }
+    return res;
+  }
+
+  getDistanceUsersPage(
+    distance: number,
+    offset = 0,
+    limit = 24,
+    shuffleSeed = 0
+  ): Promise<RelationsPage> {
+    return this.call({ type: "getDistanceUsersPage", distance, offset, limit, shuffleSeed });
   }
 
   getExploreSummary(sampleCount = 4, reshuffle = false): Promise<ExploreBucket[]> {
@@ -190,12 +249,19 @@ class GraphWorkerClient {
   }
 
   upsertProfile(profile: ProfileEntry): Promise<boolean> {
-    const normalized: ProfileEntry = {
-      ...profile,
-      pubKey: profile.pubKey.toLowerCase(),
+    const pk = profile.pubKey.toLowerCase();
+    const prev = this.liveProfiles.get(pk);
+    const merged: ProfileEntry = {
+      pubKey: pk,
+      name: profile.name || prev?.name || "",
+      nip05: profile.nip05 ?? prev?.nip05,
+      picture: profile.picture ?? prev?.picture,
+      about: profile.about ?? prev?.about,
+      website: profile.website ?? prev?.website,
     };
-    for (const fn of this.profileListeners) fn(normalized);
-    return this.call({ type: "upsertProfile", profile: normalized });
+    this.liveProfiles.set(pk, merged);
+    for (const fn of this.profileListeners) fn(merged);
+    return this.call({ type: "upsertProfile", profile: merged });
   }
 
   cancelDownload(): Promise<boolean> {

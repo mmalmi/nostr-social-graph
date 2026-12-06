@@ -40,9 +40,11 @@ let lastDecodeMs = 0;
 let lastBfsMs = 0;
 let versionCounter = 0;
 let activeAbort: AbortController | null = null;
-let cachedExplore: { root: string; version: number; buckets: ExploreBucket[] } | null = null;
+let cachedExplore: { root: string; version: number; sampleCount: number; buckets: ExploreBucket[] } | null = null;
 const relationCache = new Map<string, { root: string; version: number; ids: Uint32Array }>();
 const MAX_RELATION_CACHE = 8;
+const distancePageCache = new Map<string, { root: string; version: number; ids: Uint32Array }>();
+const MAX_DISTANCE_PAGE_CACHE = 16;
 let hashtreeSearchPromise: Promise<((q: string, limit: number) => Promise<SearchHit[]>) | null> | null = null;
 let profileInitPromise: Promise<void> | null = null;
 
@@ -225,7 +227,7 @@ function loadGraphBytes(
     progressLoaded: 0,
     progressTotal: 0,
     error: null,
-    stats: graph.size(),
+    stats: graph.visibleSize(),
   });
 }
 
@@ -262,12 +264,15 @@ async function getHashtreeSearch(): Promise<((q: string, limit: number) => Promi
         const client = createHashtreeProfileSearch(indexRef, initConfig?.blossomServersRaw ?? null);
         if (!client) return null;
         return async (q: string, limit: number): Promise<SearchHit[]> => {
-          const results = await client.index.search(client.root, q, { limit });
-          return results.map((r) => {
+          const fetchLimit = Math.max(limit * 2, limit + 16);
+          const results = await client.index.search(client.root, q, { limit: fetchLimit });
+          const filtered: SearchHit[] = [];
+          for (const r of results) {
             const pk = r.id.toLowerCase();
-            const p = profiles.getProfile(pk);
             const gid = graph.idOf(pk);
-            return {
+            if (gid !== -1 && graph.isOvermutedById(gid)) continue;
+            const p = profiles.getProfile(pk);
+            filtered.push({
               pubKey: pk,
               name: p?.name || pk,
               nip05: p?.nip05,
@@ -276,8 +281,10 @@ async function getHashtreeSearch(): Promise<((q: string, limit: number) => Promi
               followedByFriendsCount: gid === -1 ? 0 : graph.followedByFriendsCountById(gid),
               followerCount: gid === -1 ? 0 : graph.followerCountById(gid),
               score: 1 / Math.max(r.score, 1),
-            };
-          });
+            });
+            if (filtered.length >= limit) break;
+          }
+          return filtered;
         };
       } catch (err) {
         console.warn("Invalid hashtree profile search index:", err);
@@ -300,13 +307,14 @@ function buildProfileSummary(pubKey: string): ProfileSummary {
   const id = graph.idOf(pk);
   const rootId = graph.getRootId();
   const distance = id === -1 ? 1000 : graph.getDistanceById(id);
-  const followingCount = id === -1 ? 0 : graph.followingCountById(id);
-  const followerCount = id === -1 ? 0 : graph.followerCountById(id);
+  const followingCount = id === -1 ? 0 : graph.visibleFollowingCountById(id);
+  const followerCount = id === -1 ? 0 : graph.visibleFollowerCountById(id);
   const mutedCount = id === -1 ? 0 : graph.mutedCountById(id);
   const mutedByCount = id === -1 ? 0 : graph.mutedByCountById(id);
   const isFollowingRoot = id !== -1 && id !== rootId && graph.isFollowingById(id, rootId);
   const isFollowedByRoot = id !== -1 && id !== rootId && graph.isFollowingById(rootId, id);
   const isMutedByRoot = id !== -1 && id !== rootId && graph.isMutingById(rootId, id);
+  const isOvermuted = id !== -1 && graph.isOvermutedById(id);
   const fbf = id === -1 ? { count: 0, sampleIds: [] } : graph.followedByFriendsSummaryById(id, 4);
   const mbf = id === -1 ? { count: 0, sampleIds: [] } : graph.mutedByFriendsSummaryById(id, 3);
   const profile = profiles.getProfile(pk) ?? { pubKey: pk, name: "" };
@@ -321,6 +329,7 @@ function buildProfileSummary(pubKey: string): ProfileSummary {
     isFollowingRoot,
     isFollowedByRoot,
     isMutedByRoot,
+    isOvermuted,
     followedByFriendsCount: fbf.count,
     followedByFriends: fbf.sampleIds.map(entryForId),
     mutedByFriendsCount: mbf.count,
@@ -366,12 +375,54 @@ function buildRelationsPage(
   return { items, total, hasMore: end < total };
 }
 
+function buildDistanceUsersPage(
+  distance: number,
+  offset: number,
+  limit: number,
+  shuffleSeed = 0
+): RelationsPage {
+  const root = graph.getRoot();
+  const normalizedSeed = Math.trunc(shuffleSeed) >>> 0;
+  const key = `${distance}:${normalizedSeed}`;
+  let entry = distancePageCache.get(key);
+  if (!entry || entry.root !== root || entry.version !== versionCounter) {
+    const ids = graph.getDistanceUserIds(distance, normalizedSeed);
+    if (distancePageCache.size >= MAX_DISTANCE_PAGE_CACHE) {
+      const oldest = distancePageCache.keys().next().value;
+      if (oldest !== undefined) distancePageCache.delete(oldest);
+    }
+    entry = { root, version: versionCounter, ids };
+    distancePageCache.set(key, entry);
+  }
+  const total = entry.ids.length;
+  const start = Math.max(0, Math.min(total, Math.floor(offset)));
+  const end = Math.min(total, start + Math.max(1, Math.min(100, Math.floor(limit))));
+  const items = [];
+  for (let i = start; i < end; i++) {
+    const id = entry.ids[i];
+    const fbfCount = distance === 2 ? graph.followedByFriendsCountById(id) : 0;
+    items.push({
+      ...entryForId(id),
+      distance,
+      followerCount: graph.followerCountById(id),
+      followedByFriendsCount: fbfCount,
+    });
+  }
+  return { items, total, hasMore: end < total };
+}
+
 function buildExploreSummary(sampleCount: number, reshuffle = false): ExploreBucket[] {
   const root = graph.getRoot();
-  if (!reshuffle && cachedExplore && cachedExplore.root === root && cachedExplore.version === versionCounter) {
+  if (
+    !reshuffle &&
+    cachedExplore &&
+    cachedExplore.root === root &&
+    cachedExplore.version === versionCounter &&
+    cachedExplore.sampleCount === sampleCount
+  ) {
     return cachedExplore.buckets;
   }
-  const sz = graph.size();
+  const sz = graph.visibleSize();
   const distances = Object.keys(sz.sizeByDistance)
     .map(Number)
     .sort((a, b) => a - b)
@@ -393,7 +444,7 @@ function buildExploreSummary(sampleCount: number, reshuffle = false): ExploreBuc
       })),
     };
   });
-  cachedExplore = { root, version: versionCounter, buckets };
+  cachedExplore = { root, version: versionCounter, sampleCount, buckets };
   return buckets;
 }
 
@@ -627,7 +678,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         lastBfsMs = +bfsMs.toFixed(1);
         versionCounter++;
         cachedExplore = null;
-        emitStatus({ stats: graph.size() });
+        emitStatus({ stats: graph.visibleSize() });
         self.postMessage({ id: req.id, ok: true, result: status });
         break;
       }
@@ -640,6 +691,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           id: req.id,
           ok: true,
           result: buildRelationsPage(req.pubKey, req.relation, req.offset, req.limit),
+        });
+        break;
+      }
+      case "getDistanceUsersPage": {
+        self.postMessage({
+          id: req.id,
+          ok: true,
+          result: buildDistanceUsersPage(req.distance, req.offset, req.limit, req.shuffleSeed ?? 0),
         });
         break;
       }
@@ -720,7 +779,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             ready: true,
             loading: false,
             progressStage: "",
-            stats: graph.size(),
+            stats: graph.visibleSize(),
           });
           void persistGraphToCache(exported, {
             tier: "custom",
@@ -754,7 +813,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           rawCurrentBytes = null;
           versionCounter++;
           cachedExplore = null;
-          emitStatus({ stats: graph.size() });
+          emitStatus({ stats: graph.visibleSize() });
         }
         self.postMessage({ id: req.id, ok: true, result: changed });
         break;

@@ -370,13 +370,17 @@ export function extractEventActors(ev: Pick<NostrEvent, "kind" | "pubkey" | "tag
  */
 export function isEventRelevantToGraph(
   ev: Pick<NostrEvent, "kind" | "pubkey" | "tags">,
-  pubKeyToIndex: ReadonlyMap<string, number>
+  pubKeyToIndex: ReadonlyMap<string, number>,
+  hiddenPubKeys?: ReadonlySet<string>
 ): boolean {
   if (pubKeyToIndex.size === 0) return false;
+  const hasHidden = hiddenPubKeys !== undefined && hiddenPubKeys.size > 0;
   const rawPubkey = typeof ev.pubkey === "string" ? ev.pubkey : "";
-  if (rawPubkey.length === 64) {
-    const pk = pubKeyToIndex.has(rawPubkey) ? rawPubkey : rawPubkey.toLowerCase();
-    if (ev.kind !== 9735 && pubKeyToIndex.has(pk)) return true;
+  const lowerPubkey = rawPubkey.length === 64 ? rawPubkey.toLowerCase() : "";
+
+  if (ev.kind !== 9735 && lowerPubkey) {
+    if (hasHidden && hiddenPubKeys.has(lowerPubkey)) return false;
+    if (pubKeyToIndex.has(lowerPubkey)) return true;
   }
   // Kind 0 profile metadata only updates the author's own profile in the graph.
   if (ev.kind === 0) return false;
@@ -384,6 +388,7 @@ export function isEventRelevantToGraph(
   const tags = Array.isArray(ev.tags) ? ev.tags : null;
   if (!tags) return false;
 
+  let matchedVisible = false;
   let sawZapSender = false;
   let zapDescription: string | undefined;
   for (let i = 0; i < tags.length; i++) {
@@ -391,11 +396,20 @@ export function isEventRelevantToGraph(
     if (!Array.isArray(t) || t.length < 2 || typeof t[1] !== "string") continue;
     const tagName = t[0];
     if (tagName === "p" && t[1].length === 64) {
-      if (pubKeyToIndex.has(t[1]) || pubKeyToIndex.has(t[1].toLowerCase())) return true;
+      const targetPk = t[1].toLowerCase();
+      if (pubKeyToIndex.has(targetPk) && !(hasHidden && hiddenPubKeys.has(targetPk))) {
+        if (ev.kind !== 9735 || !hasHidden) return true;
+        matchedVisible = true;
+      }
     } else if (ev.kind === 9735) {
       if (!sawZapSender && tagName === "P" && t[1].length === 64 && HEX_64.test(t[1])) {
         sawZapSender = true;
-        if (pubKeyToIndex.has(t[1]) || pubKeyToIndex.has(t[1].toLowerCase())) return true;
+        const zapSender = t[1].toLowerCase();
+        if (hasHidden && hiddenPubKeys.has(zapSender)) return false;
+        if (pubKeyToIndex.has(zapSender)) {
+          if (!hasHidden) return true;
+          matchedVisible = true;
+        }
       } else if (zapDescription === undefined && tagName === "description" && t[1].length < 16_000) {
         zapDescription = t[1];
       }
@@ -407,21 +421,22 @@ export function isEventRelevantToGraph(
       try {
         const parsed = JSON.parse(zapDescription) as { pubkey?: unknown };
         if (typeof parsed.pubkey === "string" && parsed.pubkey.length === 64 && HEX_64.test(parsed.pubkey)) {
-          if (pubKeyToIndex.has(parsed.pubkey) || pubKeyToIndex.has(parsed.pubkey.toLowerCase())) {
-            return true;
-          }
-          return false;
+          const descSender = parsed.pubkey.toLowerCase();
+          if (hasHidden && hiddenPubKeys.has(descSender)) return false;
+          if (pubKeyToIndex.has(descSender)) return true;
+          return matchedVisible;
         }
       } catch {
         // ignore malformed zap description
       }
     }
-    if (rawPubkey.length === 64) {
-      return pubKeyToIndex.has(rawPubkey) || pubKeyToIndex.has(rawPubkey.toLowerCase());
+    if (lowerPubkey) {
+      if (hasHidden && hiddenPubKeys.has(lowerPubkey)) return false;
+      if (pubKeyToIndex.has(lowerPubkey)) return true;
     }
   }
 
-  return false;
+  return matchedVisible;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -453,6 +468,7 @@ type QueuedEffect =
 export class LiveNostrActivityStream {
   private callbacks: LiveActivityCallbacks;
   private pubKeyToIndex = new Map<string, number>();
+  private hiddenPubKeys = new Set<string>();
   private mode: LiveStreamMode = "off";
 
   private runtime: NostrRuntime | null = null;
@@ -474,11 +490,21 @@ export class LiveNostrActivityStream {
     void warmupVerifier().catch(() => {});
   }
 
-  setGraphIndex(pubKeys: readonly string[]): void {
+  setGraphIndex(pubKeys: readonly string[], hiddenPubKeys?: readonly string[]): void {
+    const hidden = new Set<string>();
+    if (hiddenPubKeys) {
+      for (let i = 0; i < hiddenPubKeys.length; i++) {
+        hidden.add(hiddenPubKeys[i].toLowerCase());
+      }
+    }
     const map = new Map<string, number>();
     for (let i = 0; i < pubKeys.length; i++) {
-      map.set(pubKeys[i].toLowerCase(), i);
+      const pk = pubKeys[i].toLowerCase();
+      if (!hidden.has(pk)) {
+        map.set(pk, i);
+      }
     }
+    this.hiddenPubKeys = hidden;
     this.pubKeyToIndex = map;
     // Drop queued indices that referred to the previous graph layout
     this.queue.length = 0;
@@ -506,7 +532,7 @@ export class LiveNostrActivityStream {
     // freestanding WASM signature verification in NostrRuntime.
     const runtime = new NostrRuntime({
       relays,
-      beforeVerify: (ev) => isEventRelevantToGraph(ev, this.pubKeyToIndex),
+      beforeVerify: (ev) => isEventRelevantToGraph(ev, this.pubKeyToIndex, this.hiddenPubKeys),
       maxSeenEventsPerSubscription: MAX_SEEN_IDS,
       onError: () => {
         // Non-fatal relay disconnects are expected on public Nostr relays
@@ -661,6 +687,7 @@ export class LiveNostrActivityStream {
     if (map.size === 0) return;
 
     const { sender, mentions } = extractEventActors(ev);
+    if (sender && this.hiddenPubKeys.has(sender)) return;
     const senderIdx = sender ? (map.get(sender) ?? -1) : -1;
 
     // Live kind 0 profile metadata: update local cache & graph labels without cluttering twinkle bursts

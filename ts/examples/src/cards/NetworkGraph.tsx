@@ -3,7 +3,9 @@ import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
-import { resolveDisplayName } from "../utils/coolName";
+import { UserName } from "../ui/UserName";
+import { hasRealDisplayName } from "../utils/coolName";
+import { requestMissingProfiles } from "../utils/liveNostr";
 import {
   DISTANCE_PALETTE_CSS,
   EDGE_INCOMING_CSS,
@@ -30,12 +32,12 @@ interface LiveWhisperItem {
   srcIdx: number;
   srcPubKey: string;
   srcName: string;
-  srcIsPlaceholder: boolean;
+  srcNip05?: string;
   srcPicture: string | null;
   dstIdx?: number;
   dstPubKey?: string;
   dstName?: string;
-  dstIsPlaceholder?: boolean;
+  dstNip05?: string;
   dstPicture?: string | null;
 }
 
@@ -168,6 +170,7 @@ export type MobileSheetState = "closed" | "compact" | "expanded";
 interface NetworkGraphProps {
   rootPubKey: string;
   selectedPubKey: string;
+  centerRequest?: { pubKey: string; seq: number } | null;
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
@@ -203,6 +206,7 @@ const CHIP_INACTIVE =
 const NetworkGraph: React.FC<NetworkGraphProps> = ({
   rootPubKey,
   selectedPubKey,
+  centerRequest = null,
   isDefaultRoot,
   graphVersion,
   ready,
@@ -226,9 +230,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const runIdRef = useRef(0);
   const lastGraphClickPubKeyRef = useRef<string | null>(null);
   const prevSyncedPubKeyRef = useRef<string>(selectedPubKey);
+  const pendingCenterPubKeyRef = useRef<string | null>(null);
+  const lastCenterSeqRef = useRef(0);
   const whisperHoveredRef = useRef(false);
 
   const [showDistance, setShowDistance] = useState(2);
+  const [focusExtractNonce, setFocusExtractNonce] = useState(0);
   const [nodeLimit, setNodeLimit] = useState<number>(defaultNodeLimit);
   const [direction, setDirection] = useState<GraphDirection>("outbound");
   const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
@@ -271,6 +278,16 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     if (!glCanvas || !labelCanvas) return;
 
     const renderer = new NetworkGraphRenderer(glCanvas, labelCanvas, {
+      onHoverNode: (index) => {
+        if (index < 0) return;
+        const d = graphDataRef.current;
+        if (!d || !d.pubKeys[index]) return;
+        if (!hasRealDisplayName(d.names[index], d.nip05s[index])) {
+          requestMissingProfiles([d.pubKeys[index]], (profile) => {
+            void graphClient.upsertProfile(profile);
+          });
+        }
+      },
       onClickNode: (index) => {
         const d = graphDataRef.current;
         if (d && d.pubKeys[index]) {
@@ -305,6 +322,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       } else if (msg.type === "positions") {
         renderer.updatePositions(msg.positions);
         setSettled(msg.settled);
+        const pendingCenter = pendingCenterPubKeyRef.current;
+        if (pendingCenter && renderer.focusPubKey(pendingCenter)) {
+          pendingCenterPubKeyRef.current = null;
+        }
       }
     };
     layoutWorkerRef.current = layoutWorker;
@@ -366,6 +387,21 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     }
   }, [selectedPubKey, rootPubKey]);
 
+  // Smoothly center the camera on a user selected from Search (extracting them into the subgraph if needed)
+  useEffect(() => {
+    if (!centerRequest || centerRequest.seq === lastCenterSeqRef.current) return;
+    lastCenterSeqRef.current = centerRequest.seq;
+    const targetPk = centerRequest.pubKey.toLowerCase();
+    if (rendererRef.current?.focusPubKey(targetPk)) {
+      pendingCenterPubKeyRef.current = null;
+      return;
+    }
+    pendingCenterPubKeyRef.current = targetPk;
+    if (ready) {
+      setFocusExtractNonce((n) => n + 1);
+    }
+  }, [centerRequest, ready]);
+
   useEffect(() => {
     rendererRef.current?.setMode(is3D);
     layoutWorkerRef.current?.postMessage({ type: "setMode", is3D });
@@ -393,45 +429,22 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     return () => clearInterval(timer);
   }, [liveFeed.length]);
 
-  // Update graph canvas labels, avatars, and live whisper pills in-place as local profile cache receives kind 0 updates
+  // Update graph canvas labels, avatars, and local subgraph cache in-place on live kind 0 updates
   useEffect(() => {
     return graphClient.subscribeProfiles((profile) => {
       rendererRef.current?.updateProfile(profile);
       const pk = profile.pubKey.toLowerCase();
-      setLiveFeed((prev) => {
-        let changed = false;
-        const next = prev.map((item) => {
-          let updated = item;
-          if (item.srcPubKey === pk) {
-            const res = resolveDisplayName(profile.name, pk, profile.nip05);
-            const nextPic = profile.picture ?? item.srcPicture;
-            if (res.text !== item.srcName || res.isPlaceholder !== item.srcIsPlaceholder || nextPic !== item.srcPicture) {
-              changed = true;
-              updated = {
-                ...updated,
-                srcName: res.text,
-                srcIsPlaceholder: res.isPlaceholder,
-                srcPicture: nextPic,
-              };
-            }
+      const d = graphDataRef.current;
+      if (d) {
+        for (let i = 0; i < d.pubKeys.length; i++) {
+          if (d.pubKeys[i] === pk) {
+            if (profile.name) d.names[i] = profile.name;
+            if (profile.nip05) d.nip05s[i] = profile.nip05;
+            if (profile.picture) d.pictures[i] = profile.picture;
+            break;
           }
-          if (item.dstPubKey === pk) {
-            const res = resolveDisplayName(profile.name, pk, profile.nip05);
-            const nextPic = profile.picture ?? item.dstPicture;
-            if (res.text !== item.dstName || res.isPlaceholder !== item.dstIsPlaceholder || nextPic !== item.dstPicture) {
-              changed = true;
-              updated = {
-                ...updated,
-                dstName: res.text,
-                dstIsPlaceholder: res.isPlaceholder,
-                dstPicture: nextPic,
-              };
-            }
-          }
-          return updated;
-        });
-        return changed ? next : prev;
-      });
+        }
+      }
     });
   }, []);
 
@@ -450,7 +463,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     const existing = liveStreamRef.current;
     if (existing) {
       if (graphDataRef.current) {
-        existing.setGraphIndex(graphDataRef.current.pubKeys);
+        existing.setGraphIndex(
+          graphDataRef.current.pubKeys,
+          graphDataRef.current.overmutedPubKeys
+        );
       }
       existing.setMode(liveMode);
       return;
@@ -466,13 +482,13 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const d = graphDataRef.current;
       if (!d || !d.pubKeys[srcIdx]) return;
       const srcPubKey = d.pubKeys[srcIdx];
-      const srcResolved = resolveDisplayName(d.names[srcIdx], srcPubKey, d.nip05s[srcIdx]);
+      const srcName = d.names[srcIdx] || "";
+      const srcNip05 = d.nip05s[srcIdx] || undefined;
       const srcPicture = d.pictures[srcIdx] ?? null;
       const hasDst = dstIdx !== undefined && Boolean(d.pubKeys[dstIdx]);
       const dstPubKey = hasDst ? d.pubKeys[dstIdx!] : undefined;
-      const dstResolved = hasDst
-        ? resolveDisplayName(d.names[dstIdx!], dstPubKey!, d.nip05s[dstIdx!])
-        : undefined;
+      const dstName = hasDst ? d.names[dstIdx!] || "" : undefined;
+      const dstNip05 = hasDst ? d.nip05s[dstIdx!] || undefined : undefined;
       const dstPicture = hasDst ? (d.pictures[dstIdx!] ?? null) : undefined;
       const now = Date.now();
       const id = ++liveFeedSeqRef.current;
@@ -492,13 +508,13 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             preview,
             srcIdx,
             srcPubKey,
-            srcName: srcResolved.text,
-            srcIsPlaceholder: srcResolved.isPlaceholder,
+            srcName,
+            srcNip05,
             srcPicture,
             dstIdx: hasDst ? dstIdx : undefined,
             dstPubKey,
-            dstName: dstResolved?.text,
-            dstIsPlaceholder: dstResolved?.isPlaceholder,
+            dstName,
+            dstNip05,
             dstPicture,
           },
           ...filtered,
@@ -542,7 +558,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           liveStreamRef.current = stream;
         }
         if (graphDataRef.current) {
-          stream.setGraphIndex(graphDataRef.current.pubKeys);
+          stream.setGraphIndex(
+            graphDataRef.current.pubKeys,
+            graphDataRef.current.overmutedPubKeys
+          );
         }
         stream.setMode(liveMode);
       })
@@ -575,18 +594,21 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         maxDistance: showDistance,
         nodeLimit,
         direction,
-        focusPubKey: selectedPubKey || rootPubKey,
+        focusPubKey: pendingCenterPubKeyRef.current || selectedPubKey || rootPubKey,
       })
       .then((payload) => {
         if (cancelled || myRunId !== runIdRef.current) return;
         const extractMs = +(performance.now() - t0).toFixed(1);
         graphDataRef.current = payload;
+        if (pendingCenterPubKeyRef.current && payload.focusIndex === -1) {
+          pendingCenterPubKeyRef.current = null;
+        }
         rendererRef.current?.clearLiveEffects();
         rendererRef.current?.setGraph(payload);
         if (selectedPubKey && selectedPubKey !== rootPubKey) {
           rendererRef.current?.setSelectedPubKey(selectedPubKey, false);
         }
-        liveStreamRef.current?.setGraphIndex(payload.pubKeys);
+        liveStreamRef.current?.setGraphIndex(payload.pubKeys, payload.overmutedPubKeys);
         setLiveFeed([]);
         setMeta({
           nodeCount: payload.nodeCount,
@@ -626,7 +648,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ready, rootPubKey, graphVersion, showDistance, nodeLimit, direction]);
+  }, [ready, rootPubKey, graphVersion, showDistance, nodeLimit, direction, focusExtractNonce]);
 
   const handleNodeLimitChange = useCallback(
     (nextLimit: number) => {
@@ -995,21 +1017,19 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                             width={15}
                             pubKey={item.srcPubKey}
                             name={item.srcName}
+                            nip05={item.srcNip05}
                             picture={item.srcPicture ?? undefined}
                             showBadge={false}
                             showTooltip={false}
                           />
-                          <span
-                            className={`truncate max-w-[92px] text-left ${
-                              item.srcIsPlaceholder
-                                ? "italic font-normal text-slate-400"
-                                : "font-medium text-slate-100"
-                            }`}
-                          >
-                            {item.srcName}
-                          </span>
+                          <UserName
+                            pubKey={item.srcPubKey}
+                            name={item.srcName}
+                            nip05={item.srcNip05}
+                            className="truncate max-w-[92px] text-left"
+                          />
                         </button>
-                        {item.dstPubKey && item.dstName && item.dstIdx !== undefined && (
+                        {item.dstPubKey && item.dstIdx !== undefined && (
                           <>
                             <span className="text-slate-500 shrink-0">→</span>
                             <button
@@ -1021,19 +1041,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                                 width={15}
                                 pubKey={item.dstPubKey}
                                 name={item.dstName}
+                                nip05={item.dstNip05}
                                 picture={item.dstPicture ?? undefined}
                                 showBadge={false}
                                 showTooltip={false}
                               />
-                              <span
-                                className={`truncate max-w-[92px] text-left ${
-                                  item.dstIsPlaceholder
-                                    ? "italic font-normal text-slate-400"
-                                    : "font-medium text-slate-100"
-                                }`}
-                              >
-                                {item.dstName}
-                              </span>
+                              <UserName
+                                pubKey={item.dstPubKey}
+                                name={item.dstName}
+                                nip05={item.dstNip05}
+                                className="truncate max-w-[92px] text-left"
+                              />
                             </button>
                           </>
                         )}
@@ -1060,20 +1078,18 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           <Avatar
             width={26}
             pubKey={spotlight.pubKey}
-            name={spotlight.name}
+            name={spotlight.isPlaceholder ? "" : spotlight.name}
             picture={spotlight.picture}
             showBadge={false}
             showTooltip={false}
           />
-          <span
-            className={`max-w-[150px] truncate ${
-              spotlight.isPlaceholder
-                ? "italic font-normal text-slate-300"
-                : "font-semibold text-white"
-            }`}
-          >
-            {spotlight.name}
-          </span>
+          <UserName
+            pubKey={spotlight.pubKey}
+            name={spotlight.isPlaceholder ? "" : spotlight.name}
+            className="max-w-[150px] truncate"
+            realClassName="font-semibold text-white"
+            placeholderClassName="italic font-normal text-slate-300"
+          />
           <div className="flex items-center gap-2.5 text-[11px] text-slate-300">
             <span
               className="flex items-center gap-1"

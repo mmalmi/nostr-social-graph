@@ -6,6 +6,7 @@ import ProfileCard from "./cards/ProfileCard";
 import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
 import { Avatar } from "./ui/Avatar";
+import { UserName } from "./ui/UserName";
 import useLocalStorage from "./hooks/useLocalStorage";
 import { resolveDisplayName } from "./utils/coolName";
 import { fetchUserLiveFromRelays } from "./utils/liveNostr";
@@ -60,6 +61,8 @@ const Main = () => {
   const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
   const [rootCardOpen, setRootCardOpen] = useState(false);
   const [liveCardExpanded, setLiveCardExpanded] = useState(true);
+  const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
+  const centerSeqRef = useRef(0);
   const [menuTab, setMenuTab] = useState<MenuTab>("data");
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
@@ -71,8 +74,10 @@ const Main = () => {
   // Open profile overlay automatically whenever a user route is selected; close if route cleared to /
   useEffect(() => {
     if (selectedUser) {
-      setPanelMode("profile");
-      setSheetExpanded(false);
+      setPanelMode((prev) => {
+        if (prev !== "profile") setSheetExpanded(false);
+        return "profile";
+      });
     } else {
       setPanelMode((prev) => (prev === "profile" ? "none" : prev));
     }
@@ -158,10 +163,20 @@ const Main = () => {
   const onSelect = useCallback(
     (pubkey: string) => {
       navigate(`/${nip19.npubEncode(pubkey)}`);
-      setPanelMode("profile");
-      setSheetExpanded(false);
+      setPanelMode((prev) => {
+        if (prev !== "profile") setSheetExpanded(false);
+        return "profile";
+      });
     },
     [navigate]
+  );
+
+  const onSelectFromSearch = useCallback(
+    (pubkey: string) => {
+      onSelect(pubkey);
+      setCenterRequest({ pubKey: pubkey.toLowerCase(), seq: ++centerSeqRef.current });
+    },
+    [onSelect]
   );
 
   const handleViewAs = useCallback(
@@ -397,8 +412,9 @@ const Main = () => {
 
   const headerLeft = (
     <SearchBox
-      onSelect={onSelect}
+      onSelect={onSelectFromSearch}
       profileCount={status.profileCount}
+      graphVersion={status.version}
       menuOpen={panelMode === "menu"}
       onToggleMenu={toggleMenu}
     />
@@ -421,21 +437,23 @@ const Main = () => {
         <Avatar
           width={32}
           pubKey={normalizedViewAs}
-          name={rootResolvedName.text}
+          name={rootProfile?.profile.name}
+          nip05={rootProfile?.profile.nip05}
           picture={rootProfile?.profile.picture}
           distance={0}
           showBadge={true}
           showTooltip={false}
+          lookupIfMissing={rootProfile !== null}
         />
-        <span
-          className={`hidden md:inline text-xs max-w-[120px] truncate ${
-            rootResolvedName.isPlaceholder
-              ? "italic font-normal text-slate-300"
-              : "font-medium text-slate-100"
-          }`}
-        >
-          {rootResolvedName.text}
-        </span>
+        <UserName
+          pubKey={normalizedViewAs}
+          name={rootProfile?.profile.name}
+          nip05={rootProfile?.profile.nip05}
+          className="hidden md:inline text-xs max-w-[120px] truncate"
+          realClassName="font-medium text-slate-100"
+          placeholderClassName="italic font-normal text-slate-300"
+          lookupIfMissing={rootProfile !== null}
+        />
         <svg
           viewBox="0 0 20 20"
           fill="currentColor"
@@ -451,16 +469,6 @@ const Main = () => {
           />
         </svg>
       </button>
-      {!isDefaultRoot && (
-        <button
-          type="button"
-          onClick={resetToDefault}
-          className="pointer-events-auto h-9 px-3 rounded-full bg-[#0e1322]/74 border border-slate-600/55 hover:bg-violet-500/25 hover:border-violet-400/60 text-xs font-medium text-slate-200 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer"
-          title="Reset perspective to default graph root"
-        >
-          Reset
-        </button>
-      )}
     </>
   );
 
@@ -479,24 +487,27 @@ const Main = () => {
           <Avatar
             width={34}
             pubKey={normalizedViewAs}
-            name={rootResolvedName.text}
+            name={rootProfile?.profile.name}
+            nip05={rootProfile?.profile.nip05}
             picture={rootProfile?.profile.picture}
             distance={0}
             showBadge={true}
             showTooltip={false}
+            lookupIfMissing={rootProfile !== null}
           />
           <div className="min-w-0">
             <div className="text-[10px] uppercase tracking-wider font-semibold text-violet-300/90 leading-none mb-0.5">
               Viewing as
             </div>
-            <div
-              className={`text-sm truncate group-hover:underline ${
-                rootResolvedName.isPlaceholder
-                  ? "italic font-normal text-slate-400"
-                  : "font-semibold text-slate-100"
-              }`}
-            >
-              {rootResolvedName.text}
+            <div className="text-sm truncate group-hover:underline">
+              <UserName
+                pubKey={normalizedViewAs}
+                name={rootProfile?.profile.name}
+                nip05={rootProfile?.profile.nip05}
+                realClassName="font-semibold text-slate-100"
+                placeholderClassName="italic font-normal text-slate-400"
+                lookupIfMissing={rootProfile !== null}
+              />
             </div>
           </div>
         </button>
@@ -553,6 +564,7 @@ const Main = () => {
         <NetworkGraph
           rootPubKey={normalizedViewAs}
           selectedPubKey={selectedUser ?? ""}
+          centerRequest={centerRequest}
           isDefaultRoot={isDefaultRoot}
           graphVersion={status.version}
           ready={status.ready}

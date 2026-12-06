@@ -15,7 +15,13 @@ import {
   isEventRelevantToGraph,
   parseBolt11Sats,
 } from "../examples/src/utils/liveActivityStream";
-import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
+import { CompactSocialGraph, DEFAULT_OVERMUTE_THRESHOLD } from "../examples/src/worker/compactGraph";
+import { computeVoidReturnDirection, type CameraBasis3D } from "../examples/src/graph/webglRenderer";
+import { FastProfileStore } from "../examples/src/worker/profileIndex";
+import { SocialGraph } from "../src/SocialGraph";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SAMPLE_PUBKEY =
   "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
@@ -265,5 +271,319 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
         index
       )
     ).toBe(false);
+  });
+
+  it("drops events authored or zapped by hidden/overmuted pubkeys even when tagging visible users", () => {
+    const hidden = new Set<string>([stranger]);
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: stranger, tags: [["p", inGraphA]] }, index, hidden)
+    ).toBe(false);
+    expect(
+      isEventRelevantToGraph(
+        { kind: 9735, pubkey: lnurlServer, tags: [["p", inGraphA], ["P", stranger]] },
+        index,
+        hidden
+      )
+    ).toBe(false);
+    expect(
+      isEventRelevantToGraph(
+        {
+          kind: 9735,
+          pubkey: lnurlServer,
+          tags: [
+            ["p", inGraphA],
+            ["description", JSON.stringify({ pubkey: stranger })],
+          ],
+        },
+        index,
+        hidden
+      )
+    ).toBe(false);
+    // Non-overmuted external sender tagging a visible user is still accepted.
+    expect(
+      isEventRelevantToGraph(
+        { kind: 1, pubkey: lnurlServer, tags: [["p", inGraphA]] },
+        index,
+        hidden
+      )
+    ).toBe(true);
+  });
+});
+
+describe("overmuted user hiding (iris-social consensus) and distance pagination", () => {
+  const pk = (n: number) => n.toString(16).padStart(64, "0");
+
+  it("matches iris-social nearest-opinion overmute rule (threshold = 3) and hides overmuted users across every surface", () => {
+    const root = pk(1);
+    const alice = pk(2);
+    const bob = pk(3);
+    const carol = pk(4);
+    const dave = pk(5);
+    const spammer = pk(6);
+    const popular = pk(7);
+    const farMuted = pk(8);
+    const directMuted = pk(9);
+    const stranger = pk(10);
+
+    const g = CompactSocialGraph.empty(root);
+    // Root follows alice, bob, carol (distance 1) and mutes directMuted
+    g.applyEvent({ kind: 3, pubkey: root, created_at: 10, tags: [["p", alice], ["p", bob], ["p", carol]] });
+    g.applyEvent({ kind: 10000, pubkey: root, created_at: 11, tags: [["p", directMuted]] });
+    // Nearest opinions of spammer at d=1: 1 follow (alice) vs 1 mute (bob) -> 1 * 3 > 1 => overmuted
+    g.applyEvent({
+      kind: 3,
+      pubkey: alice,
+      created_at: 20,
+      tags: [["p", spammer], ["p", popular], ["p", dave], ["p", directMuted]],
+    });
+    g.applyEvent({ kind: 10000, pubkey: bob, created_at: 20, tags: [["p", spammer]] });
+    // Popular has 3 follows and 1 mute at d=1 -> 1 * 3 > 3 is false => visible
+    g.applyEvent({ kind: 3, pubkey: bob, created_at: 20, tags: [["p", popular]] });
+    g.applyEvent({ kind: 3, pubkey: carol, created_at: 20, tags: [["p", popular], ["p", farMuted]] });
+    g.applyEvent({ kind: 10000, pubkey: carol, created_at: 21, tags: [["p", popular]] });
+    // farMuted has a closer follow at d=1 (carol) overriding a d=2 mute (dave) => visible
+    g.applyEvent({ kind: 10000, pubkey: dave, created_at: 20, tags: [["p", farMuted]] });
+    // Unreachable stranger muting alice must NOT overmute alice
+    g.applyEvent({ kind: 10000, pubkey: stranger, created_at: 20, tags: [["p", alice]] });
+
+    expect(DEFAULT_OVERMUTE_THRESHOLD).toBe(3);
+    expect(g.isOvermuted(root)).toBe(false);
+    expect(g.isOvermuted(alice)).toBe(false);
+    expect(g.isOvermuted(directMuted)).toBe(true);
+    expect(g.isOvermuted(spammer)).toBe(true);
+    expect(g.isOvermuted(popular)).toBe(false);
+    expect(g.isOvermuted(farMuted)).toBe(false);
+    // At threshold=1, 1 mute vs 1 follow is NOT overmuted (matches SocialGraphUtils threshold=1)
+    expect(g.isOvermuted(spammer, 1)).toBe(false);
+
+    // Visual subgraph excludes spammer and directMuted completely (even when passed as focusPubKey)
+    const sub = g.extractVisualSubgraph({
+      maxDistance: 3,
+      nodeLimit: 100,
+      direction: "outbound",
+      focusPubKey: spammer,
+    });
+    expect(sub.pubKeys).not.toContain(spammer);
+    expect(sub.pubKeys).not.toContain(directMuted);
+    expect(sub.pubKeys).toContain(popular);
+    expect(sub.pubKeys).toContain(farMuted);
+    expect(sub.focusIndex).toBe(-1);
+    expect(sub.overmutedPubKeys).toContain(spammer);
+    expect(sub.overmutedPubKeys).toContain(directMuted);
+    // Distance 2 visible count excludes spammer & directMuted (leaving popular, dave, farMuted = 3)
+    expect(sub.userCountByDistance[2]).toBe(3);
+    expect(g.visibleSize().sizeByDistance[2]).toBe(3);
+
+    // Distance lists (default + deterministic shuffle) exclude overmuted users and paginate cleanly
+    const d2Default = Array.from(g.getDistanceUserIds(2, 0)).map((id) => g.strOf(id));
+    expect(d2Default).toHaveLength(3);
+    expect(d2Default[0]).toBe(popular); // highest follower count first
+    expect(d2Default).not.toContain(spammer);
+    expect(d2Default).not.toContain(directMuted);
+
+    const d2ShuffleA = Array.from(g.getDistanceUserIds(2, 42)).map((id) => g.strOf(id));
+    const d2ShuffleB = Array.from(g.getDistanceUserIds(2, 42)).map((id) => g.strOf(id));
+    expect(d2ShuffleA).toEqual(d2ShuffleB);
+    expect(new Set(d2ShuffleA)).toEqual(new Set([popular, dave, farMuted]));
+
+    // Sampling & topUsersAtDistance & relations exclude overmuted users
+    expect(g.topUsersAtDistance(2, 10).map((id) => g.strOf(id))).not.toContain(spammer);
+    expect(g.sampleUsersByDistance(2, 10).map((id) => g.strOf(id))).not.toContain(spammer);
+    const aliceFollows = Array.from(g.getSortedRelationIds(alice, "following")).map((id) => g.strOf(id));
+    expect(aliceFollows).not.toContain(spammer);
+    expect(aliceFollows).not.toContain(directMuted);
+    expect(g.visibleFollowingCountById(g.idOf(alice))).toBe(aliceFollows.length);
+
+    // Search excludes overmuted users completely
+    const store = new FastProfileStore();
+    store.loadRows(
+      [
+        [spammer, "Crypto Bot", "bot@spam.test", ""],
+        [directMuted, "Crypto Muted", "muted@spam.test", ""],
+        [popular, "Crypto Good", "good@iris.to", ""],
+      ],
+      "test"
+    );
+    const hits = store.search("crypto", g, 10);
+    expect(hits.map((h) => h.pubKey)).toEqual([popular]);
+
+    // Live kind 10000 unmute immediately restores visibility
+    g.applyEvent({ kind: 10000, pubkey: bob, created_at: 30, tags: [] });
+    expect(g.isOvermuted(spammer)).toBe(false);
+    expect(g.visibleSize().sizeByDistance[2]).toBe(4);
+    expect(store.search("crypto", g, 10).map((h) => h.pubKey)).toContain(spammer);
+  });
+
+  it("matches SocialGraph.isOvermuted(pk, 3) exactly on real mobile snapshot", async () => {
+    const tsRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+    const ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
+    const bytes = new Uint8Array(fs.readFileSync(path.join(tsRoot, "data/socialGraph.bin")));
+    const ref = await SocialGraph.fromBinary(ROOT, bytes);
+    const compact = CompactSocialGraph.fromBinary(ROOT, bytes);
+
+    const refOvermuted = new Set<string>();
+    const compactOvermuted = new Set<string>(compact.getOvermutedPubKeys());
+    for (const [d] of Object.entries(ref.size().sizeByDistance)) {
+      for (const pk of ref.getUsersByFollowDistance(Number(d))) {
+        if (ref.isOvermuted(pk, DEFAULT_OVERMUTE_THRESHOLD)) {
+          refOvermuted.add(pk);
+          expect(compact.isOvermuted(pk)).toBe(true);
+        } else {
+          expect(compact.isOvermuted(pk)).toBe(false);
+        }
+      }
+    }
+    for (const pk of refOvermuted) {
+      expect(compactOvermuted.has(pk)).toBe(true);
+    }
+    const sub = compact.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 5000, direction: "outbound" });
+    for (const pk of sub.pubKeys) {
+      expect(refOvermuted.has(pk)).toBe(false);
+    }
+  });
+});
+
+describe("3D void-return directional arrow math", () => {
+  function basisFromYawPitch(yaw: number, pitch: number): CameraBasis3D {
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    return {
+      fx: -sy * cp,
+      fy: -sp,
+      fz: -cy * cp,
+      rx: cy,
+      ry: 0,
+      rz: -sy,
+      ux: -sy * sp,
+      uy: cp,
+      uz: -cy * sp,
+    };
+  }
+
+  function makePerspectiveMvp(
+    camX: number,
+    camY: number,
+    camZ: number,
+    basis: CameraBasis3D,
+    aspect = 16 / 10
+  ): Float32Array {
+    const fovY = Math.PI / 3.4;
+    const near = 2;
+    const far = 9000;
+    const f = 1 / Math.tan(fovY * 0.5);
+    const nf = 1 / (near - far);
+    const proj = new Float32Array(16);
+    proj[0] = f / aspect;
+    proj[5] = f;
+    proj[10] = (far + near) * nf;
+    proj[11] = -1;
+    proj[14] = 2 * far * near * nf;
+
+    const view = new Float32Array(16);
+    view[0] = basis.rx; view[4] = basis.ry; view[8] = basis.rz;
+    view[12] = -(basis.rx * camX + basis.ry * camY + basis.rz * camZ);
+    view[1] = basis.ux; view[5] = basis.uy; view[9] = basis.uz;
+    view[13] = -(basis.ux * camX + basis.uy * camY + basis.uz * camZ);
+    view[2] = -basis.fx; view[6] = -basis.fy; view[10] = -basis.fz;
+    view[14] = basis.fx * camX + basis.fy * camY + basis.fz * camZ;
+    view[15] = 1;
+
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        out[c * 4 + r] =
+          proj[r] * view[c * 4] +
+          proj[4 + r] * view[c * 4 + 1] +
+          proj[8 + r] * view[c * 4 + 2] +
+          proj[12 + r] * view[c * 4 + 3];
+      }
+    }
+    return out;
+  }
+
+  it("returns null when any graph node is visible inside the 3D frustum", () => {
+    const positions = new Float32Array([0, 0, 0, 50, 20, -10]);
+    const basis = basisFromYawPitch(0, 0);
+    const mvp = makePerspectiveMvp(0, 0, 500, basis);
+    expect(computeVoidReturnDirection(positions, 2, mvp, 0, 0, 500, basis)).toBeNull();
+  });
+
+  it("points right, left, up, and down along the shortest turn back to the graph", () => {
+    const positions = new Float32Array([0, 0, 0]);
+
+    // Turned 90° left (yaw = +pi/2) -> graph is to the RIGHT (+x)
+    const turnedLeft = basisFromYawPitch(Math.PI / 2, 0);
+    const indRight = computeVoidReturnDirection(
+      positions,
+      1,
+      makePerspectiveMvp(0, 0, 500, turnedLeft),
+      0,
+      0,
+      500,
+      turnedLeft
+    );
+    expect(indRight).not.toBeNull();
+    expect(indRight!.dirX).toBeGreaterThan(0.95);
+    expect(Math.abs(indRight!.dirY)).toBeLessThan(0.05);
+
+    // Turned 90° right (yaw = -pi/2) -> graph is to the LEFT (-x)
+    const turnedRight = basisFromYawPitch(-Math.PI / 2, 0);
+    const indLeft = computeVoidReturnDirection(
+      positions,
+      1,
+      makePerspectiveMvp(0, 0, 500, turnedRight),
+      0,
+      0,
+      500,
+      turnedRight
+    );
+    expect(indLeft).not.toBeNull();
+    expect(indLeft!.dirX).toBeLessThan(-0.95);
+
+    // Pitched upward (pitch = -1.2) -> graph is BELOW (+y in Canvas2D)
+    const pitchedUp = basisFromYawPitch(0, -1.2);
+    const indDown = computeVoidReturnDirection(
+      positions,
+      1,
+      makePerspectiveMvp(0, 0, 500, pitchedUp),
+      0,
+      0,
+      500,
+      pitchedUp
+    );
+    expect(indDown).not.toBeNull();
+    expect(indDown!.dirY).toBeGreaterThan(0.95);
+
+    // Pitched downward (pitch = +1.2) -> graph is ABOVE (-y in Canvas2D)
+    const pitchedDown = basisFromYawPitch(0, 1.2);
+    const indUp = computeVoidReturnDirection(
+      positions,
+      1,
+      makePerspectiveMvp(0, 0, 500, pitchedDown),
+      0,
+      0,
+      500,
+      pitchedDown
+    );
+    expect(indUp).not.toBeNull();
+    expect(indUp!.dirY).toBeLessThan(-0.95);
+  });
+
+  it("picks the nearest wing of the graph rather than a farther center when turning slightly sees it", () => {
+    // Camera at (0, 0, 500) looking along +X (yaw = -pi/2):
+    // Center is at (-100, 0, 0) (left/behind), while a wing star at (300, 220, 420) is up-right & much closer in angle!
+    const positions = new Float32Array([
+      -100, 0, 0,
+      300, 220, 420,
+    ]);
+    const basis = basisFromYawPitch(-Math.PI / 2, 0);
+    const mvp = makePerspectiveMvp(0, 0, 500, basis);
+    const ind = computeVoidReturnDirection(positions, 2, mvp, 0, 0, 500, basis);
+    expect(ind).not.toBeNull();
+    // Wing star is ABOVE (+Y -> dirY < 0)
+    expect(ind!.dirY).toBeLessThan(-0.7);
+    expect(ind!.targetX).toBe(300);
   });
 });

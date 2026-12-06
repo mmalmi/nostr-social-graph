@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "./Avatar";
+import { UserName } from "./UserName";
 import { resolveDisplayName } from "../utils/coolName";
 import { DISTANCE_PALETTE_CSS } from "../graph/palette";
 import { graphClient } from "../worker/graphClient";
@@ -44,16 +45,17 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
   graphVersion,
   ready,
 }) => {
-  const [items, setItems] = useState<RelationUserItem[]>([]);
-  const [hasMore, setHasMore] = useState(false);
+  const initialCached = graphClient.getCachedFirstRelationsPage(pubKey, relation);
+  const [items, setItems] = useState<RelationUserItem[]>(() => initialCached?.items ?? []);
+  const [hasMore, setHasMore] = useState<boolean>(() => initialCached?.hasMore ?? false);
   const [loading, setLoading] = useState(false);
   const [hovered, setHovered] = useState<RelationUserItem | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const loadingRef = useRef(false);
-  const offsetRef = useRef(0);
-  const hasMoreRef = useRef(false);
+  const offsetRef = useRef(initialCached?.items.length ?? 0);
+  const hasMoreRef = useRef(initialCached?.hasMore ?? false);
   const genRef = useRef(0);
 
   const loadMore = useCallback(
@@ -84,17 +86,29 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
     [pubKey, relation, ready]
   );
 
-  // Reset & fetch first page whenever target user or graph changes
+  // Reset & fetch first page whenever target user or graph changes (atomic swap without clearing items mid-fetch)
   useEffect(() => {
     setHovered(null);
-    offsetRef.current = 0;
-    hasMoreRef.current = false;
     if (!ready || totalCount === 0) {
+      genRef.current++;
+      offsetRef.current = 0;
+      hasMoreRef.current = false;
       setItems([]);
       setHasMore(false);
       return;
     }
     if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+    const cached = graphClient.getCachedFirstRelationsPage(pubKey, relation);
+    if (cached) {
+      genRef.current++;
+      offsetRef.current = cached.items.length;
+      hasMoreRef.current = cached.hasMore;
+      setItems(cached.items);
+      setHasMore(cached.hasMore);
+      return;
+    }
+    offsetRef.current = 0;
+    hasMoreRef.current = false;
     void loadMore(true);
   }, [pubKey, relation, totalCount, graphVersion, ready, loadMore]);
 
@@ -153,10 +167,6 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
     }
   }, [loadMore]);
 
-  const hoveredResolved = hovered
-    ? resolveDisplayName(hovered.name, hovered.pubKey, hovered.nip05)
-    : null;
-
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-2 min-h-[18px]">
@@ -166,17 +176,14 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
             {totalCount.toLocaleString()}
           </span>
         </div>
-        {hovered && hoveredResolved && (
+        {hovered && (
           <div className="flex items-center gap-1.5 min-w-0 text-[11px] justify-end">
-            <span
-              className={`truncate max-w-[140px] ${
-                hoveredResolved.isPlaceholder
-                  ? "italic font-normal text-slate-400"
-                  : "font-medium text-slate-100"
-              }`}
-            >
-              {hoveredResolved.text}
-            </span>
+            <UserName
+              pubKey={hovered.pubKey}
+              name={hovered.name}
+              nip05={hovered.nip05}
+              className="truncate max-w-[140px]"
+            />
             {hovered.distance < 1000 && (
               <span
                 className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200"
@@ -200,7 +207,7 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
           onWheel={handleWheel}
           onScroll={handleScroll}
           onMouseLeave={() => setHovered(null)}
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5"
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5 min-h-[46px]"
         >
           {items.map((user) => {
             const resolved = resolveDisplayName(user.name, user.pubKey, user.nip05);
@@ -221,7 +228,8 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
                 <Avatar
                   width={34}
                   pubKey={user.pubKey}
-                  name={resolved.text}
+                  name={user.name}
+                  nip05={user.nip05}
                   picture={user.picture}
                   distance={user.distance}
                   followedByFriendsCount={user.followedByFriendsCount}
