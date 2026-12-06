@@ -77,11 +77,11 @@ let repZ = new Float32Array(0);
 let tickCount = 0;
 let nodeWeight = new Float32Array(0);
 let nodeDegree = new Uint32Array(0);
-let clusterIds = new Uint16Array(0);
+let clusterIds: Uint16Array = new Uint16Array(0);
 let clusterCount = 0;
 let majorClusterCount = 0;
-let edges = new Uint32Array(0);
-let edgeFlags = new Uint8Array(0);
+let edges: Uint32Array = new Uint32Array(0);
+let edgeFlags: Uint8Array = new Uint8Array(0);
 let pinnedMask: Uint8Array | null = null;
 
 // Reusable per-tick cluster centroid buffers (at most MAX_MAJOR_CLUSTERS major clusters)

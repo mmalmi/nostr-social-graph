@@ -23,7 +23,7 @@ import {
   computeCameraZoomBounds,
   planIncrementalGraphPatch,
 } from "../examples/src/graph/webglRenderer";
-import { computeStickAxes } from "../examples/src/ui/TouchFlightControls";
+import { computeStickAxes } from "../examples/src/utils/touchFlight";
 import {
   computeMobileSheetMetrics,
   computeMobileSheetVisual,
@@ -32,7 +32,7 @@ import {
 import {
   buildHorizontalOverflowMask,
   computeHorizontalOverflowState,
-} from "../examples/src/hooks/useInfiniteScroll";
+} from "../examples/src/utils/infiniteScroll";
 import {
   clearLoadedImageThumbnails,
   decodeBlurhash,
@@ -50,10 +50,8 @@ import {
   subscribeHoveredGraphUser,
 } from "../examples/src/utils/hoverHighlight";
 import { LiveWhisperThrottle } from "../examples/src/utils/liveWhisperThrottle";
-import { buildMediaModalSlides, wrapMediaIndex } from "../examples/src/ui/MediaModal";
-import { DistancePill } from "../examples/src/ui/Badge";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { buildMediaModalSlides, wrapMediaIndex } from "../examples/src/utils/mediaModal";
+import { formatDistanceTooltip, shouldShowDistancePill } from "../examples/src/ui/badge";
 import {
   buildReactionEventDraft,
   buildReplyEventDraft,
@@ -1150,12 +1148,12 @@ describe("Social-graph engagement filtering & DistancePill", () => {
   });
 
   it("DistancePill hides unconnected users instead of showing an infinity icon", () => {
-    const unconnectedHtml = renderToStaticMarkup(React.createElement(DistancePill, { distance: 1000 }));
-    expect(unconnectedHtml).toBe("");
-    expect(unconnectedHtml).not.toContain("∞");
+    expect(shouldShowDistancePill(1000)).toBe(false);
+    expect(shouldShowDistancePill(undefined)).toBe(false);
+    expect(formatDistanceTooltip(1000)).not.toContain("∞");
 
-    const connectedHtml = renderToStaticMarkup(React.createElement(DistancePill, { distance: 2 }));
-    expect(connectedHtml).toContain("2°");
+    expect(shouldShowDistancePill(2)).toBe(true);
+    expect(formatDistanceTooltip(2)).toContain("2°");
   });
 });
 

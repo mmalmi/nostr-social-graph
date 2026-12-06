@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import {
   finalizeEvent,
@@ -686,12 +685,3 @@ class GraphAuthStore {
 }
 
 export const authStore = new GraphAuthStore();
-
-export function useAuth(): AuthSnapshot {
-  const [snap, setSnap] = useState<AuthSnapshot>(() => authStore.getSnapshot());
-  useEffect(() => {
-    setSnap(authStore.getSnapshot());
-    return authStore.subscribe(setSnap);
-  }, []);
-  return snap;
-}

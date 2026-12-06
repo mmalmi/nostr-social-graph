@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { isValidCurrency, type ExchangeRateCurrency } from "./exchangeRates";
 
 export const SETTINGS_STORAGE_KEY = "iris.graph.settings.v1";
@@ -280,12 +279,3 @@ class GraphSettingsStore {
 }
 
 export const settingsStore = new GraphSettingsStore();
-
-export function useAppSettings(): GraphAppSettings {
-  const [settings, setSettings] = useState<GraphAppSettings>(() => settingsStore.getState());
-  useEffect(() => {
-    setSettings(settingsStore.getState());
-    return settingsStore.subscribe(setSettings);
-  }, []);
-  return settings;
-}

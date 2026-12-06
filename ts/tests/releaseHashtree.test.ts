@@ -57,12 +57,17 @@ describe("Hashtree web app release", () => {
     expect(dryPlan.steps[2].command[1]).toBe("$IRIS_NATIVE_RELEASE_GATE");
   });
 
-  it("keeps a catch-all route in examples Main.tsx so /htree/... paths render", () => {
-    const mainSource = readFileSync(
-      path.join(process.cwd(), "examples", "src", "Main.tsx"),
+  it("keeps catch-all routing in examples router/App so /htree/... paths render", () => {
+    const routerSource = readFileSync(
+      path.join(process.cwd(), "examples", "src", "utils", "router.ts"),
       "utf8"
     );
-    expect(mainSource).toContain('<Route path="/:selectedUser?" element={<Main />} />');
-    expect(mainSource).toContain('<Route path="*" element={<Main />} />');
+    const appSource = readFileSync(
+      path.join(process.cwd(), "examples", "src", "App.svelte"),
+      "utf8"
+    );
+    expect(routerSource).toContain("export function extractSelectedUser");
+    expect(routerSource).toContain('if (!trimmed || trimmed.includes("/")) return undefined;');
+    expect(appSource).toContain("decodeCardRoute(paramSelectedUser)");
   });
 });

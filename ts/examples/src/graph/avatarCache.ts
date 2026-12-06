@@ -1,4 +1,4 @@
-import { DefaultImgProxy, generateProxyUrl } from "../utils/imgproxy";
+import { DEFAULT_IMGPROXY_CONFIG, generateProxyUrl } from "@iris/svelte-ui/imgproxy";
 
 // Bounded LRU image cache with priority queueing for crisp circular avatars on the
 // graph Canvas2D overlay. Strictly routes all external images through imgproxy.iris.to
@@ -8,7 +8,7 @@ const MAX_CACHED = 160;
 const MAX_CONCURRENT = 5;
 const MAX_FAILED = 512;
 
-function toProxyUrl(rawUrl: string): string {
+async function toProxyUrl(rawUrl: string): Promise<string> {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
   const lower = trimmed.toLowerCase();
@@ -24,7 +24,7 @@ function toProxyUrl(rawUrl: string): string {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     return "";
   }
-  if (parsed.origin === DefaultImgProxy.url) {
+  if (parsed.origin === DEFAULT_IMGPROXY_CONFIG.url) {
     return trimmed;
   }
   return generateProxyUrl(trimmed, { width: 48, height: 48, square: true });
@@ -87,37 +87,43 @@ export class AvatarCache {
   }
 
   private startLoad(rawUrl: string): void {
-    const src = toProxyUrl(rawUrl);
-    if (!src) {
-      this.markFailed(rawUrl);
-      this.pump();
-      return;
-    }
     this.inFlight.add(rawUrl);
-    const img = new Image();
-    img.decoding = "async";
-    img.referrerPolicy = "no-referrer";
-
-    img.onload = () => {
-      if (this.destroyed) return;
-      this.inFlight.delete(rawUrl);
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        this.insert(rawUrl, img);
-        this.onReady();
-      } else {
-        this.markFailed(rawUrl);
+    void toProxyUrl(rawUrl).then((src) => {
+      if (this.destroyed) {
+        this.inFlight.delete(rawUrl);
+        return;
       }
-      this.pump();
-    };
+      if (!src) {
+        this.inFlight.delete(rawUrl);
+        this.markFailed(rawUrl);
+        this.pump();
+        return;
+      }
+      const img = new Image();
+      img.decoding = "async";
+      img.referrerPolicy = "no-referrer";
 
-    img.onerror = () => {
-      if (this.destroyed) return;
-      this.inFlight.delete(rawUrl);
-      this.markFailed(rawUrl);
-      this.pump();
-    };
+      img.onload = () => {
+        if (this.destroyed) return;
+        this.inFlight.delete(rawUrl);
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          this.insert(rawUrl, img);
+          this.onReady();
+        } else {
+          this.markFailed(rawUrl);
+        }
+        this.pump();
+      };
 
-    img.src = src;
+      img.onerror = () => {
+        if (this.destroyed) return;
+        this.inFlight.delete(rawUrl);
+        this.markFailed(rawUrl);
+        this.pump();
+      };
+
+      img.src = src;
+    });
   }
 
   private insert(rawUrl: string, img: HTMLImageElement): void {

@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { settingsStore } from "./settings";
 
 export type RelayConnectionState = "connected" | "connecting" | "disconnected";
@@ -28,14 +27,11 @@ export function getLiveNetworkStatus(): LiveNetworkStatus {
   return currentStatus;
 }
 
-export function useLiveNetworkStatus(): LiveNetworkStatus {
-  const [status, setStatus] = useState<LiveNetworkStatus>(() => currentStatus);
-  useEffect(() => {
-    setStatus(currentStatus);
-    listeners.add(setStatus);
-    return () => {
-      listeners.delete(setStatus);
-    };
-  }, []);
-  return status;
+export function subscribeLiveNetworkStatus(
+  listener: (status: LiveNetworkStatus) => void
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

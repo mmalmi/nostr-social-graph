@@ -277,18 +277,22 @@ export function parseNoteContent(
   while (segments.length > 0 && segments[0].type === "text" && !segments[0].text.trim()) {
     segments.shift();
   }
-  while (
-    segments.length > 0 &&
-    segments[segments.length - 1].type === "text" &&
-    !segments[segments.length - 1].text.trim()
-  ) {
-    segments.pop();
+  while (segments.length > 0) {
+    const last = segments[segments.length - 1];
+    if (last.type === "text" && !last.text.trim()) {
+      segments.pop();
+    } else {
+      break;
+    }
   }
   if (segments.length > 0 && segments[0].type === "text") {
     segments[0].text = segments[0].text.replace(/^\s+/, "");
   }
-  if (segments.length > 0 && segments[segments.length - 1].type === "text") {
-    segments[segments.length - 1].text = segments[segments.length - 1].text.replace(/\s+$/, "");
+  if (segments.length > 0) {
+    const last = segments[segments.length - 1];
+    if (last.type === "text") {
+      last.text = last.text.replace(/\s+$/, "");
+    }
   }
 
   return { segments, media };
@@ -344,7 +348,7 @@ export function extractImetaMedia(tags: readonly string[][] | undefined): NoteMe
       }
     };
 
-    const rawFields = tag.slice(1).filter((p): p is string => typeof p === "string");
+    const rawFields = tag.slice(1).filter((p: unknown): p is string => typeof p === "string");
     if (rawFields.length === 1) {
       const tokens = rawFields[0].trim().split(/\s+/);
       for (let i = 0; i + 1 < tokens.length; i += 2) {

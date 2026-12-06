@@ -130,6 +130,49 @@
     outline: none;
     border-color: rgba(167, 139, 250, 0.75);
   }
+
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      rgba(30, 41, 59, 0.42) 25%,
+      rgba(51, 65, 85, 0.62) 50%,
+      rgba(30, 41, 59, 0.42) 75%
+    );
+    background-size: 200% 100%;
+    animation: skeleton-shimmer 1.6s ease-in-out infinite;
+  }
+
+  .loading-spinner {
+    display: inline-block;
+    border-radius: 9999px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    animation: spin 0.7s linear infinite;
+  }
+
+  .loading-xs {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .link-hover:hover {
+    text-decoration: underline;
+  }
+}
+
+/* Match @iris/svelte-ui SocialDistanceBadge 0°/1° self/following checkmarks to the violet palette */
+span.iris-social-distance-badge.self.self,
+span.iris-social-distance-badge.following.following {
+  background: #8b5cf6;
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 .no-scrollbar {

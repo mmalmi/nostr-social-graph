@@ -1744,7 +1744,7 @@ export class NetworkGraphRenderer {
       }
       const now = performance.now();
       if (this.gl) {
-        this.renderWebGL((now - this.startTime) * 0.001, false);
+        this.renderWebGL((now - this.startTime) * 0.001);
         this.renderOverlay(0, now);
       } else {
         this.renderCanvas2DFallback();
@@ -3273,7 +3273,7 @@ export class NetworkGraphRenderer {
 
     for (let i = 0; i < N; i++) {
       if (i === this.data.rootIndex) continue;
-      const c = this.clusterIds[i];
+      const c: number = this.clusterIds[i];
       if (c >= idToSlot.length) continue;
       const slot = idToSlot[c];
       if (slot < 0) continue;
@@ -3295,7 +3295,7 @@ export class NetworkGraphRenderer {
     const sumD2 = new Float64Array(count);
     for (let i = 0; i < N; i++) {
       if (i === this.data.rootIndex) continue;
-      const c = this.clusterIds[i];
+      const c: number = this.clusterIds[i];
       if (c >= idToSlot.length) continue;
       const slot = idToSlot[c];
       if (slot < 0) continue;
@@ -5426,8 +5426,9 @@ export class NetworkGraphRenderer {
       }
     }
 
-    if (deferredHoveredPaint) {
-      deferredHoveredPaint();
+    const paintHovered = deferredHoveredPaint as (() => void) | null;
+    if (paintHovered) {
+      paintHovered();
     }
 
     // 3D void-return indicator: when facing empty space, point along the shortest turn back to the graph.

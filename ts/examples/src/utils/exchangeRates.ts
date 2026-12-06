@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-
 export const EXCHANGE_RATE_CACHE_KEY = "iris.graph.btc-exchange-rates.v1";
 export const EXCHANGE_RATE_FRESH_TTL_MS = 5 * 60 * 1_000;
 export const EXCHANGE_RATE_FETCH_TIMEOUT_MS = 8_000;
@@ -309,17 +307,6 @@ export function ensureExchangeRates(currency: ExchangeRateCurrency): void {
   if (now - lastEnsureAt < ENSURE_RETRY_INTERVAL_MS) return;
   lastEnsureAt = now;
   void refreshExchangeRates(false).catch(() => undefined);
-}
-
-export function useExchangeRates(currency: ExchangeRateCurrency): ExchangeRateSnapshot | null {
-  const [snapshot, setSnapshot] = useState<ExchangeRateSnapshot | null>(() => currentSnapshot);
-  useEffect(() => {
-    setSnapshot(currentSnapshot);
-    const unsub = subscribeExchangeRates(setSnapshot);
-    ensureExchangeRates(currency);
-    return unsub;
-  }, [currency]);
-  return snapshot;
 }
 
 function unwrapRates(
