@@ -1,4 +1,7 @@
-import { DEFAULT_IMGPROXY_CONFIG, generateProxyUrl } from "@iris/svelte-ui/imgproxy";
+import {
+  markProxyUrlLoaded,
+  resolveCachedProxyUrl,
+} from "../utils/proxyUrlCache";
 
 // Bounded LRU image cache with priority queueing for crisp circular avatars on the
 // graph Canvas2D overlay. Strictly routes all external images through imgproxy.iris.to
@@ -8,26 +11,8 @@ const MAX_CACHED = 160;
 const MAX_CONCURRENT = 5;
 const MAX_FAILED = 512;
 
-async function toProxyUrl(rawUrl: string): Promise<string> {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("data:image/") || lower.startsWith("blob:")) {
-    return trimmed;
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return "";
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return "";
-  }
-  if (parsed.origin === DEFAULT_IMGPROXY_CONFIG.url) {
-    return trimmed;
-  }
-  return generateProxyUrl(trimmed, { width: 48, height: 48, square: true });
+function toProxyUrl(rawUrl: string): Promise<string> {
+  return resolveCachedProxyUrl(rawUrl, 48, true);
 }
 
 export class AvatarCache {
@@ -107,6 +92,7 @@ export class AvatarCache {
         if (this.destroyed) return;
         this.inFlight.delete(rawUrl);
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          markProxyUrlLoaded(src);
           this.insert(rawUrl, img);
           this.onReady();
         } else {

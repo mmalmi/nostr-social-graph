@@ -18,9 +18,14 @@
   import { settingsStore } from "../utils/settings";
   import { appSettings } from "../utils/stores";
   import { graphClient } from "../worker/graphClient";
-  import type { ExploreBucket, ProfileSummary } from "../worker/protocol";
+  import type { ExploreBucket, ProfileEntry, ProfileSummary } from "../worker/protocol";
 
   const PRIMARY_DISTANCE_MAX = 3;
+
+  function randomNonZeroSeed(prev = 0): number {
+    const next = ((Math.random() * 0xffffffff) >>> 0) || 1;
+    return next === prev ? ((prev + 1) >>> 0) || 1 : next;
+  }
 
   function formatDegreeRange(buckets: ExploreBucket[]): string {
     const first = buckets[0];
@@ -48,6 +53,7 @@
     onRequireSignIn?: () => void;
     isDefaultRoot: boolean;
     graphVersion: number;
+    layoutVersion: number;
     ready: boolean;
     active?: boolean;
     embedded?: boolean;
@@ -74,6 +80,7 @@
     onRequireSignIn = undefined,
     isDefaultRoot,
     graphVersion,
+    layoutVersion,
     ready,
     active = true,
     embedded = false,
@@ -95,11 +102,17 @@
   let summary = $state<ProfileSummary | null>(
     untrack(() => (ready ? graphClient.getCachedProfileSummary(pubKey.toLowerCase()) ?? null : null))
   );
+  let liveProfile = $state<ProfileEntry | undefined>(
+    untrack(() => graphClient.getKnownProfile(pubKey.toLowerCase()))
+  );
   let copied = $state(false);
   let aboutExpanded = $state(false);
   let aboutOverflows = $state(false);
   let shuffleSeed = $state(0);
+  let followingShuffleSeed = $state(randomNonZeroSeed());
   let moreDegreesExpanded = $state(false);
+  let lastResetPubKey = untrack(() => pubKey.toLowerCase());
+  let lastResetCurrentUser = untrack(() => currentUser.toLowerCase());
   let distanceState = $state<{ root: string; buckets: ExploreBucket[] } | null>(
     untrack(() => {
       const root = currentUser.toLowerCase();
@@ -150,6 +163,27 @@
   const missingFollows = $derived(summaryMatchesUser && activeSummary!.followingCount === 0);
   const isViewingAsUser = $derived(cardPubKey === normalizedCurrentUser);
 
+  // Synchronously merge best-known main-thread profile (live kind 0 > worker summary > cached strip/graph/search)
+  // so avatar, name, about, and website render on Frame 0 with zero placeholder flash.
+  const knownProfile = $derived(graphClient.getKnownProfile(cardPubKey));
+  const activeLiveProfile = $derived(liveProfile?.pubKey === cardPubKey ? liveProfile : undefined);
+  const headerName = $derived(
+    activeLiveProfile?.name || displaySummary?.profile.name || knownProfile?.name || ""
+  );
+  const headerNip05 = $derived(
+    activeLiveProfile?.nip05 ?? displaySummary?.profile.nip05 ?? knownProfile?.nip05
+  );
+  const headerPicture = $derived(
+    activeLiveProfile?.picture ?? displaySummary?.profile.picture ?? knownProfile?.picture
+  );
+  const headerAbout = $derived(
+    activeLiveProfile?.about ?? displaySummary?.profile.about ?? knownProfile?.about
+  );
+  const headerWebsite = $derived(
+    activeLiveProfile?.website ?? displaySummary?.profile.website ?? knownProfile?.website
+  );
+  const hasKnownIdentity = $derived(Boolean(headerName || headerNip05));
+
   const npub = $derived.by(() => {
     try {
       return nip19.npubEncode(cardPubKey);
@@ -159,19 +193,18 @@
   });
 
   const resolvedTitleName = $derived(
-    resolveDisplayName(
-      displaySummary?.profile.name,
-      cardPubKey,
-      displaySummary?.profile.nip05
-    ).text
+    resolveDisplayName(headerName, cardPubKey, headerNip05).text
   );
 
-  // Reset per-profile UI state when navigating to a different pubKey.
+  // Reset per-profile UI state only when navigating to a different pubKey (not on initial mount).
   $effect(() => {
     const pk = normalizedPubKey;
+    if (pk === lastResetPubKey) return;
+    lastResetPubKey = pk;
     copied = false;
     aboutExpanded = false;
     shuffleSeed = 0;
+    followingShuffleSeed = randomNonZeroSeed(untrack(() => followingShuffleSeed));
     moreDegreesExpanded = false;
     mediaModal = null;
     zapTarget = null;
@@ -182,8 +215,11 @@
   });
 
   $effect(() => {
-    void normalizedCurrentUser;
+    const cu = normalizedCurrentUser;
+    if (cu === lastResetCurrentUser) return;
+    lastResetCurrentUser = cu;
     shuffleSeed = 0;
+    followingShuffleSeed = randomNonZeroSeed(untrack(() => followingShuffleSeed));
     moreDegreesExpanded = false;
   });
 
@@ -249,11 +285,14 @@
     };
   });
 
-  // Keep profile header & bio synced immediately when live kind 0 arrives from anywhere.
+  // Keep profile header & bio synced immediately when live kind 0 arrives from anywhere,
+  // even before `getProfileSummary` finishes.
   $effect(() => {
     const pk = normalizedPubKey;
+    liveProfile = graphClient.getKnownProfile(pk);
     return graphClient.subscribeProfiles((profile) => {
       if (profile.pubKey !== pk) return;
+      liveProfile = profile;
       if (!summary || summary.pubKey !== pk) return;
       summary = {
         ...summary,
@@ -283,7 +322,7 @@
           void graphClient.upsertProfile(liveProfile);
         },
         onListEvent: async (event) => {
-          await graphClient.applyEvents([event]);
+          await graphClient.applyEvents([event], true);
           if (cancelled) return;
           const fresh = await graphClient.getProfileSummary(pk);
           if (!cancelled) {
@@ -300,7 +339,7 @@
   });
 
   const website = $derived.by(() => {
-    const raw = displaySummary?.profile.website?.trim();
+    const raw = headerWebsite?.trim();
     if (!raw) return null;
     try {
       const normalized =
@@ -311,7 +350,7 @@
     }
   });
 
-  const aboutRaw = $derived(displaySummary?.profile.about?.trim() || "");
+  const aboutRaw = $derived(headerAbout?.trim() || "");
   const aboutCollapsed = $derived(aboutRaw ? aboutRaw.replace(/\s+/g, " ") : "");
 
   $effect(() => {
@@ -465,9 +504,9 @@
   const feedAuthor = $derived(
     displaySummary
       ? {
-          name: displaySummary.profile.name,
-          nip05: displaySummary.profile.nip05,
-          picture: displaySummary.profile.picture,
+          name: headerName,
+          nip05: headerNip05,
+          picture: headerPicture,
           distance: displaySummary.distance,
           mutualCount: displaySummary.followedByFriendsCount,
         }
@@ -475,8 +514,8 @@
   );
 
   function handleShuffle() {
-    const next = ((Math.random() * 0xffffffff) >>> 0) || 1;
-    shuffleSeed = next === shuffleSeed ? ((shuffleSeed + 1) >>> 0) || 1 : next;
+    shuffleSeed = randomNonZeroSeed(shuffleSeed);
+    followingShuffleSeed = randomNonZeroSeed(followingShuffleSeed);
   }
 
   function handleOpenMedia(items: MediaModalItem[], index: number) {
@@ -526,7 +565,7 @@
     shareMenuOpen = false;
     try {
       await navigator.share({
-        title: displaySummary?.profile.name || "Nostr profile",
+        title: headerName || "Nostr profile",
         url: shareUrl,
       });
     } catch (err) {
@@ -585,59 +624,59 @@
           </svg>
         </button>
       {/if}
-      {#if displaySummary?.profile.picture}
-        <button
-          type="button"
-          data-testid="profile-avatar-button"
-          aria-label="View profile photo"
-          title="View profile photo"
-          onclick={() =>
-            handleOpenMedia(
-              [
-                {
-                  kind: "image",
-                  url: displaySummary.profile.picture!,
-                  alt: displaySummary.profile.name || "Profile photo",
-                },
-              ],
-              0
-            )}
-          class="rounded-full p-0 border-0 bg-transparent shrink-0 cursor-zoom-in focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400"
-        >
-          <Avatar
-            width={48}
-            pubKey={cardPubKey}
-            name={displaySummary?.profile.name}
-            nip05={displaySummary?.profile.nip05}
-            picture={displaySummary?.profile.picture}
-            distance={displaySummary?.distance}
-            followedByFriendsCount={displaySummary?.followedByFriendsCount}
-            lookupIfMissing={displaySummary !== null}
-          />
-        </button>
-      {:else}
+      <button
+        type="button"
+        data-testid={headerPicture ? "profile-avatar-button" : undefined}
+        disabled={!headerPicture}
+        aria-label={headerPicture ? "View profile photo" : undefined}
+        title={headerPicture ? "View profile photo" : undefined}
+        onclick={() => {
+          if (!headerPicture) return;
+          handleOpenMedia(
+            [
+              {
+                kind: "image",
+                url: headerPicture,
+                alt: headerName || "Profile photo",
+              },
+            ],
+            0
+          );
+        }}
+        class={`rounded-full p-0 border-0 bg-transparent shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400 ${
+          headerPicture ? "cursor-zoom-in" : "cursor-default"
+        }`}
+      >
         <Avatar
           width={48}
           pubKey={cardPubKey}
-          name={displaySummary?.profile.name}
-          nip05={displaySummary?.profile.nip05}
-          picture={displaySummary?.profile.picture}
+          name={headerName || undefined}
+          nip05={headerNip05}
+          picture={headerPicture}
           distance={displaySummary?.distance}
           followedByFriendsCount={displaySummary?.followedByFriendsCount}
           lookupIfMissing={displaySummary !== null}
+          loading="eager"
         />
-      {/if}
+      </button>
       <div class="min-w-0">
         <div class="text-base sm:text-lg truncate">
-          <UserName
-            pubKey={cardPubKey}
-            name={displaySummary?.profile.name}
-            nip05={displaySummary?.profile.nip05}
-            realClassName="font-semibold text-slate-100"
-            placeholderClassName="italic font-normal text-slate-400"
-            showTitle={true}
-            lookupIfMissing={displaySummary !== null}
-          />
+          {#if hasKnownIdentity || summaryMatchesUser}
+            <UserName
+              pubKey={cardPubKey}
+              name={headerName || undefined}
+              nip05={headerNip05}
+              realClassName="font-semibold text-slate-100"
+              placeholderClassName="italic font-normal text-slate-400"
+              showTitle={true}
+              lookupIfMissing={displaySummary !== null}
+            />
+          {:else}
+            <span
+              class="inline-block h-4 w-32 rounded bg-slate-800/75 align-middle"
+              aria-hidden="true"
+            ></span>
+          {/if}
         </div>
       </div>
     </div>
@@ -760,7 +799,9 @@
     <div data-testid="profile-about-box" class="flex flex-col gap-1">
       <div
         bind:this={aboutEl}
-        class={`text-xs leading-[19px] text-slate-300/90 break-words [overflow-wrap:anywhere] ${
+        class={`text-xs leading-[19px] text-slate-300/90 break-words [overflow-wrap:anywhere] transition-opacity duration-150 ${
+          aboutCollapsed ? "opacity-100" : "opacity-0"
+        } ${
           aboutExpanded
             ? "min-h-[57px] max-h-[240px] overflow-y-auto whitespace-pre-wrap pr-0.5"
             : "h-[57px] overflow-hidden line-clamp-3"
@@ -914,8 +955,8 @@
                 andAbove={b.andAbove}
                 count={b.count}
                 pubKey={displaySummary.pubKey}
-                {graphVersion}
-                {shuffleSeed}
+                {layoutVersion}
+                shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
                 {ready}
               />
             {/each}
@@ -926,8 +967,8 @@
                   andAbove={b.andAbove}
                   count={b.count}
                   pubKey={displaySummary.pubKey}
-                  {graphVersion}
-                  {shuffleSeed}
+                  {layoutVersion}
+                  shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
                   {ready}
                 />
               {/each}
@@ -976,8 +1017,8 @@
             relation="following"
             label="Following"
             totalCount={displaySummary.followingCount}
-            {graphVersion}
-            {shuffleSeed}
+            {layoutVersion}
+            shuffleSeed={followingShuffleSeed}
             {ready}
           />
         {/if}
@@ -993,7 +1034,7 @@
             relation="followers"
             label="Known followers"
             totalCount={displaySummary.followerCount}
-            {graphVersion}
+            {layoutVersion}
             {shuffleSeed}
             {ready}
           />
@@ -1004,7 +1045,7 @@
               relation="muted"
               label="Mute list"
               totalCount={displaySummary.mutedCount}
-              {graphVersion}
+              {layoutVersion}
               {shuffleSeed}
               {ready}
             />
@@ -1014,7 +1055,7 @@
               relation="mutedBy"
               label="Muted by"
               totalCount={displaySummary.mutedByCount}
-              {graphVersion}
+              {layoutVersion}
               {shuffleSeed}
               {ready}
             />

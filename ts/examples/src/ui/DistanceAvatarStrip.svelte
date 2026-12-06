@@ -8,7 +8,7 @@
     andAbove?: boolean;
     count: number;
     pubKey: string;
-    graphVersion: number;
+    layoutVersion: number;
     shuffleSeed?: number;
     ready: boolean;
     testId?: string;
@@ -19,7 +19,7 @@
     andAbove = false,
     count,
     pubKey,
-    graphVersion,
+    layoutVersion,
     shuffleSeed = 0,
     ready,
     testId = undefined,
@@ -40,16 +40,14 @@
   }
 
   function getCachedFirstPage() {
-    return shuffleSeed === 0
-      ? graphClient.getCachedFirstDistancePage(distance, andAbove)
-      : undefined;
+    return graphClient.getCachedFirstDistancePage(distance, andAbove, shuffleSeed);
   }
 </script>
 
 <HorizontalAvatarStrip
   testId={testId ?? `profile-distance-${andAbove ? `${distance}-plus` : distance}-strip`}
   totalCount={count}
-  resetKey={`${pubKey}:dist:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}:${graphVersion}`}
+  resetKey={`${pubKey}:dist:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}:${layoutVersion}`}
   {ready}
   {fetchPage}
   {getCachedFirstPage}

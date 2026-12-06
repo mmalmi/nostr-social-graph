@@ -212,7 +212,10 @@
           class={`cursor-pointer rounded-xl transition-colors ${
             index === activeResult ? "bg-slate-800/95" : "hover:bg-slate-800/65"
           }`}
-          onmouseenter={() => setHoveredGraphUser(result.pubKey)}
+          onmouseenter={() => {
+            setHoveredGraphUser(result.pubKey);
+            graphClient.prefetchProfileSummary(result.pubKey);
+          }}
           onmouseleave={() => clearHoveredGraphUser(result.pubKey)}
           onclick={() => handleSelect(result.pubKey)}
         >

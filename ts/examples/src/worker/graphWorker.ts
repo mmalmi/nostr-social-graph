@@ -397,13 +397,13 @@ function buildDistanceUsersPage(
   const normalizedSeed = Math.trunc(shuffleSeed) >>> 0;
   const key = `${distance}:${andAbove ? "plus" : "eq"}:${normalizedSeed}`;
   let entry = distancePageCache.get(key);
-  if (!entry || entry.root !== root || entry.version !== versionCounter) {
+  if (!entry || entry.root !== root || entry.version !== layoutVersionCounter) {
     const ids = graph.getDistanceUserIds(distance, normalizedSeed, andAbove);
     if (distancePageCache.size >= MAX_DISTANCE_PAGE_CACHE) {
       const oldest = distancePageCache.keys().next().value;
       if (oldest !== undefined) distancePageCache.delete(oldest);
     }
-    entry = { root, version: versionCounter, ids };
+    entry = { root, version: layoutVersionCounter, ids };
     distancePageCache.set(key, entry);
   }
   const total = entry.ids.length;

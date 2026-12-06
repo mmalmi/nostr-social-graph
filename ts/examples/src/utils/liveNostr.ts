@@ -44,6 +44,18 @@ function rememberBounded(set: Set<string>, key: string): void {
 const fetchedUsers = new Set<string>();
 const requestedProfileKeys = new Set<string>();
 const pendingProfileCallbacks = new Map<string, Set<(profile: ProfileEntry) => void>>();
+const bestKind0TsByPk = new Map<string, number>();
+
+function rememberBestKind0Ts(pk: string, ts: number): boolean {
+  const prev = bestKind0TsByPk.get(pk);
+  if (prev !== undefined && ts < prev) return false;
+  if (prev === undefined && bestKind0TsByPk.size >= MAX_REMEMBERED_KEYS) {
+    const oldest = bestKind0TsByPk.keys().next().value;
+    if (oldest !== undefined) bestKind0TsByPk.delete(oldest);
+  }
+  bestKind0TsByPk.set(pk, ts);
+  return true;
+}
 
 export interface LightningProfileInfo {
   lud16?: string;
@@ -177,6 +189,7 @@ export function clearFetchedLiveUsers(): void {
   fetchedUsers.clear();
   requestedProfileKeys.clear();
   lightningInfoCache.clear();
+  bestKind0TsByPk.clear();
   if (batchFlushTimer !== null) {
     clearTimeout(batchFlushTimer);
     batchFlushTimer = null;
@@ -403,6 +416,7 @@ function runProfileBatchLookup(
             if (ev.created_at <= prevTs) return;
             const parsed = parseKind0Profile(pk, ev.content);
             if (!parsed) return;
+            if (!rememberBestKind0Ts(pk, ev.created_at)) return;
             bestTsByPk.set(pk, ev.created_at);
             for (const cb of cbs) cb(parsed);
           },
@@ -525,10 +539,34 @@ export function fetchUserLiveFromRelays(
   let receivedOrCompleted = false;
   let sub: RuntimeSubscription | null = null;
   let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+  let profileCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingProfile: { ts: number; entry: ProfileEntry } | null = null;
+  let lastEmittedKind0Ts = -1;
   let cleanupRuntime: (() => void) | null = null;
+
+  const flushPendingProfile = () => {
+    if (profileCoalesceTimer !== null) {
+      clearTimeout(profileCoalesceTimer);
+      profileCoalesceTimer = null;
+    }
+    if (!pendingProfile) return;
+    const { ts, entry } = pendingProfile;
+    pendingProfile = null;
+    if (ts <= lastEmittedKind0Ts) return;
+    if (!rememberBestKind0Ts(pk, ts)) return;
+    lastEmittedKind0Ts = ts;
+    callbacks.onProfile?.(entry);
+  };
 
   const finish = (completed: boolean) => {
     if (closed) return;
+    if (completed) {
+      flushPendingProfile();
+    } else if (profileCoalesceTimer !== null) {
+      clearTimeout(profileCoalesceTimer);
+      profileCoalesceTimer = null;
+      pendingProfile = null;
+    }
     closed = true;
     if (safetyTimer !== null) {
       clearTimeout(safetyTimer);
@@ -556,7 +594,7 @@ export function fetchUserLiveFromRelays(
       cleanupRuntime = release;
 
       const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-      let bestKind0Ts = -1;
+      let bestKind0Ts = bestKind0TsByPk.get(pk) ?? -1;
       let bestKind3Ts = -1;
       let bestKind10000Ts = -1;
 
@@ -570,11 +608,18 @@ export function fetchUserLiveFromRelays(
             if (ev.pubkey.toLowerCase() !== pk || typeof ev.created_at !== "number") return;
             receivedOrCompleted = true;
 
-            if (ev.kind === 0 && ev.created_at > bestKind0Ts) {
+            if (ev.kind === 0 && ev.created_at >= bestKind0Ts && ev.created_at > lastEmittedKind0Ts) {
               const parsed = parseKind0Profile(pk, ev.content);
               if (!parsed) return;
               bestKind0Ts = ev.created_at;
-              callbacks.onProfile?.(parsed);
+              pendingProfile = { ts: ev.created_at, entry: parsed };
+              if (profileCoalesceTimer === null) {
+                // Coalesce multi-relay kind 0 bursts briefly so an older relay event doesn't
+                // flash stale name/avatar/bio 50ms before a newer relay event arrives.
+                profileCoalesceTimer = setTimeout(() => {
+                  if (!closed) flushPendingProfile();
+                }, 120);
+              }
             } else if (ev.kind === 3 && ev.created_at > bestKind3Ts && Array.isArray(ev.tags)) {
               bestKind3Ts = ev.created_at;
               callbacks.onListEvent?.({

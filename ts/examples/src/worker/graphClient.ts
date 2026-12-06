@@ -36,12 +36,21 @@ class GraphWorkerClient {
   private listeners = new Set<Listener>();
   private profileListeners = new Set<ProfileListener>();
   private liveProfiles = new Map<string, ProfileEntry>();
+  private knownProfiles = new Map<string, ProfileEntry>();
+  private visualSubgraphProfiles: {
+    indexByPubKey: Map<string, number>;
+    names: string[];
+    nip05s: string[];
+    pictures: (string | undefined)[];
+  } | null = null;
   private summaryCache = new Map<string, ProfileSummary>();
+  private inFlightSummaries = new Map<string, Promise<ProfileSummary>>();
   private firstRelationsCache = new Map<string, RelationsPage>();
   private firstDistancePageCache = new Map<string, RelationsPage>();
   private exploreSummaryCache: ExploreBucket[] | null = null;
   private socialGraphMemberCache = new Map<string, boolean>();
   private cacheKeyPrefix = "";
+  private layoutCacheKeyPrefix = "";
   private currentStatus: GraphStatusSnapshot = {
     ready: false,
     loading: true,
@@ -78,13 +87,18 @@ class GraphWorkerClient {
       const msg = event.data;
       if ("status" in msg) {
         const nextPrefix = `${msg.status.root}:${msg.status.version}`;
+        const nextLayoutPrefix = `${msg.status.root}:${msg.status.layoutVersion}`;
         if (nextPrefix !== this.cacheKeyPrefix) {
           this.cacheKeyPrefix = nextPrefix;
+          this.socialGraphMemberCache.clear();
+        }
+        if (nextLayoutPrefix !== this.layoutCacheKeyPrefix) {
+          this.layoutCacheKeyPrefix = nextLayoutPrefix;
           this.summaryCache.clear();
+          this.inFlightSummaries.clear();
           this.firstRelationsCache.clear();
           this.firstDistancePageCache.clear();
           this.exploreSummaryCache = null;
-          this.socialGraphMemberCache.clear();
         }
         this.currentStatus = msg.status;
         for (const fn of this.listeners) fn(msg.status);
@@ -115,29 +129,102 @@ class GraphWorkerClient {
     return () => this.profileListeners.delete(listener);
   }
 
+  private rememberKnownProfile(entry: Partial<ProfileEntry> & { pubKey: string }): void {
+    const pk = entry.pubKey?.toLowerCase();
+    if (!pk) return;
+    if (!entry.name && !entry.nip05 && !entry.picture && !entry.about && !entry.website) return;
+    const prev = this.knownProfiles.get(pk);
+    const merged: ProfileEntry = {
+      pubKey: pk,
+      name: entry.name || prev?.name || "",
+      nip05: entry.nip05 ?? prev?.nip05,
+      picture: entry.picture ?? prev?.picture,
+      about: entry.about ?? prev?.about,
+      website: entry.website ?? prev?.website,
+    };
+    if (!prev && this.knownProfiles.size >= 6_000) {
+      const oldest = this.knownProfiles.keys().next().value;
+      if (oldest !== undefined) this.knownProfiles.delete(oldest);
+    }
+    this.knownProfiles.set(pk, merged);
+  }
+
   getCachedProfile(pubKey: string): ProfileEntry | undefined {
     return this.liveProfiles.get(pubKey.toLowerCase());
   }
 
+  /**
+   * Synchronous best-known profile lookup across live kind 0 updates, recently fetched
+   * summaries/strips/search results, and the active visual graph payload.
+   */
+  getKnownProfile(pubKey: string): ProfileEntry | undefined {
+    const pk = pubKey.toLowerCase();
+    const live = this.liveProfiles.get(pk);
+    const known = this.knownProfiles.get(pk);
+    let vg: ProfileEntry | undefined;
+    const vsp = this.visualSubgraphProfiles;
+    if (vsp) {
+      const idx = vsp.indexByPubKey.get(pk);
+      if (idx !== undefined) {
+        const name = vsp.names[idx] || "";
+        const nip05 = vsp.nip05s[idx] || undefined;
+        const picture = vsp.pictures[idx];
+        if (name || nip05 || picture) {
+          vg = { pubKey: pk, name, nip05, picture };
+        }
+      }
+    }
+    if (!live && !known && !vg) return undefined;
+    if (live && !known && !vg) return live;
+    if (!live && known && !vg) return known;
+    if (!live && !known && vg) return vg;
+    return {
+      pubKey: pk,
+      name: live?.name || known?.name || vg?.name || "",
+      nip05: live?.nip05 ?? known?.nip05 ?? vg?.nip05,
+      picture: live?.picture ?? known?.picture ?? vg?.picture,
+      about: live?.about ?? known?.about,
+      website: live?.website ?? known?.website,
+    };
+  }
+
   getCachedProfileSummary(pubKey: string): ProfileSummary | undefined {
-    if (!this.cacheKeyPrefix) return undefined;
-    return this.summaryCache.get(`${this.cacheKeyPrefix}:${pubKey.toLowerCase()}`);
+    if (!this.layoutCacheKeyPrefix) return undefined;
+    return this.summaryCache.get(`${this.layoutCacheKeyPrefix}:${pubKey.toLowerCase()}`);
   }
 
-  getCachedFirstRelationsPage(pubKey: string, relation: RelationKind): RelationsPage | undefined {
-    if (!this.cacheKeyPrefix) return undefined;
-    return this.firstRelationsCache.get(`${this.cacheKeyPrefix}:${pubKey.toLowerCase()}:${relation}`);
+  prefetchProfileSummary(pubKey: string): void {
+    if (!this.currentStatus.ready || !this.layoutCacheKeyPrefix) return;
+    const pk = pubKey.toLowerCase();
+    const cacheKey = `${this.layoutCacheKeyPrefix}:${pk}`;
+    if (this.summaryCache.has(cacheKey) || this.inFlightSummaries.has(cacheKey)) return;
+    void this.getProfileSummary(pk).catch(() => {});
   }
 
-  getCachedFirstDistancePage(distance: number, andAbove = false): RelationsPage | undefined {
-    if (!this.cacheKeyPrefix) return undefined;
+  getCachedFirstRelationsPage(
+    pubKey: string,
+    relation: RelationKind,
+    shuffleSeed = 0
+  ): RelationsPage | undefined {
+    if (!this.layoutCacheKeyPrefix) return undefined;
+    return this.firstRelationsCache.get(
+      `${this.layoutCacheKeyPrefix}:${pubKey.toLowerCase()}:${relation}:${shuffleSeed}`
+    );
+  }
+
+  getCachedFirstDistancePage(
+    distance: number,
+    andAbove = false,
+    shuffleSeed = 0
+  ): RelationsPage | undefined {
+    if (!this.layoutCacheKeyPrefix) return undefined;
     return this.firstDistancePageCache.get(
-      `${this.cacheKeyPrefix}:${distance}:${andAbove ? "plus" : "eq"}`
+      `${this.layoutCacheKeyPrefix}:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}`
     );
   }
 
   getCachedExploreSummary(): ExploreBucket[] | undefined {
-    if (!this.cacheKeyPrefix || !this.exploreSummaryCache) return undefined;
+    if (!this.layoutCacheKeyPrefix || !this.exploreSummaryCache) return undefined;
     return this.exploreSummaryCache;
   }
 
@@ -192,18 +279,35 @@ class GraphWorkerClient {
     return this.call({ type: "setIncludeOvermuted", includeOvermuted });
   }
 
-  async getProfileSummary(pubKey: string): Promise<ProfileSummary> {
+  getProfileSummary(pubKey: string): Promise<ProfileSummary> {
     const pk = pubKey.toLowerCase();
-    const prefix = this.cacheKeyPrefix;
-    const res = await this.call<ProfileSummary>({ type: "getProfileSummary", pubKey: pk });
-    if (prefix && prefix === this.cacheKeyPrefix) {
-      if (this.summaryCache.size >= 64) {
-        const oldest = this.summaryCache.keys().next().value;
-        if (oldest !== undefined) this.summaryCache.delete(oldest);
-      }
-      this.summaryCache.set(`${prefix}:${pk}`, res);
+    const prefix = this.layoutCacheKeyPrefix;
+    const cacheKey = `${prefix}:${pk}`;
+    const inFlight = prefix ? this.inFlightSummaries.get(cacheKey) : undefined;
+    if (inFlight) return inFlight;
+
+    const promise = this.call<ProfileSummary>({ type: "getProfileSummary", pubKey: pk })
+      .then((res) => {
+        this.rememberKnownProfile(res.profile);
+        for (const f of res.followedByFriends) this.rememberKnownProfile(f);
+        for (const m of res.mutedByFriends) this.rememberKnownProfile(m);
+        if (prefix && prefix === this.layoutCacheKeyPrefix) {
+          if (this.summaryCache.size >= 128) {
+            const oldest = this.summaryCache.keys().next().value;
+            if (oldest !== undefined) this.summaryCache.delete(oldest);
+          }
+          this.summaryCache.set(cacheKey, res);
+        }
+        return res;
+      })
+      .finally(() => {
+        if (prefix) this.inFlightSummaries.delete(cacheKey);
+      });
+
+    if (prefix) {
+      this.inFlightSummaries.set(cacheKey, promise);
     }
-    return res;
+    return promise;
   }
 
   async getRelationsPage(
@@ -214,7 +318,7 @@ class GraphWorkerClient {
     shuffleSeed = 0
   ): Promise<RelationsPage> {
     const pk = pubKey.toLowerCase();
-    const prefix = this.cacheKeyPrefix;
+    const prefix = this.layoutCacheKeyPrefix;
     const res = await this.call<RelationsPage>({
       type: "getRelationsPage",
       pubKey: pk,
@@ -223,12 +327,13 @@ class GraphWorkerClient {
       limit,
       shuffleSeed,
     });
-    if (offset === 0 && shuffleSeed === 0 && prefix && prefix === this.cacheKeyPrefix) {
-      if (this.firstRelationsCache.size >= 64) {
+    for (const item of res.items) this.rememberKnownProfile(item);
+    if (offset === 0 && prefix && prefix === this.layoutCacheKeyPrefix) {
+      if (this.firstRelationsCache.size >= 96) {
         const oldest = this.firstRelationsCache.keys().next().value;
         if (oldest !== undefined) this.firstRelationsCache.delete(oldest);
       }
-      this.firstRelationsCache.set(`${prefix}:${pk}:${relation}`, res);
+      this.firstRelationsCache.set(`${prefix}:${pk}:${relation}:${shuffleSeed}`, res);
     }
     return res;
   }
@@ -240,7 +345,7 @@ class GraphWorkerClient {
     shuffleSeed = 0,
     andAbove = false
   ): Promise<RelationsPage> {
-    const prefix = this.cacheKeyPrefix;
+    const prefix = this.layoutCacheKeyPrefix;
     const res = await this.call<RelationsPage>({
       type: "getDistanceUsersPage",
       distance,
@@ -249,13 +354,14 @@ class GraphWorkerClient {
       limit,
       shuffleSeed,
     });
-    if (offset === 0 && shuffleSeed === 0 && prefix && prefix === this.cacheKeyPrefix) {
-      if (this.firstDistancePageCache.size >= 32) {
+    for (const item of res.items) this.rememberKnownProfile(item);
+    if (offset === 0 && prefix && prefix === this.layoutCacheKeyPrefix) {
+      if (this.firstDistancePageCache.size >= 48) {
         const oldest = this.firstDistancePageCache.keys().next().value;
         if (oldest !== undefined) this.firstDistancePageCache.delete(oldest);
       }
       this.firstDistancePageCache.set(
-        `${prefix}:${distance}:${andAbove ? "plus" : "eq"}`,
+        `${prefix}:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}`,
         res
       );
     }
@@ -263,24 +369,40 @@ class GraphWorkerClient {
   }
 
   async getExploreSummary(sampleCount = 4, reshuffle = false): Promise<ExploreBucket[]> {
-    const prefix = this.cacheKeyPrefix;
+    const prefix = this.layoutCacheKeyPrefix;
     const res = await this.call<ExploreBucket[]>({
       type: "getExploreSummary",
       sampleCount,
       reshuffle,
     });
-    if (sampleCount === 0 && !reshuffle && prefix && prefix === this.cacheKeyPrefix) {
+    for (const b of res) {
+      for (const s of b.samples) this.rememberKnownProfile(s);
+    }
+    if (sampleCount === 0 && !reshuffle && prefix && prefix === this.layoutCacheKeyPrefix) {
       this.exploreSummaryCache = res;
     }
     return res;
   }
 
-  search(query: string, limit = 10): Promise<SearchHit[]> {
-    return this.call({ type: "search", query, limit });
+  async search(query: string, limit = 10): Promise<SearchHit[]> {
+    const hits = await this.call<SearchHit[]>({ type: "search", query, limit });
+    for (const h of hits) this.rememberKnownProfile(h);
+    return hits;
   }
 
-  extractVisualSubgraph(options: VisualSubgraphOptions): Promise<VisualGraphPayload> {
-    return this.call({ type: "extractVisualSubgraph", options });
+  async extractVisualSubgraph(options: VisualSubgraphOptions): Promise<VisualGraphPayload> {
+    const payload = await this.call<VisualGraphPayload>({ type: "extractVisualSubgraph", options });
+    const indexByPubKey = new Map<string, number>();
+    for (let i = 0; i < payload.pubKeys.length; i++) {
+      indexByPubKey.set(payload.pubKeys[i].toLowerCase(), i);
+    }
+    this.visualSubgraphProfiles = {
+      indexByPubKey,
+      names: payload.names,
+      nip05s: payload.nip05s,
+      pictures: payload.pictures,
+    };
+    return payload;
   }
 
   loadFullSnapshot(includeProfiles = true): Promise<GraphStatusSnapshot> {
@@ -330,12 +452,32 @@ class GraphWorkerClient {
       if (oldest !== undefined) this.liveProfiles.delete(oldest);
     }
     this.liveProfiles.set(pk, merged);
+    this.rememberKnownProfile(merged);
+    if (this.layoutCacheKeyPrefix) {
+      const cacheKey = `${this.layoutCacheKeyPrefix}:${pk}`;
+      const cachedSummary = this.summaryCache.get(cacheKey);
+      if (cachedSummary) {
+        this.summaryCache.set(cacheKey, {
+          ...cachedSummary,
+          profile: {
+            ...cachedSummary.profile,
+            name: merged.name || cachedSummary.profile.name,
+            nip05: merged.nip05 ?? cachedSummary.profile.nip05,
+            picture: merged.picture ?? cachedSummary.profile.picture,
+            about: merged.about ?? cachedSummary.profile.about,
+            website: merged.website ?? cachedSummary.profile.website,
+          },
+        });
+      }
+    }
     for (const fn of this.profileListeners) fn(merged);
     return this.call({ type: "upsertProfile", profile: merged });
   }
 
-  getTopProfiles(ranking: TopProfileRanking, limit = 15): Promise<TopProfileItem[]> {
-    return this.call({ type: "getTopProfiles", ranking, limit });
+  async getTopProfiles(ranking: TopProfileRanking, limit = 15): Promise<TopProfileItem[]> {
+    const items = await this.call<TopProfileItem[]>({ type: "getTopProfiles", ranking, limit });
+    for (const item of items) this.rememberKnownProfile(item);
+    return items;
   }
 
   getFollowingPubKeys(pubKey: string): Promise<string[]> {

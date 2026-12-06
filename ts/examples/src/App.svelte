@@ -147,9 +147,21 @@
   });
 
   let cardStack = $state<CardRoute[]>(initialCardRoute ? [initialCardRoute] : []);
-  const renderedCardStack = $derived(
-    activeCardRoute ? syncCardRouteStack(cardStack, activeCardRoute) : cardStack
-  );
+  // Keep resident cardStack items in stable DOM mount order so revisiting an existing card
+  // via Back/Forward only toggles visibility without moving DOM subtrees or resetting scroll.
+  const cardMountOrder = new Map<string, number>();
+  let nextCardMountSeq = 1;
+  const renderedCardStack = $derived.by(() => {
+    const stack = activeCardRoute ? syncCardRouteStack(cardStack, activeCardRoute) : cardStack;
+    for (const entry of stack) {
+      if (!cardMountOrder.has(entry.key)) {
+        cardMountOrder.set(entry.key, nextCardMountSeq++);
+      }
+    }
+    return [...stack].sort(
+      (a, b) => (cardMountOrder.get(a.key) ?? 0) - (cardMountOrder.get(b.key) ?? 0)
+    );
+  });
   let panelMode = $state<PanelMode>(initialCardRoute ? "card" : "none");
   let canGoBackInCard = $state(false);
 
@@ -593,7 +605,7 @@
           void graphClient.upsertProfile(liveProfile);
         },
         onListEvent: (event) => {
-          void graphClient.applyEvents([event]);
+          void graphClient.applyEvents([event], true);
         },
       },
       { force: true }
@@ -1460,6 +1472,7 @@
                 onRequireSignIn={() => openSignInModal("create-profile")}
                 isDefaultRoot={isHomeRoot}
                 graphVersion={statusVersion}
+                layoutVersion={statusLayoutVersion}
                 ready={statusReady}
                 active={isActive}
                 embedded={true}

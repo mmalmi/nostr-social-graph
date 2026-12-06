@@ -92,7 +92,28 @@
   let offsetVal = 0;
   let hasMoreFlag = false;
   let genVal = 0;
+  let lastLoadedResetKey = "";
   let pubKeyIndex = new Map<string, number>();
+
+  function dedupeItems(base: RelationUserItem[], incoming: RelationUserItem[]): RelationUserItem[] {
+    const seen = new Set<string>();
+    const out: RelationUserItem[] = [];
+    for (const item of base) {
+      const k = item.pubKey.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
+    }
+    for (const item of incoming) {
+      const k = item.pubKey.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
+    }
+    return out;
+  }
 
   $effect(() => {
     const idxMap = new Map<string, number>();
@@ -114,11 +135,17 @@
       const page = await fetchPage(nextOffset, pageSize);
       if (myGen !== genVal) return;
       offsetVal = nextOffset + page.items.length;
-      hasMoreFlag = page.hasMore;
-      hasMore = page.hasMore;
-      items = reset ? page.items : [...items, ...page.items];
+      // Guard against infinite spinner if backend returns an empty page while claiming hasMore.
+      const nextHasMore = page.hasMore && page.items.length > 0;
+      hasMoreFlag = nextHasMore;
+      hasMore = nextHasMore;
+      items = reset ? dedupeItems([], page.items) : dedupeItems(items, page.items);
     } catch (err) {
       console.warn("Failed to load avatar strip page:", err);
+      if (myGen === genVal && !reset) {
+        hasMoreFlag = false;
+        hasMore = false;
+      }
     } finally {
       if (myGen === genVal) {
         loadingFlag = false;
@@ -128,28 +155,39 @@
   }
 
   $effect(() => {
-    const _rk = resetKey;
+    const rk = resetKey;
     const tc = totalCount;
     const r = ready;
-    void _rk;
-    hovered = null;
     if (!r || tc === 0) {
       genVal++;
+      loadingFlag = false;
+      loading = false;
       offsetVal = 0;
       hasMoreFlag = false;
+      lastLoadedResetKey = "";
+      hovered = null;
       items = [];
       hasMore = false;
       return;
     }
+    // Only reset scroll & list when resetKey genuinely changes (or recovering from 0 items),
+    // NOT when totalCount drifts slightly from live graph activity while scrolling.
+    if (rk === lastLoadedResetKey && untrack(() => items.length > 0 || loadingFlag)) {
+      return;
+    }
+    lastLoadedResetKey = rk;
+    hovered = null;
     const el = untrack(() => scrollEl);
     if (el) el.scrollLeft = 0;
     const cached = untrack(() => getCachedFirstPage?.());
     if (cached) {
       genVal++;
+      loadingFlag = false;
+      loading = false;
       offsetVal = cached.items.length;
-      hasMoreFlag = cached.hasMore;
-      items = cached.items;
-      hasMore = cached.hasMore;
+      hasMoreFlag = cached.hasMore && cached.items.length > 0;
+      items = dedupeItems([], cached.items);
+      hasMore = hasMoreFlag;
       return;
     }
     offsetVal = 0;
@@ -236,9 +274,11 @@
           title={tileTitle(user, includeBioInTitle)}
           onmouseenter={() => {
             hovered = user;
+            graphClient.prefetchProfileSummary(user.pubKey);
           }}
           onfocus={() => {
             hovered = user;
+            graphClient.prefetchProfileSummary(user.pubKey);
           }}
           class={`relative shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
             isActive ? "ring-2 ring-violet-400 ring-offset-1 ring-offset-[#0d1220]" : ""
@@ -272,7 +312,7 @@
             enabled: totalCount > 0 && hasMore,
             axis: "horizontal",
             prefetchPx: 160,
-            recheckKey: items.length,
+            recheckKey: `${items.length}:${loading ? 1 : 0}`,
             onLoadMore: () => void loadMore(false),
           }}
           class="shrink-0 w-6 h-8 flex items-center justify-center"

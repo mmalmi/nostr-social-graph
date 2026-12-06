@@ -8,7 +8,7 @@
     relation: RelationKind;
     label: string;
     totalCount: number;
-    graphVersion: number;
+    layoutVersion: number;
     shuffleSeed?: number;
     ready: boolean;
     testId?: string;
@@ -19,7 +19,7 @@
     relation,
     label,
     totalCount,
-    graphVersion,
+    layoutVersion,
     shuffleSeed = 0,
     ready,
     testId = undefined,
@@ -30,16 +30,14 @@
   }
 
   function getCachedFirstPage() {
-    return shuffleSeed === 0
-      ? graphClient.getCachedFirstRelationsPage(pubKey, relation)
-      : undefined;
+    return graphClient.getCachedFirstRelationsPage(pubKey, relation, shuffleSeed);
   }
 </script>
 
 <HorizontalAvatarStrip
   {testId}
   {totalCount}
-  resetKey={`${pubKey}:${relation}:${shuffleSeed}:${graphVersion}`}
+  resetKey={`${pubKey}:${relation}:${shuffleSeed}:${layoutVersion}`}
   {ready}
   {fetchPage}
   {getCachedFirstPage}

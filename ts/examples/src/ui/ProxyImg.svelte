@@ -1,6 +1,11 @@
 <script lang="ts">
-  import { resolveImgProxyUrl } from "@iris/svelte-ui/imgproxy";
   import { blurhashToDataUrl, rememberLoadedImageThumbnail } from "../utils/blurhash";
+  import {
+    getCachedProxyUrl,
+    isProxyUrlLoaded,
+    markProxyUrlLoaded,
+    resolveCachedProxyUrl,
+  } from "../utils/proxyUrlCache";
 
   interface Props {
     src: string;
@@ -17,6 +22,7 @@
     alt?: string;
     hideBroken?: boolean;
     loading?: "lazy" | "eager";
+    decoding?: "sync" | "async" | "auto";
     draggable?: boolean;
   }
 
@@ -34,39 +40,57 @@
     onClick = undefined,
     alt = "",
     loading = "lazy",
+    decoding = "async",
     draggable = undefined,
   }: Props = $props();
 
-  let resolvedSrc = $state("");
-  let loadFailed = $state(false);
-  let loaded = $state(false);
+  const rawSrc = $derived((src ?? "").trim());
+  const syncResolved = $derived(getCachedProxyUrl(rawSrc, width, square));
+
+  let asyncResolved = $state<{ key: string; url: string } | null>(null);
+  let failedKey = $state<string | null>(null);
+  let loadedUrl = $state<string | null>(null);
   let imgEl = $state<HTMLImageElement | null>(null);
+
+  const reqKey = $derived(`${rawSrc}\0${width ?? 0}\0${square ? 1 : 0}`);
+  const resolvedSrc = $derived(
+    syncResolved !== undefined
+      ? syncResolved
+      : asyncResolved?.key === reqKey
+        ? asyncResolved.url
+        : ""
+  );
+  const loadFailed = $derived(failedKey === reqKey);
+  const loaded = $derived(
+    Boolean(resolvedSrc) && (loadedUrl === resolvedSrc || isProxyUrlLoaded(resolvedSrc))
+  );
+  const effectiveLoading = $derived(loaded ? "eager" : loading);
+  const effectiveDecoding = $derived(loaded ? "sync" : decoding);
 
   const blurhashUrl = $derived(
     blurhash ? blurhashToDataUrl(blurhash, mediaWidth, mediaHeight) : null
   );
 
   $effect(() => {
-    const raw = (src ?? "").trim();
+    const raw = rawSrc;
     const w = width;
     const sq = square;
+    const key = reqKey;
+    if (!raw || syncResolved !== undefined) {
+      if (raw && syncResolved === "") {
+        failedKey = key;
+        onError?.();
+      }
+      return;
+    }
+
     let cancelled = false;
-    loadFailed = false;
-    loaded = false;
-    resolvedSrc = "";
-
-    if (!raw) return;
-
-    void resolveImgProxyUrl(
-      raw,
-      w ? { width: w, height: w, square: sq, dpr: 2 } : { dpr: 2 },
-      { enabled: true, fallbackToOriginal: false }
-    ).then((url) => {
+    void resolveCachedProxyUrl(raw, w, sq).then((url) => {
       if (cancelled) return;
       if (url) {
-        resolvedSrc = url;
+        asyncResolved = { key, url };
       } else {
-        loadFailed = true;
+        failedKey = key;
         onError?.();
       }
     });
@@ -80,13 +104,14 @@
     const el = imgEl;
     const url = resolvedSrc;
     if (el && url && el.complete && el.naturalWidth > 0) {
+      markProxyUrlLoaded(url);
       rememberLoadedImageThumbnail(src, {
         src: url,
         width: el.naturalWidth,
         height: el.naturalHeight,
         square: Boolean(square),
       });
-      loaded = true;
+      loadedUrl = url;
       onLoad?.();
     }
   });
@@ -109,6 +134,7 @@
   function handleLoad(ev: Event) {
     const img = ev.currentTarget as HTMLImageElement;
     if (resolvedSrc && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      markProxyUrlLoaded(resolvedSrc);
       rememberLoadedImageThumbnail(src, {
         src: resolvedSrc,
         width: img.naturalWidth,
@@ -116,12 +142,12 @@
         square: Boolean(square),
       });
     }
-    loaded = true;
+    loadedUrl = resolvedSrc;
     onLoad?.();
   }
 
   function handleError() {
-    loadFailed = true;
+    failedKey = reqKey;
     onError?.();
   }
 </script>
@@ -131,8 +157,8 @@
   <img
     bind:this={imgEl}
     src={resolvedSrc}
-    {loading}
-    decoding="async"
+    loading={effectiveLoading}
+    decoding={effectiveDecoding}
     {draggable}
     referrerpolicy="no-referrer"
     onerror={handleError}

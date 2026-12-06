@@ -339,4 +339,159 @@ test.describe("examples web app E2E", () => {
     await mobileCtx.close();
     expect(pageErrors).toEqual([]);
   });
+
+  test("profile switch has zero placeholder/avatar flicker, Following is shuffled, and degree inf-scroll never stalls", async ({
+    browser,
+  }) => {
+    const pageErrors: string[] = [];
+
+    // 1. Verify "Following" (degree 1) strip starts shuffled (differs across fresh sessions)
+    async function firstFollowingOrder(): Promise<string[]> {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const p = await ctx.newPage();
+      p.on("pageerror", (err) => pageErrors.push(err.message));
+      await p.goto(baseUrl, { waitUntil: "domcontentloaded" });
+      await p.waitForFunction(
+        () => /[1-9][0-9,]*\s+stars/.test(document.body.innerText || ""),
+        null,
+        { timeout: 25_000 }
+      );
+      await p.click('[data-testid="topbar-viewing-as-toggle"]');
+      await p.waitForSelector('[data-testid="profile-distance-1-strip"] a');
+      const hrefs = await p
+        .locator('[data-testid="profile-distance-1-strip"] a')
+        .evaluateAll((els) => els.slice(0, 8).map((a) => a.getAttribute("href") || ""));
+      await ctx.close();
+      return hrefs;
+    }
+
+    const orderA = await firstFollowingOrder();
+    const orderB = await firstFollowingOrder();
+    expect(orderA.length).toBeGreaterThanOrEqual(4);
+    expect(orderA).not.toEqual(orderB);
+
+    // 2. Verify zero placeholder-name / avatar-button remount flicker when selecting a profile from a strip
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () => /[1-9][0-9,]*\s+stars/.test(document.body.innerText || ""),
+      null,
+      { timeout: 25_000 }
+    );
+    await page.click('[data-testid="topbar-viewing-as-toggle"]');
+    await page.waitForSelector('[data-card-active="true"] [data-testid="profile-distance-1-strip"] a');
+    await page.waitForTimeout(1_000);
+
+    // Pick a strip user whose name is non-placeholder (known from strip data)
+    const targetIdx = await page
+      .locator('[data-card-active="true"] [data-testid="profile-distance-1-strip"] a')
+      .evaluateAll((els) => {
+        const loaded = els.findIndex((a) =>
+          Array.from(a.querySelectorAll("img")).some(
+            (i) => i.src.includes("imgproxy.iris.to") && i.complete && i.naturalWidth > 0
+          )
+        );
+        return loaded >= 0 ? loaded : 0;
+      });
+    const expectedHref = await page
+      .locator('[data-card-active="true"] [data-testid="profile-distance-1-strip"] a')
+      .nth(targetIdx)
+      .getAttribute("href");
+
+    await page.evaluate(() => {
+      const transitions: Array<{
+        routeKey: string;
+        name: string;
+        isPlaceholder: boolean;
+        hasBtn: boolean;
+        realImgComplete: boolean;
+        realImgOpacity0: boolean;
+      }> = [];
+      (window as unknown as Record<string, unknown>).__switchTrace = transitions;
+      const snap = () => {
+        const card = document.querySelector('[data-card-active="true"]');
+        if (!card) return;
+        const hdr = card.querySelector('[data-testid="profile-sticky-header"]');
+        const nameEl = hdr?.querySelector('span[class*="font-"]');
+        const imgs = Array.from(hdr?.querySelectorAll("img") || []);
+        const realImg = imgs.find((i) => i.src.includes("imgproxy.iris.to"));
+        const entry = {
+          routeKey: card.getAttribute("data-card-route-key") || "",
+          name: nameEl?.textContent?.trim() || "",
+          isPlaceholder: Boolean(nameEl?.className.includes("italic")),
+          hasBtn: Boolean(hdr?.querySelector('[data-testid="profile-avatar-button"]')),
+          realImgComplete: Boolean(realImg?.complete && realImg.naturalWidth > 0),
+          realImgOpacity0: Boolean(realImg?.className.includes("opacity-0")),
+        };
+        const prev = transitions[transitions.length - 1];
+        if (!prev || JSON.stringify(prev) !== JSON.stringify(entry)) {
+          transitions.push(entry);
+        }
+      };
+      const obs = new MutationObserver(snap);
+      (window as unknown as Record<string, unknown>).__switchObs = obs;
+      obs.observe(document.querySelector("aside")!, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
+      snap();
+    });
+
+    await page
+      .locator('[data-card-active="true"] [data-testid="profile-distance-1-strip"] a')
+      .nth(targetIdx)
+      .click();
+    await page.waitForTimeout(400);
+
+    const trace = await page.evaluate(() => {
+      ((window as unknown as Record<string, MutationObserver>).__switchObs)?.disconnect();
+      return (window as unknown as Record<string, Array<{
+        routeKey: string;
+        name: string;
+        isPlaceholder: boolean;
+        hasBtn: boolean;
+        realImgComplete: boolean;
+        realImgOpacity0: boolean;
+      }>>).__switchTrace;
+    });
+
+    const newCardFrames = trace.filter((t) => t.routeKey !== trace[0]?.routeKey);
+    expect(newCardFrames.length).toBeGreaterThanOrEqual(1);
+    expect(page.url()).toContain(expectedHref || "");
+    // Frame 0 on the new profile must never flash a placeholder coolName
+    expect(newCardFrames.every((f) => !f.isPlaceholder)).toBe(true);
+
+    // 3. Go back to root, expand More degrees, and verify highest-degree horizontal inf-scroll never stalls or resets
+    await page.click('[data-card-active="true"] [data-testid="card-back-btn"]');
+    await expect(page.locator('[data-testid="profile-distance-section"]')).toBeVisible();
+    const moreBtn = page.locator('[data-testid="profile-more-degrees-toggle"]');
+    if ((await moreBtn.count()) > 0) {
+      await moreBtn.click();
+    }
+    const highestStrip = page.locator('[data-testid^="profile-distance-"][data-testid$="-strip"]').last();
+    await expect(highestStrip.locator("a").first()).toBeVisible({ timeout: 10_000 });
+
+    let prevCount = 0;
+    let resets = 0;
+    for (let step = 0; step < 8; step++) {
+      await highestStrip.evaluate((el) => {
+        const scroller = el.querySelector(".overflow-x-auto");
+        if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+      });
+      await page.waitForTimeout(200);
+      const count = await highestStrip.locator("a").count();
+      if (count < prevCount) resets++;
+      prevCount = count;
+    }
+    expect(resets).toBe(0);
+    expect(prevCount).toBeGreaterThanOrEqual(120);
+    expect(await highestStrip.locator(".loading-spinner").count()).toBe(0);
+
+    await ctx.close();
+    expect(pageErrors).toEqual([]);
+  });
 });

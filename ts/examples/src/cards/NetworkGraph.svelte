@@ -214,6 +214,7 @@
         if (index < 0) return;
         const d = graphData;
         if (!d || !d.pubKeys[index]) return;
+        graphClient.prefetchProfileSummary(d.pubKeys[index]);
         if (!hasRealDisplayName(d.names[index], d.nip05s[index]) || !d.pictures[index]) {
           requestMissingProfiles([d.pubKeys[index]], (profile) => {
             void graphClient.upsertProfile(profile);
@@ -756,7 +757,7 @@
         maxDistance: maxDist,
         nodeLimit: limit,
         direction: dir,
-        focusPubKey: root,
+        focusPubKey: untrack(() => selectedPubKey) || root,
       })
       .then((payload) => {
         if (cancelled || myRunId !== runId) return;

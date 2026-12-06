@@ -24,7 +24,7 @@ export function useLiveProfile(getInput: () => LiveProfileInput) {
 
   $effect(() => {
     const key = pk;
-    live = graphClient.getCachedProfile(key);
+    live = graphClient.getKnownProfile(key);
     return graphClient.subscribeProfiles((profile) => {
       if (profile.pubKey === key) {
         live = profile;
@@ -32,9 +32,16 @@ export function useLiveProfile(getInput: () => LiveProfileInput) {
     });
   });
 
-  const name = $derived(live?.name || getInput().name || "");
-  const nip05 = $derived(live?.nip05 ?? getInput().nip05);
-  const picture = $derived(live?.picture ?? getInput().picture);
+  // Always synchronously consult the main-thread profile cache for the current `pk`
+  // so Frame 0 never flashes a placeholder and switching `pubKey` never flashes the
+  // previous user's name or avatar before `$effect` runs.
+  const cached = $derived(
+    live?.pubKey === pk ? live : graphClient.getKnownProfile(pk)
+  );
+
+  const name = $derived(cached?.name || getInput().name || "");
+  const nip05 = $derived(cached?.nip05 ?? getInput().nip05);
+  const picture = $derived(cached?.picture ?? getInput().picture);
   const resolved = $derived(resolveDisplayName(name, pk, nip05));
 
   $effect(() => {

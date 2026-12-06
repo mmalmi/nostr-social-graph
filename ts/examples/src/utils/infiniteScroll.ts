@@ -59,12 +59,16 @@ export function horizontalWheelScroll(
   params: HorizontalWheelScrollParams | boolean = true
 ) {
   let cleanup: (() => void) | null = null;
+  let lastConfigKey = "";
 
   const setup = (next: HorizontalWheelScrollParams | boolean) => {
-    cleanup?.();
-    cleanup = null;
     const active = typeof next === "boolean" ? next : (next.active ?? true);
     const fadePx = typeof next === "boolean" ? 28 : (next.fadePx ?? 28);
+    const configKey = `${active ? 1 : 0}:${fadePx}`;
+    if (configKey === lastConfigKey && (cleanup !== null || !active)) return;
+    lastConfigKey = configKey;
+    cleanup?.();
+    cleanup = null;
     if (!active) return;
 
     const style = el.style as CSSStyleDeclaration & { webkitMaskImage?: string };
@@ -166,6 +170,7 @@ export function infiniteScrollSentinel(
 ) {
   let current = initial;
   let observer: IntersectionObserver | null = null;
+  let scrollTarget: HTMLElement | null = null;
   let rafId: number | null = null;
   let lastObserverKey = "";
 
@@ -202,13 +207,21 @@ export function infiniteScrollSentinel(
     });
   };
 
+  const onRootScroll = () => {
+    recheckProximity();
+  };
+
   const syncObserver = () => {
     const prefetchPx = current.prefetchPx ?? 180;
     const root = resolveRoot();
     const key = `${current.enabled}:${current.axis}:${prefetchPx}:${root ? "el" : "vp"}`;
-    if (key === lastObserverKey && observer) return;
+    if (key === lastObserverKey && observer && scrollTarget === root) return;
     observer?.disconnect();
     observer = null;
+    if (scrollTarget) {
+      scrollTarget.removeEventListener("scroll", onRootScroll);
+      scrollTarget = null;
+    }
     lastObserverKey = key;
     if (!current.enabled) return;
     const rootMargin =
@@ -222,6 +235,10 @@ export function infiniteScrollSentinel(
       { root: root instanceof Element ? root : null, rootMargin, threshold: 0.01 }
     );
     observer.observe(sentinel);
+    if (root) {
+      scrollTarget = root;
+      root.addEventListener("scroll", onRootScroll, { passive: true });
+    }
   };
 
   syncObserver();
@@ -242,6 +259,10 @@ export function infiniteScrollSentinel(
     destroy() {
       if (rafId !== null) cancelAnimationFrame(rafId);
       observer?.disconnect();
+      if (scrollTarget) {
+        scrollTarget.removeEventListener("scroll", onRootScroll);
+        scrollTarget = null;
+      }
     },
   };
 }
