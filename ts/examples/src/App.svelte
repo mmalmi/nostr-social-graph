@@ -89,6 +89,15 @@
   const signedInPubKey = $derived(signedInAccount?.pubkey ?? null);
   const canWrite = $derived(canWriteAccount(signedInAccount, $authState.extensionPending));
   const status = $derived($graphStatus);
+  const statusReady = $derived($graphStatus.ready);
+  const statusRoot = $derived($graphStatus.root);
+  const statusVersion = $derived($graphStatus.version);
+  const statusLayoutVersion = $derived($graphStatus.layoutVersion);
+  const statusProfileCount = $derived($graphStatus.profileCount);
+  const statusDirectFollows = $derived($graphStatus.stats.sizeByDistance[1] ?? 0);
+  const showOvermuted = $derived($appSettings.showOvermuted);
+  const routerKey = $derived($router.key);
+  const routerNavType = $derived($router.navigationType);
 
   let rootProfile = $state<ProfileSummary | null>(null);
   let signInModalOpen = $state(false);
@@ -285,8 +294,8 @@
 
   // Track in-app navigation trail so the card Back button reliably returns to the previous card.
   $effect(() => {
-    const locKey = $router.key;
-    const navType = $router.navigationType;
+    const locKey = routerKey;
+    const navType = routerNavType;
     const routeKey = activeCardRoute?.key ?? null;
     let cursor = historyCursor;
     const currentEntry = historyTrail[cursor];
@@ -319,8 +328,8 @@
     void scrollElTick;
     const mode = panelMode;
     const routeKey = activeCardRoute?.key;
-    const locKey = $router.key;
-    const navType = $router.navigationType;
+    const locKey = routerKey;
+    const navType = routerNavType;
     if (mode !== "card" || !routeKey) return;
     const el = scrollContainers.get(routeKey);
     if (!el) return;
@@ -385,24 +394,23 @@
 
   // Sync graph root whenever normalizedViewAs changes.
   $effect(() => {
-    if (!status.ready) return;
-    if (status.root !== normalizedViewAs) {
+    if (!statusReady) return;
+    if (statusRoot !== normalizedViewAs) {
       void graphClient.setRoot(normalizedViewAs);
     }
   });
 
   $effect(() => {
-    if (!status.ready) return;
-    void graphClient.setIncludeOvermuted($appSettings.showOvermuted);
+    if (!statusReady) return;
+    void graphClient.setIncludeOvermuted(showOvermuted);
   });
 
   // Auto-recover on initial page load if stale localStorage points to an unknown/0-follow pubkey.
   $effect(() => {
-    if (!status.ready || manualViewAs) return;
-    if (status.root !== normalizedViewAs) return;
+    if (!statusReady || manualViewAs) return;
+    if (statusRoot !== normalizedViewAs) return;
     if (normalizedViewAs === DEFAULT_SOCIAL_GRAPH_ROOT) return;
-    const directFollows = status.stats.sizeByDistance[1] ?? 0;
-    if (directFollows === 0) {
+    if (statusDirectFollows === 0) {
       viewAsStore.set(DEFAULT_SOCIAL_GRAPH_ROOT);
       if (!paramSelectedUser) navigate("/", { replace: true });
     }
@@ -410,9 +418,9 @@
 
   // Load top-right root profile summary.
   $effect(() => {
-    const _v = status.version;
+    const _v = statusVersion;
     void _v;
-    if (!status.ready) return;
+    if (!statusReady) return;
     const rootPk = normalizedViewAs;
     let cancelled = false;
     graphClient
@@ -456,7 +464,7 @@
   // Hydrate signed-in user's contacts (from local graph + background relays) and apply viewAs rule.
   $effect(() => {
     const pk = signedInPubKey;
-    const isReady = status.ready;
+    const isReady = statusReady;
 
     viewerContactsEvent = null;
     pendingFollowOps.clear();
@@ -576,7 +584,7 @@
 
   // Always refresh the active "View as" root's recent kind 0 & kind 3 follow list from Nostr relays.
   $effect(() => {
-    if (!status.ready) return;
+    if (!statusReady) return;
     if (!settingsStore.getState().relayGraphUpdates) return;
     return fetchUserLiveFromRelays(
       normalizedViewAs,
@@ -1207,8 +1215,8 @@
       selectedPubKey={activeGraphSelectedPubKey ?? ""}
       {centerRequest}
       isDefaultRoot={isHomeRoot}
-      layoutVersion={status.layoutVersion}
-      ready={status.ready}
+      layoutVersion={statusLayoutVersion}
+      ready={statusReady}
       hasOpenPanel={panelMode !== "none"}
       {mobileSheetState}
       liveComposerUser={signedInAccount && canWrite
@@ -1227,8 +1235,8 @@
       {#snippet headerLeft()}
         <SearchBox
           onSelect={onSelectFromSearch}
-          profileCount={status.profileCount}
-          graphVersion={status.version}
+          profileCount={statusProfileCount}
+          graphVersion={statusVersion}
           menuOpen={panelMode === "menu"}
           onToggleMenu={toggleMenu}
         />
@@ -1451,8 +1459,8 @@
                 onReplyPost={handleReplyPost}
                 onRequireSignIn={() => openSignInModal("create-profile")}
                 isDefaultRoot={isHomeRoot}
-                graphVersion={status.version}
-                ready={status.ready}
+                graphVersion={statusVersion}
+                ready={statusReady}
                 active={isActive}
                 embedded={true}
                 onScrollEl={getCardScrollRef(entry.key)}
@@ -1474,8 +1482,8 @@
                 currentUser={normalizedViewAs}
                 {signedInPubKey}
                 {canWrite}
-                graphVersion={status.version}
-                ready={status.ready}
+                graphVersion={statusVersion}
+                ready={statusReady}
                 onScrollEl={getCardScrollRef(entry.key)}
                 onBack={handleCardBack}
                 onClose={closePanel}

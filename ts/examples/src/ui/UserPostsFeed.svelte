@@ -251,8 +251,9 @@
   let fullPageStarts = new Set<string>();
   let lastAppliedZapSeq = 0;
 
+  const graphReady = $derived($graphStatus.ready);
   const engagementScopeKey = $derived(
-    `${$graphStatus.ready ? 1 : 0}:${$graphStatus.root.toLowerCase()}:${$graphStatus.datasetTier}:${$appSettings.showOvermuted ? 1 : 0}`
+    `${graphReady ? 1 : 0}:${$graphStatus.root.toLowerCase()}:${$graphStatus.datasetTier}:${$appSettings.showOvermuted ? 1 : 0}`
   );
 
   $effect(() => {
@@ -818,7 +819,7 @@
 
   // Batch-fetch social-graph-filtered engagement stats for visible posts
   $effect(() => {
-    if (!$graphStatus.ready) return;
+    if (!graphReady) return;
     const scope = engagementScopeKey;
     resetEngagementCachesForScope(scope);
     const unqueried: string[] = [];
@@ -982,7 +983,7 @@
 
   // Fetch thread replies whenever a reply drawer is open & unqueried
   $effect(() => {
-    if (!$graphStatus.ready || openReplyIds.size === 0) return;
+    if (!graphReady || openReplyIds.size === 0) return;
     const scope = engagementScopeKey;
     resetEngagementCachesForScope(scope);
     const myGen = profileGen;

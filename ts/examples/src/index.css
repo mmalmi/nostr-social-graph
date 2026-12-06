@@ -166,6 +166,12 @@ span.iris-social-distance-badge.following.following {
   background: #8b5cf6;
 }
 
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @keyframes skeleton-shimmer {
   0% {
     background-position: 200% 0;

@@ -87,6 +87,7 @@
     "examples-dev": "cd examples && vite",
     "release:hashtree": "node ./scripts/release-hashtree.mjs",
     "e2e": "playwright test",
+    "e2e:examples": "pnpm run examples && playwright test e2e/examplesApp.e2e.spec.ts",
     "prepare-npm-release": "pnpm run snapshot:verify",
     "prepack": "pnpm run prepare-npm-release",
     "docs": "typedoc",

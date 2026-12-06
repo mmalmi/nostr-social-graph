@@ -1,0 +1,342 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { execSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { test, expect } from "@playwright/test";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(__dirname, "..", "examples", "dist");
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".bin": "application/octet-stream",
+  ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json",
+};
+
+function startDistServer(dir: string): Promise<{ server: http.Server; baseUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || "/").split("?")[0];
+      let filePath = path.join(dir, urlPath === "/" ? "index.html" : urlPath);
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(dir, "index.html");
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        reject(new Error("Failed to bind local test server"));
+        return;
+      }
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+test.describe("examples web app E2E", () => {
+  let server: http.Server;
+  let baseUrl: string;
+
+  test.beforeAll(async () => {
+    if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+      execSync("pnpm run examples", {
+        cwd: path.resolve(__dirname, ".."),
+        stdio: "inherit",
+      });
+    }
+    const started = await startDistServer(DIST_DIR);
+    server = started.server;
+    baseUrl = started.baseUrl;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve) => server?.close(() => resolve()));
+  });
+
+  test("desktop 25k graph boots cleanly without worker storm, layout collapse, or broken spinner", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const counts = { extract: 0, start: 0, patch: 0, setOvermuted: 0 };
+      const layoutSnapshots: Array<{ n: number; p50: number; p90: number; max: number; nan: number }> = [];
+      (window as unknown as Record<string, unknown>).__e2eDiag = { counts, layoutSnapshots };
+      const OrigWorker = window.Worker;
+      window.Worker = function (url: string | URL, opts?: WorkerOptions) {
+        const w = new OrigWorker(url, opts);
+        const origPost = w.postMessage.bind(w);
+        w.postMessage = ((data: { type?: string }, transfer?: Transferable[]) => {
+          if (data?.type === "extractVisualSubgraph") counts.extract++;
+          if (data?.type === "start") counts.start++;
+          if (data?.type === "patch") counts.patch++;
+          if (data?.type === "setIncludeOvermuted") counts.setOvermuted++;
+          return transfer ? origPost(data, transfer) : origPost(data);
+        }) as typeof w.postMessage;
+        w.addEventListener("message", (ev: MessageEvent) => {
+          const d = ev.data as { type?: string; positions?: Float32Array } | null;
+          if (d?.type === "positions" && d.positions) {
+            const p = d.positions;
+            const rs: number[] = [];
+            let nan = 0;
+            for (let i = 0; i < p.length; i += 3) {
+              const x = p[i];
+              const y = p[i + 1];
+              if (!Number.isFinite(x) || !Number.isFinite(y)) {
+                nan++;
+              } else if (i % 30 === 0) {
+                rs.push(Math.hypot(x, y));
+              }
+            }
+            rs.sort((a, b) => a - b);
+            layoutSnapshots.push({
+              n: p.length / 3,
+              p50: rs[Math.floor(rs.length * 0.5)] ?? 0,
+              p90: rs[Math.floor(rs.length * 0.9)] ?? 0,
+              max: rs[rs.length - 1] ?? 0,
+              nan,
+            });
+          }
+        });
+        return w;
+      } as unknown as typeof Worker;
+    });
+
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () =>
+        /[1-9][0-9,]*\s+stars/.test(document.body.innerText || "") &&
+        !(document.body.innerText || "").includes("Building subgraph"),
+      null,
+      { timeout: 25_000 }
+    );
+    await page.waitForTimeout(3_000);
+
+    const diag = await page.evaluate(() => {
+      const d = (window as unknown as Record<string, unknown>).__e2eDiag as {
+        counts: { extract: number; start: number; patch: number; setOvermuted: number };
+        layoutSnapshots: Array<{ n: number; p50: number; p90: number; max: number; nan: number }>;
+      };
+      let hasSpinKeyframes = false;
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          for (const rule of Array.from(sheet.cssRules)) {
+            if (rule instanceof CSSKeyframesRule && rule.name === "spin") {
+              hasSpinKeyframes = true;
+            }
+          }
+        } catch {
+          // ignore cross-origin stylesheets
+        }
+      }
+      return { ...d, hasSpinKeyframes };
+    });
+
+    expect(pageErrors).toEqual([]);
+    expect(diag.hasSpinKeyframes).toBe(true);
+    // Regression guard: live relay profile updates must NOT trigger an extract/patch loop
+    expect(diag.counts.extract).toBeGreaterThanOrEqual(1);
+    expect(diag.counts.extract).toBeLessThanOrEqual(3);
+    expect(diag.counts.patch).toBeLessThanOrEqual(2);
+    expect(diag.counts.setOvermuted).toBeLessThanOrEqual(2);
+    // Regression guard: 25k layout must be spread out, not collapsed into a center singularity
+    expect(diag.layoutSnapshots.length).toBeGreaterThanOrEqual(1);
+    const lastLayout = diag.layoutSnapshots[diag.layoutSnapshots.length - 1];
+    expect(lastLayout.n).toBeGreaterThanOrEqual(10_000);
+    expect(lastLayout.nan).toBe(0);
+    expect(lastLayout.p50).toBeGreaterThan(200);
+    expect(lastLayout.max).toBeGreaterThan(500);
+
+    await context.close();
+  });
+
+  test("desktop 100k node limit with signed-in 0-follow account settles without freezing on Building subgraph", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "iris.graph.settings.v1",
+        JSON.stringify({
+          graphNodeLimit: 100000,
+          graphMaxDistance: 4,
+          graphDirection: "outbound",
+          graphColorMode: "clusters",
+        })
+      );
+      const zeroFollowPk = "11".repeat(32);
+      localStorage.setItem(
+        "iris.graph.accounts.v1",
+        JSON.stringify([
+          {
+            pubkey: zeroFollowPk,
+            npub: "npub1zyx3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3x3xsp00000",
+            method: "readonly",
+            name: "test-zero-follow",
+            addedAt: Date.now(),
+          },
+        ])
+      );
+      localStorage.setItem("iris.graph.activeAccount.v1", zeroFollowPk);
+      const counts = { extract: 0, setOvermuted: 0 };
+      (window as unknown as Record<string, unknown>).__e2e100k = counts;
+      const OrigWorker = window.Worker;
+      window.Worker = function (url: string | URL, opts?: WorkerOptions) {
+        const w = new OrigWorker(url, opts);
+        const origPost = w.postMessage.bind(w);
+        w.postMessage = ((data: { type?: string }, transfer?: Transferable[]) => {
+          if (data?.type === "extractVisualSubgraph") counts.extract++;
+          if (data?.type === "setIncludeOvermuted") counts.setOvermuted++;
+          return transfer ? origPost(data, transfer) : origPost(data);
+        }) as typeof w.postMessage;
+        return w;
+      } as unknown as typeof Worker;
+    });
+
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () =>
+        /100,000\s+stars|[5-9][0-9],\d{3}\s+stars/.test(document.body.innerText || "") &&
+        !(document.body.innerText || "").includes("Building subgraph"),
+      null,
+      { timeout: 30_000 }
+    );
+    await page.waitForTimeout(2_000);
+
+    const counts = await page.evaluate(
+      () => (window as unknown as Record<string, { extract: number; setOvermuted: number }>).__e2e100k
+    );
+    expect(pageErrors).toEqual([]);
+    expect(counts.extract).toBeGreaterThanOrEqual(1);
+    expect(counts.extract).toBeLessThanOrEqual(3);
+    expect(counts.setOvermuted).toBeLessThanOrEqual(2);
+
+    await context.close();
+  });
+
+  test("core profile, search, modal, menu, and mobile sheet flows work without errors", async ({
+    browser,
+  }) => {
+    // Desktop interactive flows
+    const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await desktopCtx.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () => /[1-9][0-9,]*\s+stars/.test(document.body.innerText || ""),
+      null,
+      { timeout: 25_000 }
+    );
+
+    // Viewing-as root ProfileCard shows Graph by follow distance + More degrees + Shuffle
+    await page.click('[data-testid="topbar-viewing-as-toggle"]');
+    await expect(page.locator('[data-testid="profile-distance-section"]')).toBeVisible();
+    await expect(page.locator('[data-testid="profile-shuffle-btn"]')).toBeVisible();
+    const moreBtn = page.locator('[data-testid="profile-more-degrees-toggle"]');
+    if ((await moreBtn.count()) > 0) {
+      await moreBtn.click();
+    }
+    await page.click('[data-testid="profile-shuffle-btn"]');
+
+    // Tip modal opens with "Message (optional)" and Escape closes only the modal
+    await page.click('[data-testid="profile-tip-btn"]');
+    await expect(page.locator('[data-testid="zap-modal"]')).toBeVisible();
+    await expect(page.locator('[data-testid="zap-modal-comment"]')).toHaveAttribute(
+      "placeholder",
+      "Message (optional)"
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="zap-modal"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="profile-sticky-header"]')).toBeVisible();
+
+    // Navigating to a 2nd profile pushes cardStack and Back restores root ProfileCard
+    await page
+      .locator('[data-card-active="true"] [data-testid="profile-distance-1-strip"] a')
+      .first()
+      .click();
+    await expect(
+      page.locator('[data-card-active="true"] [data-testid="card-back-btn"]')
+    ).toBeVisible();
+    await page.click('[data-card-active="true"] [data-testid="card-back-btn"]');
+    await expect(
+      page.locator('[data-card-active="true"] [data-testid="profile-distance-section"]')
+    ).toBeVisible();
+
+    // SearchBox returns profile matches
+    const searchInput = page.locator('input[placeholder*="Search"]');
+    await searchInput.fill("sirius");
+    await expect(page.locator("ul li").first()).toBeVisible({ timeout: 5_000 });
+    await searchInput.press("Escape");
+
+    // SignInModal opens cleanly
+    await page.click('[data-testid="topbar-sign-in"]');
+    await expect(page.locator('[role="dialog"][aria-modal="true"] h2')).toHaveText(
+      "Join the party"
+    );
+    await page.keyboard.press("Escape");
+
+    // Side menu & all 5 subpages
+    await page.click('[data-testid="topbar-menu-btn"]');
+    for (const item of ["account", "network", "graph", "data", "about"]) {
+      await page.click(`[data-testid="menu-item-${item}"]`);
+      await expect(page.locator('[data-testid="menu-back"]')).toBeVisible();
+      await page.click('[data-testid="menu-back"]');
+    }
+
+    await desktopCtx.close();
+
+    // Mobile bottom sheet flow
+    const mobileCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const mPage = await mobileCtx.newPage();
+    mPage.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await mPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await mPage.waitForFunction(
+      () => /[1-9][0-9,]*\s+stars/.test(document.body.innerText || ""),
+      null,
+      { timeout: 25_000 }
+    );
+    await expect(mPage.locator('[data-testid="live-widget-toggle"]')).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await mPage.click('[data-testid="topbar-viewing-as-toggle"]');
+    await expect(mPage.locator("aside[data-sheet-detent]")).toHaveAttribute(
+      "data-sheet-detent",
+      "half"
+    );
+    await mPage.click('aside [data-sheet-handle="true"]');
+    await expect(mPage.locator("aside[data-sheet-detent]")).toHaveAttribute(
+      "data-sheet-detent",
+      "full"
+    );
+
+    await mobileCtx.close();
+    expect(pageErrors).toEqual([]);
+  });
+});

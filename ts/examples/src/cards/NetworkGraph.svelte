@@ -727,15 +727,18 @@
   });
 
   // Extract visual subgraph from graphWorker and patch or start fresh layout.
+  let lastExtractKey = "";
   $effect(() => {
     const isReady = ready;
     const root = rootPubKey;
-    const _lv = layoutVersion;
+    const lv = layoutVersion;
     const maxDist = showDistance;
     const limit = nodeLimit;
     const dir = direction;
-    void _lv;
     if (!isReady) return;
+    const extractKey = `${root}:${lv}:${maxDist}:${limit}:${dir}`;
+    if (extractKey === lastExtractKey) return;
+    lastExtractKey = extractKey;
     let cancelled = false;
     const myRunId = ++runId;
     const canTryPatch =

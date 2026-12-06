@@ -52,8 +52,10 @@
   let longPressStart: { x: number; y: number } | null = null;
   let suppressClickUntil = 0;
 
+  const primaryCurrency = $derived($appSettings.primaryCurrency);
+
   $effect(() => {
-    ensureExchangeRates($appSettings.primaryCurrency);
+    ensureExchangeRates(primaryCurrency);
   });
 
   function cancelLongPress() {
