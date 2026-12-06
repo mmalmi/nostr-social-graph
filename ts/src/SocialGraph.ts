@@ -11,6 +11,9 @@ export type CompactEdgeEntry = number | Set<number>;
 
 const hexEventIdPattern = /^[0-9a-f]{64}$/;
 const MAX_DENSE_DISTANCES = 1_000_000;
+const MERGE_YIELD_BUDGET_MS = 12;
+const MERGE_INCREMENTAL_DISTANCE_LIMIT = 64;
+const MERGE_RECALC_BATCH_SIZE = 16_384;
 
 /**
  * Dense `Int32Array` distance table that transitions cleanly to a `Map` if a
@@ -109,6 +112,16 @@ export class DistanceTable {
       this.sparse!.clear();
     }
   }
+
+  /** @internal Direct dense backing buffer when dense, else null. */
+  get denseArray(): Int32Array | null {
+    return this.dense;
+  }
+
+  /** @internal Advance dense entry count after direct writes into `denseArray`. */
+  addDenseCount(delta: number): void {
+    this.count += delta;
+  }
 }
 
 export function addCompactEdge(
@@ -191,6 +204,7 @@ export class SocialGraph {
   private muteListCreatedAt = new Map<number, number>();
   private ids = new UniqueIds();
   private recalculationRequested = false;
+  private edgeVersion = 0;
 
   constructor(root: string) {
     this.root = this.id(root);
@@ -282,20 +296,55 @@ export class SocialGraph {
     usersByDistance: Map<number, Set<number>>,
   ): number {
     const followedByUser = this.followedByUser;
+    let dense = distances.denseArray;
+    let denseLen = dense !== null ? dense.length : 0;
+    let denseAdded = 0;
+    let lastDistance = -1;
+    let bucket: Set<number> | undefined;
+
     for (; head < limit && head < queue.length; head++) {
       const user = queue[head];
       const followed = followedByUser.get(user);
       if (!followed || !followed.size) continue;
-      const distance = distances.get(user)! + 1;
-      let bucket = usersByDistance.get(distance);
-      for (const target of followed) {
-        if (distances.has(target)) continue;
-        distances.set(target, distance);
-        if (!bucket) usersByDistance.set(distance, bucket = new Set());
-        bucket.add(target);
-        queue.push(target);
+      const userDistance = dense !== null && user >= 0 && user < denseLen
+        ? dense[user]
+        : distances.get(user)!;
+      const distance = userDistance + 1;
+      if (distance !== lastDistance) {
+        lastDistance = distance;
+        bucket = usersByDistance.get(distance);
+      }
+      if (dense !== null) {
+        for (const target of followed) {
+          if (dense !== null && target >= 0 && target < denseLen) {
+            if (dense[target] !== -1) continue;
+            dense[target] = distance;
+            denseAdded++;
+          } else {
+            if (denseAdded) {
+              distances.addDenseCount(denseAdded);
+              denseAdded = 0;
+            }
+            if (distances.has(target)) continue;
+            distances.set(target, distance);
+            dense = distances.denseArray;
+            denseLen = dense !== null ? dense.length : 0;
+          }
+          if (!bucket) usersByDistance.set(distance, bucket = new Set());
+          bucket.add(target);
+          queue.push(target);
+        }
+      } else {
+        for (const target of followed) {
+          if (distances.has(target)) continue;
+          distances.set(target, distance);
+          if (!bucket) usersByDistance.set(distance, bucket = new Set());
+          bucket.add(target);
+          queue.push(target);
+        }
       }
     }
+    if (denseAdded) distances.addDenseCount(denseAdded);
     return head;
   }
 
@@ -442,6 +491,7 @@ export class SocialGraph {
       return false;
     }
     this.muteListCreatedAt.set(author, createdAt);
+    this.edgeVersion++;
 
     const mutedInEvent = this.parsePubkeyTags(event.tags, author);
     let currentlyMuted = this.mutedByUser.get(author);
@@ -598,6 +648,7 @@ export class SocialGraph {
     if (!followed) this.followedByUser.set(follower, followed = new Set());
     if (!followed.has(followedUser)) {
       followed.add(followedUser);
+      this.edgeVersion++;
       if (this.recalculatingPromise) this.recalculationRequested = true;
     }
 
@@ -623,6 +674,7 @@ export class SocialGraph {
     const followed = this.followedByUser.get(follower);
     if (!followed?.delete(unfollowedUser)) return;
     if (followed.size === 0) this.followedByUser.delete(follower);
+    this.edgeVersion++;
     if (this.recalculatingPromise) this.recalculationRequested = true;
 
     // Maintain reverse index
@@ -762,74 +814,645 @@ export class SocialGraph {
     return id === undefined ? undefined : this.muteListCreatedAt.get(id);
   }
 
-  async merge(other: SocialGraph): Promise<void> {
-    // Lists belong to the source graph's ID space. Timestamp-only empty lists
-    // and disconnected authors must survive a merge too.
-    const users = new Set([
-      ...other.followListCreatedAt.keys(), ...other.followedByUser.keys(),
-      ...other.muteListCreatedAt.keys(), ...other.mutedByUser.keys(),
-    ]);
-    let processed = 0;
-    for (const user of users) {
-      this.mergeUserLists(user, other, this.followListCreatedAt, other.followListCreatedAt,
-        this.followedByUser, other.followedByUser, this.followersByUser, this.followersMaterialized);
-      this.mergeUserLists(user, other, this.muteListCreatedAt, other.muteListCreatedAt,
-        this.mutedByUser, other.mutedByUser, this.userMutedBy, this.userMutedByMaterialized);
-      // Yield in bounded batches rather than imposing one timer per identity.
-      if (++processed % 256 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+  private rebuildReverseMapSync(
+    forwardMap: Map<number, Set<number>>,
+    reverseMap: Map<number, CompactEdgeEntry>,
+    materialized: boolean,
+  ): void {
+    const ids = this.ids;
+    if (ids.isDense) {
+      const n = ids.denseLength;
+      const deg = new Int32Array(n);
+      let hasOutOfRange = false;
+      for (const targets of forwardMap.values()) {
+        for (const target of targets) {
+          if (target >= 0 && target < n) deg[target]++;
+          else hasOutOfRange = true;
+        }
+      }
+      if (!hasOutOfRange) {
+        const buckets: (number | number[] | undefined)[] = new Array(n);
+        for (let i = 0; i < n; i++) {
+          if (deg[i] > 1) buckets[i] = [];
+        }
+        for (const [owner, targets] of forwardMap) {
+          for (const target of targets) {
+            const b = buckets[target];
+            if (b === undefined) buckets[target] = owner;
+            else (b as number[]).push(owner);
+          }
+        }
+        reverseMap.clear();
+        for (let i = 0; i < n; i++) {
+          const b = buckets[i];
+          if (b === undefined) continue;
+          if (typeof b === 'number') {
+            reverseMap.set(i, materialized ? new Set([b]) : b);
+          } else {
+            reverseMap.set(i, new Set(b));
+          }
+        }
+        return;
+      }
     }
-    await this.recalculateFollowDistances();
+
+    reverseMap.clear();
+    const sparseBuckets = new Map<number, number | number[]>();
+    for (const [owner, targets] of forwardMap) {
+      for (const target of targets) {
+        const cur = sparseBuckets.get(target);
+        if (cur === undefined) sparseBuckets.set(target, owner);
+        else if (typeof cur === 'number') {
+          if (cur !== owner) sparseBuckets.set(target, [cur, owner]);
+        } else {
+          cur.push(owner);
+        }
+      }
+    }
+    for (const [target, b] of sparseBuckets) {
+      if (typeof b === 'number') {
+        reverseMap.set(target, materialized ? new Set([b]) : b);
+      } else {
+        reverseMap.set(target, new Set(b));
+      }
+    }
   }
 
-  private mergeUserLists(
-    theirUserId: number,
-    other: SocialGraph,
-    ourCreatedAtMap: Map<number, number>,
-    theirCreatedAtMap: Map<number, number>,
-    ourUserMap: Map<number, Set<number>>,
-    theirUserMap: Map<number, Set<number>>,
-    ourReverseMap: Map<number, CompactEdgeEntry>,
-    reverseMaterialized: boolean
-  ) {
-    const theirCreatedAt = theirCreatedAtMap.get(theirUserId);
-    const theirUsers = theirUserMap.get(theirUserId);
-    // No source list is different from an authoritative empty list.
-    if (theirCreatedAt === undefined && theirUsers === undefined) return;
+  private async rebuildReverseMap(
+    forwardMap: Map<number, Set<number>>,
+    reverseMap: Map<number, CompactEdgeEntry>,
+    getMaterialized: () => boolean,
+    onYield: () => void,
+  ): Promise<void> {
+    const startVersion = this.edgeVersion;
+    const ids = this.ids;
+    const materialized = getMaterialized();
+    reverseMap.clear();
+    if (ids.isDense) {
+      const n = ids.denseLength;
+      const deg = new Int32Array(n);
+      let hasOutOfRange = false;
+      let sliceStart = performance.now();
+      let steps = 0;
 
-    const ownerKey = other.str(theirUserId);
-    const userId = this.id(ownerKey);
-    const ourCreatedAt = ourCreatedAtMap.get(userId);
-    const kind = ourCreatedAtMap === this.followListCreatedAt ? 3 : 10000;
-    const key = `${kind}:${ownerKey}`;
-    const incoming = other.listRevisions.get(key);
-    const current = this.listRevisions.get(key);
-    // A projection cannot erase a client's more complete crawl.
-    if (incoming?.complete === false && (ourCreatedAt !== undefined || ourUserMap.has(userId))) return;
-    if (ourCreatedAt !== undefined && (theirCreatedAt === undefined || theirCreatedAt < ourCreatedAt ||
-      (theirCreatedAt === ourCreatedAt && (!incoming || (current &&
-        (incoming.id > current.id || (incoming.id === current.id && (current.complete || !incoming.complete)))))))) return;
-    if (incoming) this.listRevisions.set(key, {...incoming});
-    else this.listRevisions.delete(key);
+      for (const targets of forwardMap.values()) {
+        for (const target of targets) {
+          if (target >= 0 && target < n) deg[target]++;
+          else hasOutOfRange = true;
+        }
+        if ((++steps & 1023) === 0 && performance.now() - sliceStart >= MERGE_YIELD_BUDGET_MS) {
+          onYield();
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (this.edgeVersion !== startVersion) {
+            this.rebuildReverseMapSync(forwardMap, reverseMap, getMaterialized());
+            return;
+          }
+          sliceStart = performance.now();
+        }
+      }
 
-    // Numeric IDs are private to each graph, including IDs inside each list.
-    const newUsers = new Set<number>();
-    if (theirUsers) {
-      for (const theirTarget of theirUsers) {
-        newUsers.add(this.id(other.str(theirTarget)));
+      if (hasOutOfRange) {
+        this.rebuildReverseMapSync(forwardMap, reverseMap, getMaterialized());
+        return;
       }
-    }
-    const oldUsers = ourUserMap.get(userId);
-    if (oldUsers) {
-      for (const currentUser of oldUsers) {
-        if (!newUsers.has(currentUser)) removeCompactEdge(ourReverseMap, currentUser, userId);
+
+      const buckets: (number | number[] | undefined)[] = new Array(n);
+      for (let i = 0; i < n; i++) {
+        if (deg[i] > 1) buckets[i] = [];
       }
+
+      steps = 0;
+      for (const [owner, targets] of forwardMap) {
+        for (const target of targets) {
+          const b = buckets[target];
+          if (b === undefined) buckets[target] = owner;
+          else (b as number[]).push(owner);
+        }
+        if ((++steps & 1023) === 0 && performance.now() - sliceStart >= MERGE_YIELD_BUDGET_MS) {
+          onYield();
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (this.edgeVersion !== startVersion) {
+            this.rebuildReverseMapSync(forwardMap, reverseMap, getMaterialized());
+            return;
+          }
+          sliceStart = performance.now();
+        }
+      }
+
+      let mat = getMaterialized();
+      for (let i = 0; i < n; i++) {
+        const b = buckets[i];
+        if (b !== undefined) {
+          if (typeof b === 'number') {
+            reverseMap.set(i, mat ? new Set([b]) : b);
+          } else {
+            reverseMap.set(i, new Set(b));
+          }
+          buckets[i] = undefined;
+        }
+        if ((i & 2047) === 2047 && performance.now() - sliceStart >= MERGE_YIELD_BUDGET_MS) {
+          onYield();
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (this.edgeVersion !== startVersion) {
+            this.rebuildReverseMapSync(forwardMap, reverseMap, getMaterialized());
+            return;
+          }
+          mat = getMaterialized();
+          sliceStart = performance.now();
+        }
+      }
+      return;
     }
-    for (const newUser of newUsers) {
-      addCompactEdge(ourReverseMap, newUser, userId, reverseMaterialized);
+
+    this.rebuildReverseMapSync(forwardMap, reverseMap, materialized);
+  }
+
+  async merge(other: SocialGraph): Promise<void> {
+    if (other === this) {
+      if (this.recalculatingPromise) await this.recalculatingPromise;
+      return;
     }
-    if (newUsers.size) ourUserMap.set(userId, newUsers);
-    else ourUserMap.delete(userId);
-    if (theirCreatedAt !== undefined) ourCreatedAtMap.set(userId, theirCreatedAt);
+    if (
+      other.followedByUser.size === 0 &&
+      other.followListCreatedAt.size === 0 &&
+      other.mutedByUser.size === 0 &&
+      other.muteListCreatedAt.size === 0
+    ) {
+      if (this.recalculatingPromise) await this.recalculatingPromise;
+      else if (this.followDistanceByUser.get(this.root) !== 0) {
+        await this.recalculateFollowDistances(MERGE_RECALC_BATCH_SIZE);
+      }
+      return;
+    }
+
+    const initialRoot = this.root;
+    const ourIds = this.ids;
+    const otherIds = other.ids;
+    const otherDenseStrings = otherIds.denseStrings;
+    const idMap = otherDenseStrings !== null ? new Int32Array(otherDenseStrings.length).fill(-1) : null;
+    const sparseIdMap = idMap === null ? new Map<number, number>() : null;
+    const otherListRevisions = other.listRevisions;
+    const ourListRevisions = this.listRevisions;
+    const hasOtherRevisions = otherListRevisions.size > 0;
+
+    let seenMark: Int32Array | null = null;
+    let seenStamp = 0;
+    const addedBuf: number[] = [];
+
+    let followEdgesChanged = false;
+    let yielded = false;
+    let incrementalDistancesOk =
+      this.recalculatingPromise === null &&
+      this.followDistanceByUser.get(initialRoot) === 0;
+    const removedFollowTargets: number[] = [];
+    const addedFollowFollowers: number[] = [];
+    const addedFollowTargets: number[] = [];
+
+    const getOtherStr = (theirId: number): string => {
+      if (otherDenseStrings !== null) {
+        const s = otherDenseStrings[theirId];
+        if (s !== undefined) return s;
+        throw new Error('pub: invalid id ' + theirId);
+      }
+      return otherIds.str(theirId);
+    };
+
+    const mapOrCreateId = (theirId: number): number => {
+      if (idMap !== null && theirId >= 0 && theirId < idMap.length) {
+        let ourId = idMap[theirId];
+        if (ourId !== -1) return ourId;
+        ourId = ourIds.idCanonical(getOtherStr(theirId));
+        idMap[theirId] = ourId;
+        return ourId;
+      }
+      if (sparseIdMap !== null) {
+        let ourId = sparseIdMap.get(theirId);
+        if (ourId !== undefined) return ourId;
+        ourId = ourIds.idCanonical(getOtherStr(theirId));
+        sparseIdMap.set(theirId, ourId);
+        return ourId;
+      }
+      return ourIds.idCanonical(getOtherStr(theirId));
+    };
+
+    const mapKnownId = (theirId: number): number | undefined => {
+      if (idMap !== null && theirId >= 0 && theirId < idMap.length) {
+        const cached = idMap[theirId];
+        if (cached !== -1) return cached;
+        const ourId = ourIds.getCanonical(getOtherStr(theirId));
+        if (ourId !== undefined) idMap[theirId] = ourId;
+        return ourId;
+      }
+      if (sparseIdMap !== null) {
+        const cached = sparseIdMap.get(theirId);
+        if (cached !== undefined) return cached;
+        const ourId = ourIds.getCanonical(getOtherStr(theirId));
+        if (ourId !== undefined) sparseIdMap.set(theirId, ourId);
+        return ourId;
+      }
+      return ourIds.getCanonical(getOtherStr(theirId));
+    };
+
+    const nextStamp = (minLen: number): Int32Array => {
+      if (seenMark === null || seenMark.length < minLen) {
+        let nextLen = seenMark === null ? 1024 : seenMark.length;
+        while (nextLen < minLen) nextLen *= 2;
+        seenMark = new Int32Array(nextLen);
+        seenStamp = 1;
+        return seenMark;
+      }
+      if (++seenStamp === 0x7fffffff) {
+        seenMark.fill(0);
+        seenStamp = 1;
+      }
+      return seenMark;
+    };
+
+    const mergeKind = async (
+      isFollow: boolean,
+      ourCreatedAtMap: Map<number, number>,
+      theirCreatedAtMap: Map<number, number>,
+      ourUserMap: Map<number, Set<number>>,
+      theirUserMap: Map<number, Set<number>>,
+      ourReverseMap: Map<number, CompactEdgeEntry>,
+      getMaterialized: () => boolean,
+    ): Promise<void> => {
+      if (theirUserMap.size === 0 && theirCreatedAtMap.size === 0) return;
+
+      const kindPrefix = isFollow ? '3:' : '10000:';
+      let deferReverse = false;
+      if (ourReverseMap.size === 0 && ourUserMap.size === 0 && theirUserMap.size >= 64) {
+        let sampleEdges = 0;
+        for (const s of theirUserMap.values()) {
+          sampleEdges += s.size;
+          if (sampleEdges >= 1024) {
+            deferReverse = true;
+            break;
+          }
+        }
+      }
+
+      const totalAuthorsEstimate = Math.max(theirUserMap.size, theirCreatedAtMap.size);
+      let existingEdgesEstimate = -1;
+      let reverseOps = 0;
+      let processedAuthors = 0;
+      let authorsSinceYield = 0;
+      let edgesSinceYield = 0;
+      let sliceStart = performance.now();
+
+      const processEntry = (
+        theirUserId: number,
+        theirCreatedAt: number | undefined,
+        theirUsers: Set<number> | undefined,
+      ): void => {
+        processedAuthors++;
+        let userId = mapKnownId(theirUserId);
+        let isNewUser = false;
+
+        if (userId !== undefined) {
+          const ourCreatedAt = ourCreatedAtMap.get(userId);
+          if (ourCreatedAt !== undefined) {
+            if (theirCreatedAt === undefined || theirCreatedAt < ourCreatedAt) return;
+            if (theirCreatedAt === ourCreatedAt) {
+              if (!hasOtherRevisions) return;
+              const key = kindPrefix + getOtherStr(theirUserId);
+              const incoming = otherListRevisions.get(key);
+              if (!incoming || !incoming.complete) return;
+              const current = ourListRevisions.get(key);
+              if (current && (incoming.id > current.id || (incoming.id === current.id && current.complete))) return;
+              ourListRevisions.set(key, { id: incoming.id, created_at: incoming.created_at, complete: incoming.complete });
+            } else if (hasOtherRevisions) {
+              const key = kindPrefix + getOtherStr(theirUserId);
+              const incoming = otherListRevisions.get(key);
+              if (incoming?.complete === false) return;
+              if (incoming) ourListRevisions.set(key, { id: incoming.id, created_at: incoming.created_at, complete: incoming.complete });
+              else if (ourListRevisions.size > 0) ourListRevisions.delete(key);
+            } else if (ourListRevisions.size > 0) {
+              ourListRevisions.delete(kindPrefix + getOtherStr(theirUserId));
+            }
+          } else if (hasOtherRevisions) {
+            const key = kindPrefix + getOtherStr(theirUserId);
+            const incoming = otherListRevisions.get(key);
+            if (incoming?.complete === false && ourUserMap.has(userId)) return;
+            if (incoming) ourListRevisions.set(key, { id: incoming.id, created_at: incoming.created_at, complete: incoming.complete });
+            else if (ourListRevisions.size > 0) ourListRevisions.delete(key);
+          } else if (ourListRevisions.size > 0) {
+            ourListRevisions.delete(kindPrefix + getOtherStr(theirUserId));
+          }
+        } else {
+          isNewUser = true;
+          userId = mapOrCreateId(theirUserId);
+          if (hasOtherRevisions) {
+            const key = kindPrefix + getOtherStr(theirUserId);
+            const incoming = otherListRevisions.get(key);
+            if (incoming) ourListRevisions.set(key, { id: incoming.id, created_at: incoming.created_at, complete: incoming.complete });
+            else if (ourListRevisions.size > 0) ourListRevisions.delete(key);
+          } else if (ourListRevisions.size > 0) {
+            ourListRevisions.delete(kindPrefix + getOtherStr(theirUserId));
+          }
+        }
+
+        const oldUsers = isNewUser ? undefined : ourUserMap.get(userId);
+        const incomingCount = theirUsers ? theirUsers.size : 0;
+        edgesSinceYield += incomingCount;
+
+        if (incomingCount === 0) {
+          if (oldUsers && oldUsers.size > 0) {
+            edgesSinceYield += oldUsers.size;
+            if (isFollow) {
+              followEdgesChanged = true;
+              if (incrementalDistancesOk) {
+                const fd = this.followDistanceByUser.get(userId);
+                if (fd !== undefined) {
+                  for (const oldTarget of oldUsers) {
+                    const td = this.followDistanceByUser.get(oldTarget);
+                    if (td !== undefined && td > 0 && fd === td - 1) {
+                      removedFollowTargets.push(oldTarget);
+                      if (removedFollowTargets.length + addedFollowTargets.length > MERGE_INCREMENTAL_DISTANCE_LIMIT) {
+                        incrementalDistancesOk = false;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            if (!deferReverse) {
+              for (const oldTarget of oldUsers) {
+                removeCompactEdge(ourReverseMap, oldTarget, userId);
+              }
+              reverseOps += oldUsers.size;
+            }
+            ourUserMap.delete(userId);
+          } else if (oldUsers) {
+            ourUserMap.delete(userId);
+          }
+        } else if (!oldUsers || oldUsers.size === 0) {
+          const newUsers = new Set<number>();
+          if (deferReverse) {
+            for (const theirTarget of theirUsers!) {
+              newUsers.add(mapOrCreateId(theirTarget));
+            }
+          } else {
+            const materialized = getMaterialized();
+            for (const theirTarget of theirUsers!) {
+              const ourTarget = mapOrCreateId(theirTarget);
+              newUsers.add(ourTarget);
+              addCompactEdge(ourReverseMap, ourTarget, userId, materialized);
+            }
+            reverseOps += newUsers.size;
+          }
+          ourUserMap.set(userId, newUsers);
+          if (isFollow) {
+            followEdgesChanged = true;
+            if (incrementalDistancesOk) {
+              if (removedFollowTargets.length + addedFollowTargets.length + newUsers.size > MERGE_INCREMENTAL_DISTANCE_LIMIT) {
+                incrementalDistancesOk = false;
+              } else {
+                for (const ourTarget of newUsers) {
+                  addedFollowFollowers.push(userId);
+                  addedFollowTargets.push(ourTarget);
+                }
+              }
+            }
+          }
+        } else if (deferReverse) {
+          const newUsers = new Set<number>();
+          for (const theirTarget of theirUsers!) {
+            newUsers.add(mapOrCreateId(theirTarget));
+          }
+          ourUserMap.set(userId, newUsers);
+          if (isFollow) {
+            followEdgesChanged = true;
+            incrementalDistancesOk = false;
+          }
+        } else {
+          // Existing author + incremental reverse index update.
+          addedBuf.length = 0;
+          let kept = 0;
+          const oldSize = oldUsers.size;
+          const maxPossibleId = ourIds.isDense ? ourIds.denseLength + incomingCount : 0;
+          const mark = maxPossibleId > 0 && maxPossibleId <= MAX_DENSE_DISTANCES ? nextStamp(maxPossibleId) : null;
+          const stamp = seenStamp;
+          let denseOk = mark !== null;
+
+          if (mark !== null) {
+            for (const theirTarget of theirUsers!) {
+              const ourTarget = mapOrCreateId(theirTarget);
+              if (ourTarget >= 0 && ourTarget < mark.length) mark[ourTarget] = stamp;
+              else denseOk = false;
+              if (oldUsers.has(ourTarget)) kept++;
+              else addedBuf.push(ourTarget);
+            }
+          } else {
+            for (const theirTarget of theirUsers!) {
+              const ourTarget = mapOrCreateId(theirTarget);
+              if (oldUsers.has(ourTarget)) kept++;
+              else addedBuf.push(ourTarget);
+            }
+          }
+
+          const removedCount = oldSize - kept;
+          const addedCount = addedBuf.length;
+
+          if (removedCount > 0 || addedCount > 0) {
+            const materialized = getMaterialized();
+            if (isFollow) {
+              followEdgesChanged = true;
+              if (
+                incrementalDistancesOk &&
+                removedFollowTargets.length + addedFollowTargets.length + addedCount > MERGE_INCREMENTAL_DISTANCE_LIMIT
+              ) {
+                incrementalDistancesOk = false;
+              }
+            }
+
+            if (removedCount === 0) {
+              for (let i = 0; i < addedCount; i++) {
+                const t = addedBuf[i];
+                oldUsers.add(t);
+                addCompactEdge(ourReverseMap, t, userId, materialized);
+                if (isFollow && incrementalDistancesOk) {
+                  addedFollowFollowers.push(userId);
+                  addedFollowTargets.push(t);
+                }
+              }
+            } else {
+              const fd = isFollow && incrementalDistancesOk ? this.followDistanceByUser.get(userId) : undefined;
+              if (denseOk && kept * 2 >= oldSize) {
+                for (const currentUser of oldUsers) {
+                  if (currentUser < 0 || currentUser >= mark!.length || mark![currentUser] !== stamp) {
+                    oldUsers.delete(currentUser);
+                    removeCompactEdge(ourReverseMap, currentUser, userId);
+                    if (fd !== undefined && incrementalDistancesOk) {
+                      const td = this.followDistanceByUser.get(currentUser);
+                      if (td !== undefined && td > 0 && fd === td - 1) {
+                        removedFollowTargets.push(currentUser);
+                        if (removedFollowTargets.length + addedFollowTargets.length + addedCount > MERGE_INCREMENTAL_DISTANCE_LIMIT) {
+                          incrementalDistancesOk = false;
+                        }
+                      }
+                    }
+                  }
+                }
+                for (let i = 0; i < addedCount; i++) {
+                  const t = addedBuf[i];
+                  oldUsers.add(t);
+                  addCompactEdge(ourReverseMap, t, userId, materialized);
+                  if (isFollow && incrementalDistancesOk) {
+                    addedFollowFollowers.push(userId);
+                    addedFollowTargets.push(t);
+                  }
+                }
+              } else {
+                const newUsers = new Set<number>();
+                for (const theirTarget of theirUsers!) {
+                  newUsers.add(mapOrCreateId(theirTarget));
+                }
+                for (const currentUser of oldUsers) {
+                  if (kept === 0 || !newUsers.has(currentUser)) {
+                    removeCompactEdge(ourReverseMap, currentUser, userId);
+                    if (fd !== undefined && incrementalDistancesOk) {
+                      const td = this.followDistanceByUser.get(currentUser);
+                      if (td !== undefined && td > 0 && fd === td - 1) {
+                        removedFollowTargets.push(currentUser);
+                        if (removedFollowTargets.length + addedFollowTargets.length + addedCount > MERGE_INCREMENTAL_DISTANCE_LIMIT) {
+                          incrementalDistancesOk = false;
+                        }
+                      }
+                    }
+                  }
+                }
+                for (let i = 0; i < addedCount; i++) {
+                  const t = addedBuf[i];
+                  addCompactEdge(ourReverseMap, t, userId, materialized);
+                  if (isFollow && incrementalDistancesOk) {
+                    addedFollowFollowers.push(userId);
+                    addedFollowTargets.push(t);
+                  }
+                }
+                ourUserMap.set(userId, newUsers);
+              }
+            }
+            reverseOps += removedCount + addedCount;
+          }
+        }
+
+        if (theirCreatedAt !== undefined) ourCreatedAtMap.set(userId, theirCreatedAt);
+
+        // Adaptively switch to a single bulk reverse-index rebuild when heavy edge churn
+        // makes incremental reverse updates more expensive than rebuilding once.
+        if (!deferReverse && reverseOps >= 8192 && processedAuthors < totalAuthorsEstimate) {
+          if (existingEdgesEstimate < 0) {
+            let total = 0;
+            for (const s of ourUserMap.values()) total += s.size;
+            existingEdgesEstimate = total;
+          }
+          const remainingAuthors = totalAuthorsEstimate - processedAuthors;
+          if (reverseOps * remainingAuthors > existingEdgesEstimate * processedAuthors * 0.45) {
+            deferReverse = true;
+            ourReverseMap.clear();
+            if (isFollow) incrementalDistancesOk = false;
+          }
+        }
+      };
+
+      const maybeYield = async (): Promise<void> => {
+        authorsSinceYield = 0;
+        edgesSinceYield = 0;
+        if (performance.now() - sliceStart >= MERGE_YIELD_BUDGET_MS) {
+          yielded = true;
+          const versionBefore = this.edgeVersion;
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (this.edgeVersion !== versionBefore) {
+            idMap?.fill(-1);
+            sparseIdMap?.clear();
+          }
+          sliceStart = performance.now();
+        }
+      };
+
+      // Lists belong to the source graph's ID space. Iterate non-empty adjacency
+      // rows first and visit timestamp-only empty lists only when any exist.
+      let matchedTimestamps = 0;
+      for (const [theirUserId, theirUsers] of theirUserMap) {
+        const theirCreatedAt = theirCreatedAtMap.get(theirUserId);
+        if (theirCreatedAt !== undefined) matchedTimestamps++;
+        processEntry(theirUserId, theirCreatedAt, theirUsers);
+        if (++authorsSinceYield >= 256 || edgesSinceYield >= 16_384) {
+          await maybeYield();
+        }
+      }
+
+      let remainingEmpty = theirCreatedAtMap.size - matchedTimestamps;
+      if (remainingEmpty > 0) {
+        const checkHasForward = theirUserMap.size > 0;
+        for (const [theirUserId, theirCreatedAt] of theirCreatedAtMap) {
+          if (checkHasForward && theirUserMap.has(theirUserId)) continue;
+          processEntry(theirUserId, theirCreatedAt, undefined);
+          if (--remainingEmpty === 0) break;
+          if (++authorsSinceYield >= 256 || edgesSinceYield >= 16_384) {
+            await maybeYield();
+          }
+        }
+      }
+
+      if (deferReverse) {
+        await this.rebuildReverseMap(ourUserMap, ourReverseMap, getMaterialized, () => {
+          yielded = true;
+        });
+      }
+    };
+
+    await mergeKind(
+      true,
+      this.followListCreatedAt,
+      other.followListCreatedAt,
+      this.followedByUser,
+      other.followedByUser,
+      this.followersByUser,
+      () => this.followersMaterialized,
+    );
+    await mergeKind(
+      false,
+      this.muteListCreatedAt,
+      other.muteListCreatedAt,
+      this.mutedByUser,
+      other.mutedByUser,
+      this.userMutedBy,
+      () => this.userMutedByMaterialized,
+    );
+
+    if (!followEdgesChanged) {
+      if (this.recalculatingPromise) await this.recalculatingPromise;
+      else if (this.followDistanceByUser.get(this.root) !== 0) {
+        await this.recalculateFollowDistances(MERGE_RECALC_BATCH_SIZE);
+      }
+      return;
+    }
+
+    this.edgeVersion++;
+
+    if (
+      incrementalDistancesOk &&
+      !yielded &&
+      this.recalculatingPromise === null &&
+      this.root === initialRoot &&
+      this.followDistanceByUser.get(this.root) === 0
+    ) {
+      for (let i = 0; i < removedFollowTargets.length; i++) {
+        const target = removedFollowTargets[i];
+        const d = this.followDistanceByUser.get(target);
+        if (d !== undefined && d > 0) this.raiseDistance(target);
+      }
+      for (let i = 0; i < addedFollowTargets.length; i++) {
+        const fd = this.followDistanceByUser.get(addedFollowFollowers[i]);
+        if (fd !== undefined) this.lowerDistance(addedFollowTargets[i], fd + 1);
+      }
+      return;
+    }
+
+    await this.recalculateFollowDistances(MERGE_RECALC_BATCH_SIZE);
   }
 
   *userIterator(upToDistance?: number): Generator<string> {

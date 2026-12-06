@@ -62,6 +62,7 @@ export class SocialGraphUtils {
     }> = [];
 
     for (const revision of listRevisions.values()) revision.complete = false;
+    if (typeof graphAny.edgeVersion === 'number') graphAny.edgeVersion++;
 
     for (const user of uniqueUsers) {
       const followed: Set<number> | undefined = graphAny.followedByUser.get(user);

@@ -84,6 +84,32 @@ export class UniqueIds {
     return this.sparseIdToStr === null ? this.idToStrArr.length : 0;
   }
 
+  /** @internal Direct dense string table when dense, else null. */
+  get denseStrings(): readonly (string | undefined)[] | null {
+    return this.sparseIdToStr === null ? this.idToStrArr : null;
+  }
+
+  /** @internal Existing ID for a string already known to be canonical. */
+  getCanonical(str: string): UID | undefined {
+    return this.strToUniqueId.get(str);
+  }
+
+  /** @internal Get or allocate an ID for a string already known to be canonical and non-empty. */
+  idCanonical(str: string): UID {
+    const existing = this.strToUniqueId.get(str);
+    if (existing !== undefined) return existing;
+    const newId = this.currentUniqueId++;
+    this.strToUniqueId.set(str, newId);
+    if (this.sparseIdToStr) {
+      this.sparseIdToStr.set(newId, str);
+    } else if (newId < DENSE_ARRAY_LIMIT && newId <= this.idToStrArr.length + 1024) {
+      this.idToStrArr[newId] = str;
+    } else {
+      this.switchToSparse().set(newId, str);
+    }
+    return newId;
+  }
+
   /** Existing ID, without allocating one for a string seen for the first time. */
   get(str: string): UID | undefined {
     // Stored keys are canonical, so a direct hit needs no normalization.
