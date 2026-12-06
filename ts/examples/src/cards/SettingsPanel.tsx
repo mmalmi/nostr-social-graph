@@ -16,9 +16,12 @@ import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
 import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 
+export type SettingsSection = "account" | "network" | "graph";
+
 interface SettingsPanelProps {
   auth: AuthSnapshot;
   status: GraphStatusSnapshot;
+  section?: SettingsSection;
   onSelectUser: (pubkey: string) => void;
   onOpenSignIn: (mode?: "sign-in" | "create-profile" | "account") => void;
   onSwitchAccount: (account: GraphAccount) => void;
@@ -33,6 +36,7 @@ const SECTION_BOX =
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   auth,
   status,
+  section,
   onSelectUser,
   onOpenSignIn,
   onSwitchAccount,
@@ -47,8 +51,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [relayError, setRelayError] = useState<string | null>(null);
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
-  const [showSecretBackup, setShowSecretBackup] = useState(false);
-  const [secretRevealed, setSecretRevealed] = useState(false);
   const [secretCopied, setSecretCopied] = useState(false);
   const [secretError, setSecretError] = useState<string | null>(null);
   const [topProfiles, setTopProfiles] = useState<
@@ -64,19 +66,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const disabledSet = new Set(settings.disabledRelays);
 
   const handleCopySecret = async () => {
-    if (!activeAccount?.nsec || !secretRevealed) return;
+    if (!activeAccount?.nsec) return;
     try {
       await navigator.clipboard.writeText(activeAccount.nsec);
       setSecretCopied(true);
       setSecretError(null);
       setTimeout(() => setSecretCopied(false), 1800);
     } catch {
-      setSecretError("Copy failed. Select the key text or download it.");
+      setSecretError("Copy failed. Try downloading the key file instead.");
     }
   };
 
   const handleDownloadSecret = () => {
-    if (!activeAccount?.nsec || !secretRevealed) return;
+    if (!activeAccount?.nsec) return;
     const blob = new Blob([`${activeAccount.nsec}\n`], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -137,13 +139,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         ? `${liveNet.peerCount} connected ${liveNet.peerCount === 1 ? "peer" : "peers"}`
         : "Connecting to peers…";
 
+  const showAccount = !section || section === "account";
+  const showNetwork = !section || section === "network";
+  const showGraph = !section || section === "graph";
+
   return (
     <div data-testid="settings-panel" className="flex flex-col gap-4">
       {/* Account */}
+      {showAccount && (
       <div className="flex flex-col gap-1.5">
-        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Account
-        </div>
+        {!section && (
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Account
+          </div>
+        )}
         <div className={SECTION_BOX}>
           {activeAccount ? (
             <>
@@ -194,69 +203,46 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </div>
 
               {activeAccount.nsec && (
-                <div className="px-3 py-2.5 flex flex-col gap-2">
+                <div className="px-3 py-2.5 flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-200">Secret key backup</span>
-                    <button
-                      type="button"
-                      data-testid="settings-secret-backup-toggle"
-                      onClick={() => {
-                        setShowSecretBackup((v) => !v);
-                        setSecretRevealed(false);
-                        setSecretCopied(false);
-                        setSecretError(null);
-                      }}
-                      className="text-xs font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
-                    >
-                      {showSecretBackup ? "Hide" : "Back up key"}
-                    </button>
-                  </div>
-                  {showSecretBackup && (
-                    <div className="flex flex-col gap-2">
-                      <p className="text-[11px] leading-relaxed text-slate-400">
-                        Keep this key somewhere safe. Anyone with it can sign in as you.
-                      </p>
-                      {secretRevealed ? (
-                        <>
-                          <textarea
-                            readOnly
-                            rows={2}
-                            data-testid="settings-secret-nsec"
-                            value={activeAccount.nsec}
-                            onFocus={(e) => e.currentTarget.select()}
-                            className="w-full resize-none rounded-xl glass-input p-2 font-mono text-[11px] text-slate-200"
-                          />
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void handleCopySecret()}
-                              className="px-3 py-1 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer"
-                            >
-                              {secretCopied ? "Copied" : "Copy nsec"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleDownloadSecret}
-                              className="px-3 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
-                            >
-                              Download .txt
-                            </button>
-                          </div>
-                          {secretError && (
-                            <div className="text-[11px] text-rose-300">{secretError}</div>
-                          )}
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          data-testid="settings-secret-reveal"
-                          onClick={() => setSecretRevealed(true)}
-                          className="self-start px-3 py-1 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer"
-                        >
-                          Reveal secret key
-                        </button>
-                      )}
+                    <span className="text-xs font-medium text-slate-200">Secret key</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="settings-secret-copy"
+                        onClick={() => void handleCopySecret()}
+                        title="Copy secret key (nsec)"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
+                      >
+                        {secretCopied ? (
+                          <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true">
+                            <path fillRule="evenodd" d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z" clipRule="evenodd" />
+                          </svg>
+                        ) : (
+                          <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 opacity-75 shrink-0" aria-hidden="true">
+                            <path d="M7 3.5A1.5 1.5 0 018.5 2h6A1.5 1.5 0 0116 3.5v8a1.5 1.5 0 01-1.5 1.5h-6A1.5 1.5 0 017 11.5v-8z" />
+                            <path d="M4.5 6A1.5 1.5 0 003 7.5v8A1.5 1.5 0 004.5 17h6a1.5 1.5 0 001.5-1.5V14h-1.5v1.5h-6v-8H6V6H4.5z" />
+                          </svg>
+                        )}
+                        <span>{secretCopied ? "Copied" : "Copy"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="settings-secret-download"
+                        onClick={handleDownloadSecret}
+                        title="Download secret key as .txt"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
+                      >
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 opacity-75 shrink-0" aria-hidden="true">
+                          <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
+                          <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
+                        </svg>
+                        <span>Download</span>
+                      </button>
                     </div>
+                  </div>
+                  {secretError && (
+                    <div className="text-[11px] text-rose-300">{secretError}</div>
                   )}
                 </div>
               )}
@@ -274,8 +260,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         onClick={() => {
                           authStore.switchAccount(account.pubkey);
                           onSwitchAccount(account);
-                          setShowSecretBackup(false);
-                          setSecretRevealed(false);
+                          setSecretCopied(false);
+                          setSecretError(null);
                         }}
                         className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                       >
@@ -359,12 +345,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Network & Relays (inspired by iris-social) */}
+      {showNetwork && (
       <div className="flex flex-col gap-1.5">
-        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Network &amp; Relays
-        </div>
+        {!section && (
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Network &amp; Relays
+          </div>
+        )}
         <div className={SECTION_BOX}>
           <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
             <span className="min-w-0">
@@ -413,7 +403,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <div className="divide-y divide-slate-800/70">
             {settings.relays.map((url) => {
               const disabled = disabledSet.has(url);
-              const liveState = liveNet.relayStates[url];
+              const liveState = liveNet.relayStates[url] ?? liveNet.relayStates[`${url}/`];
               const stateLabel = disabled
                 ? "Disabled"
                 : liveState === "connected"
@@ -505,12 +495,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </form>
         </div>
       </div>
+      )}
 
       {/* Social Graph (inspired by iris-social SocialGraphSettingsSection) */}
+      {showGraph && (
       <div className="flex flex-col gap-1.5">
-        <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Social Graph
-        </div>
+        {!section && (
+          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Social Graph
+          </div>
+        )}
         <div className={SECTION_BOX}>
           <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
             <span className="min-w-0">
@@ -665,6 +659,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           ))}
         </div>
       </div>
+      )}
     </div>
   );
 };

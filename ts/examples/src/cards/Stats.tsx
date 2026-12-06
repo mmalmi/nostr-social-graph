@@ -1,6 +1,39 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { graphClient } from "../worker/graphClient";
 import type { GraphStatusSnapshot } from "../worker/protocol";
+
+interface LiveSnapshotMeta {
+  completedAt: number | null;
+  fullSnapshotBytes: number;
+  fullProfileDataBytes: number;
+}
+
+let cachedLiveSnapshotMeta: LiveSnapshotMeta | null = null;
+let liveSnapshotMetaPromise: Promise<LiveSnapshotMeta | null> | null = null;
+
+function fetchLiveSnapshotMeta(): Promise<LiveSnapshotMeta | null> {
+  if (cachedLiveSnapshotMeta) return Promise.resolve(cachedLiveSnapshotMeta);
+  if (!liveSnapshotMetaPromise) {
+    liveSnapshotMetaPromise = (async () => {
+      try {
+        const { openGraphSnapshot } = await import("../../../src/hashtreeSnapshot");
+        const snap = await openGraphSnapshot();
+        const meta: LiveSnapshotMeta = {
+          completedAt: snap.manifest.graph_completed_at || snap.manifest.generated_at || null,
+          fullSnapshotBytes: snap.manifest.files["social-graph-v4.bin"]?.size ?? 0,
+          fullProfileDataBytes: snap.manifest.files["profile-data.json"]?.size ?? 0,
+        };
+        cachedLiveSnapshotMeta = meta;
+        return meta;
+      } catch {
+        return null;
+      } finally {
+        liveSnapshotMetaPromise = null;
+      }
+    })();
+  }
+  return liveSnapshotMetaPromise;
+}
 
 function formatMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -26,6 +59,18 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
   const [includeProfiles, setIncludeProfiles] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [liveMeta, setLiveMeta] = useState<LiveSnapshotMeta | null>(() => cachedLiveSnapshotMeta);
+
+  useEffect(() => {
+    if (liveMeta) return;
+    let cancelled = false;
+    void fetchLiveSnapshotMeta().then((meta) => {
+      if (!cancelled && meta) setLiveMeta(meta);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveMeta]);
 
   const runAction = async (name: string, fn: () => Promise<unknown>) => {
     setBusyAction(name);
@@ -73,8 +118,12 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
       : 0;
 
   const isBusy = status.loading || busyAction !== null;
-  const fullGraphMB = formatMB(status.fullSnapshotBytes);
-  const fullProfilesMB = formatMB(status.fullProfileDataBytes);
+  const fullGraphMB = formatMB(liveMeta?.fullSnapshotBytes || status.fullSnapshotBytes);
+  const fullProfilesMB = formatMB(liveMeta?.fullProfileDataBytes || status.fullProfileDataBytes);
+  const fullSnapshotDate = formatDate(
+    liveMeta?.completedAt ?? (status.datasetTier === "full" ? status.graphCompletedAt : null)
+  );
+  const currentSnapshotDate = formatDate(status.graphCompletedAt);
 
   return (
     <div
@@ -130,13 +179,16 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         </div>
 
         <div className="p-3 rounded-xl glass-card">
-          <div className="text-xs text-slate-400">Engine speed</div>
-          <div className="text-lg font-bold text-slate-100">
-            {status.decodeMs > 0 ? `${status.decodeMs} ms` : "—"}
+          <div className="text-xs text-slate-400">Snapshot</div>
+          <div className="text-base font-bold text-slate-100 leading-7 truncate">
+            {currentSnapshotDate || (status.datasetBytes > 0 ? formatMB(status.datasetBytes) : "—")}
           </div>
           <div className="text-[11px] text-slate-400">
-            {status.datasetBytes > 0 ? formatMB(status.datasetBytes) : ""}
-            {status.bfsMs > 0 ? ` · BFS ${status.bfsMs} ms` : ""}
+            {currentSnapshotDate && status.datasetBytes > 0
+              ? formatMB(status.datasetBytes)
+              : status.datasetTier === "custom"
+                ? "Local file"
+                : "Loaded locally"}
           </div>
         </div>
       </div>
@@ -211,6 +263,11 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
               <div className="text-xs text-slate-300/80">
                 ~363k+ users · ~17.4M+ follows ({fullGraphMB}, SHA-256 verified)
               </div>
+              {fullSnapshotDate && (
+                <div data-testid="full-snapshot-date" className="text-[11px] text-violet-200/80 mt-0.5">
+                  Snapshot: {fullSnapshotDate}
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -273,11 +330,6 @@ const Stats: React.FC<{ status: GraphStatusSnapshot; embedded?: boolean }> = ({
         >
           Load &amp; merge
         </button>
-        {status.graphCompletedAt && (
-          <span className="ml-auto text-[11px] text-base-content/45 self-center">
-            Snapshot: {formatDate(status.graphCompletedAt)}
-          </span>
-        )}
       </div>
     </div>
   );

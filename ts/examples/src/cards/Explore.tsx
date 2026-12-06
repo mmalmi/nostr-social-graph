@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
-import { AvatarStripHoverPreview } from "../ui/FollowAvatarStrip";
+import { AvatarStripHoverPreview, useHorizontalWheelScroll } from "../ui/FollowAvatarStrip";
 import { resolveDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { ExploreBucket, RelationUserItem } from "../worker/protocol";
@@ -145,13 +145,7 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
       return () => observer.disconnect();
     }, [hasMore, items.length, loadMore]);
 
-    const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-      const el = scrollRef.current;
-      if (!el) return;
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
-        el.scrollLeft += e.deltaY;
-      }
-    }, []);
+    useHorizontalWheelScroll(scrollRef, count > 0);
 
     const handleScroll = useCallback(() => {
       const el = scrollRef.current;
@@ -193,10 +187,9 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
 
         <div
           ref={scrollRef}
-          onWheel={handleWheel}
           onScroll={handleScroll}
           onMouseLeave={() => setHovered(null)}
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-0.5 min-h-[44px]"
+          className="flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-1 px-0.5 min-h-[44px]"
         >
           {items.map((user) => {
             const isActive =

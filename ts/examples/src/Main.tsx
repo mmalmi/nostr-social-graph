@@ -29,6 +29,7 @@ import {
   publishSignedEvent,
 } from "./utils/liveNostr";
 import { settingsStore, useAppSettings } from "./utils/settings";
+import { useLiveNetworkStatus } from "./utils/liveNetworkStatus";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
   LOCALSTORAGE_PUBLICKEY,
@@ -55,10 +56,12 @@ function decodeRouteUser(param?: string): string | null {
 }
 
 type PanelMode = "none" | "profile" | "menu" | "root";
-type MenuPage = "root" | "settings" | "data" | "about";
+type MenuPage = "root" | "account" | "network" | "graph" | "data" | "about";
 
 const MENU_PAGE_TITLES: Record<Exclude<MenuPage, "root">, string> = {
-  settings: "Settings",
+  account: "Account",
+  network: "Network & Relays",
+  graph: "Social Graph",
   data: "Data",
   about: "About",
 };
@@ -79,6 +82,7 @@ const Main = () => {
   const navigate = useNavigate();
   const auth = useAuth();
   const appSettings = useAppSettings();
+  const liveNet = useLiveNetworkStatus();
   const signedInAccount = auth.activeAccount;
   const signedInPubKey = signedInAccount?.pubkey ?? null;
   const canWrite = canWriteAccount(signedInAccount, auth.extensionPending);
@@ -1280,8 +1284,40 @@ const Main = () => {
                     <nav aria-label="Menu sections" className="rounded-2xl glass-card divide-y divide-slate-800/75 overflow-hidden">
                       <button
                         type="button"
-                        data-testid="menu-item-settings"
-                        onClick={() => navigateMenuPage("settings")}
+                        data-testid="menu-item-account"
+                        onClick={() => navigateMenuPage("account")}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-slate-800/45 transition-colors cursor-pointer group"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/25 text-violet-200 shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                              <path d="M10 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3.465 14.493a1.23 1.23 0 0 0 .41 1.412A9.957 9.957 0 0 0 10 18c2.31 0 4.438-.784 6.131-2.1.43-.333.604-.903.408-1.41a7.002 7.002 0 0 0-13.074.003Z" />
+                            </svg>
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-semibold text-slate-100 group-hover:text-white leading-tight">
+                              Account
+                            </span>
+                            <span className="block text-[11px] text-slate-400 truncate mt-0.5">
+                              {signedInAccount
+                                ? signedInAccount.name || resolveDisplayName(undefined, signedInAccount.pubkey).text
+                                : "Sign in with Nostr"}
+                            </span>
+                          </span>
+                        </span>
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-slate-500 group-hover:text-slate-200 shrink-0 transition-colors" aria-hidden="true">
+                          <path
+                            fillRule="evenodd"
+                            d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+                            clipRule="evenodd"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="menu-item-network"
+                        onClick={() => navigateMenuPage("network")}
                         className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-slate-800/45 transition-colors cursor-pointer group"
                       >
                         <span className="flex items-center gap-3 min-w-0">
@@ -1289,17 +1325,49 @@ const Main = () => {
                             <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
                               <path
                                 fillRule="evenodd"
-                                d="M7.84 1.804A1 1 0 0 1 8.82 1h2.36a1 1 0 0 1 .98.804l.331 1.652a6.993 6.993 0 0 1 1.929 1.115l1.598-.54a1 1 0 0 1 1.186.447l1.18 2.044a1 1 0 0 1-.205 1.251l-1.267 1.113a7.047 7.047 0 0 1 0 2.228l1.267 1.113a1 1 0 0 1 .206 1.25l-1.18 2.045a1 1 0 0 1-1.187.447l-1.598-.54a6.993 6.993 0 0 1-1.929 1.115l-.33 1.652a1 1 0 0 1-.98.804H8.82a1 1 0 0 1-.98-.804l-.331-1.652a6.993 6.993 0 0 1-1.929-1.115l-1.598.54a1 1 0 0 1-1.186-.447l-1.18-2.044a1 1 0 0 1 .205-1.251l1.267-1.114a7.05 7.05 0 0 1 0-2.227L1.821 7.773a1 1 0 0 1-.206-1.25l1.18-2.045a1 1 0 0 1 1.187-.447l1.598.54A6.992 6.992 0 0 1 7.51 3.456l.33-1.652ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"
+                                d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM4.332 8.027a6.012 6.012 0 0 1 1.912-2.706C6.512 5.73 6.974 6 7.5 6A1.5 1.5 0 0 1 9 7.5V8a2 2 0 0 0 4 0 2 2 0 0 1 1.523-1.943A5.977 5.977 0 0 1 16 10c0 .34-.028.675-.083 1H15a2 2 0 0 0-2 2v2.197A5.973 5.973 0 0 1 10 16v-2a2 2 0 0 0-2-2 2 2 0 0 1-2-2 2 2 0 0 0-1.668-1.973Z"
                                 clipRule="evenodd"
                               />
                             </svg>
                           </span>
                           <span className="min-w-0">
                             <span className="block text-sm font-semibold text-slate-100 group-hover:text-white leading-tight">
-                              Settings
+                              Network &amp; Relays
                             </span>
                             <span className="block text-[11px] text-slate-400 truncate mt-0.5">
-                              Account, relays, P2P &amp; graph
+                              {liveNet.active
+                                ? `${Object.values(liveNet.relayStates).filter((s) => s === "connected").length} connected relays${appSettings.enableP2P ? ` · ${liveNet.peerCount} P2P` : ""}`
+                                : `${appSettings.relays.length - appSettings.disabledRelays.length} relays & peer network`}
+                            </span>
+                          </span>
+                        </span>
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-slate-500 group-hover:text-slate-200 shrink-0 transition-colors" aria-hidden="true">
+                          <path
+                            fillRule="evenodd"
+                            d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+                            clipRule="evenodd"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="menu-item-graph"
+                        onClick={() => navigateMenuPage("graph")}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-slate-800/45 transition-colors cursor-pointer group"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/25 text-violet-200 shrink-0">
+                            <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                              <path d="M13 4.5a2.5 2.5 0 1 1 .702 1.737L6.97 9.604a2.518 2.518 0 0 1 0 .792l6.733 3.367a2.5 2.5 0 1 1-.671 1.341l-6.733-3.367a2.5 2.5 0 1 1 0-3.475l6.733-3.366A2.52 2.52 0 0 1 13 4.5Z" />
+                            </svg>
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-semibold text-slate-100 group-hover:text-white leading-tight">
+                              Social Graph
+                            </span>
+                            <span className="block text-[11px] text-slate-400 truncate mt-0.5">
+                              Avatars, mutes &amp; rankings
                             </span>
                           </span>
                         </span>
@@ -1384,10 +1452,11 @@ const Main = () => {
                       </button>
                     </nav>
                   </>
-                ) : menuPage === "settings" ? (
+                ) : menuPage === "account" || menuPage === "network" || menuPage === "graph" ? (
                   <SettingsPanel
                     auth={auth}
                     status={status}
+                    section={menuPage}
                     onSelectUser={onSelect}
                     onOpenSignIn={openSignInModal}
                     onSwitchAccount={handleSignedIn}

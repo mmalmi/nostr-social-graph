@@ -28,6 +28,26 @@ function distanceSummaryLabel(distance: number, followedByFriendsCount: number):
   return "Outside graph";
 }
 
+export function useHorizontalWheelScroll(
+  ref: React.RefObject<HTMLDivElement | null>,
+  active = true
+): void {
+  useEffect(() => {
+    if (!active) return;
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      el.scrollLeft += delta;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [ref, active]);
+}
+
 export const AvatarStripHoverPreview: React.FC<{
   user: Pick<RelationUserItem, "pubKey" | "name" | "nip05" | "distance">;
   showDegree?: boolean;
@@ -190,13 +210,7 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
     return () => observer.disconnect();
   }, [hasMore, items.length, loadMore]);
 
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
-      el.scrollLeft += e.deltaY;
-    }
-  }, []);
+  useHorizontalWheelScroll(scrollRef, totalCount > 0);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -221,10 +235,9 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
       {totalCount > 0 && (
         <div
           ref={scrollRef}
-          onWheel={handleWheel}
           onScroll={handleScroll}
           onMouseLeave={() => setHovered(null)}
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5 min-h-[46px]"
+          className="flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-1.5 px-0.5 min-h-[46px]"
         >
           {items.map((user) => {
             const resolved = resolveDisplayName(user.name, user.pubKey, user.nip05);

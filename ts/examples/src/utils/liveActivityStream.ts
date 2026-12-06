@@ -14,7 +14,7 @@ import { warmupVerifier } from "nostr-pubsub/verify";
 import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { ProfileEntry } from "../worker/protocol";
-import { DEFAULT_GRAPH_RELAYS, settingsStore } from "./settings";
+import { DEFAULT_GRAPH_RELAYS, normalizeRelayUrl, settingsStore } from "./settings";
 import {
   publishLiveNetworkStatus,
   type RelayConnectionState,
@@ -1016,11 +1016,12 @@ export class LiveNostrActivityStream {
     const useRelays = this.mode === "live" || this.mode === "all";
     for (let i = 0; i < relayStats.length; i++) {
       const r = relayStats[i];
+      const normUrl = normalizeRelayUrl(r.url) ?? r.url.replace(/\/+$/, "");
       if (r.connected) {
         connectedRelays++;
-        relayStates[r.url] = "connected";
+        relayStates[normUrl] = "connected";
       } else {
-        relayStates[r.url] = useRelays ? "connecting" : "disconnected";
+        relayStates[normUrl] = useRelays ? "connecting" : "disconnected";
       }
     }
     publishLiveNetworkStatus({

@@ -6,14 +6,15 @@ const LINKS = [
     title: "git.iris.to",
     subtitle: "Decentralized git repository",
     href: "https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/nostr-social-graph",
+    badgeClassName: "",
     icon: (
-      <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
-        <path
-          fillRule="evenodd"
-          d="M10.464 2.156a.75.75 0 0 0-.928 0l-7 5.5a.75.75 0 0 0 0 1.18l7 5.5a.75.75 0 0 0 .928 0l7-5.5a.75.75 0 0 0 0-1.18l-7-5.5ZM3.702 12.164a.75.75 0 0 0-.928 1.178l6.762 5.313a.75.75 0 0 0 .928 0l6.762-5.313a.75.75 0 1 0-.928-1.178L10 17.114l-6.298-4.95Z"
-          clipRule="evenodd"
-        />
-      </svg>
+      <img
+        src={`${import.meta.env.BASE_URL}iris-git-icon.svg`}
+        alt=""
+        width={32}
+        height={32}
+        className="w-8 h-8 rounded-xl shrink-0"
+      />
     ),
   },
   {
@@ -21,6 +22,7 @@ const LINKS = [
     title: "GitHub",
     subtitle: "mmalmi/nostr-social-graph",
     href: "https://github.com/mmalmi/nostr-social-graph",
+    badgeClassName: "bg-violet-500/15 border border-violet-400/25 text-violet-200",
     icon: (
       <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
         <path
@@ -36,10 +38,15 @@ const LINKS = [
     title: "stack.iris.to",
     subtitle: "Decentralize everything",
     href: "https://stack.iris.to",
+    badgeClassName: "bg-slate-900/75 border border-slate-700/60",
     icon: (
-      <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
-        <path d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401Z" />
-      </svg>
+      <img
+        src={`${import.meta.env.BASE_URL}iris-stack-favicon.svg`}
+        alt=""
+        width={20}
+        height={20}
+        className="w-5 h-5 shrink-0"
+      />
     ),
   },
 ] as const;
@@ -86,7 +93,9 @@ export const AboutPanel: React.FC = () => (
             className="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-slate-800/45 transition-colors group"
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/25 text-violet-200 shrink-0">
+              <span
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl shrink-0 ${item.badgeClassName}`}
+              >
                 {item.icon}
               </span>
               <span className="min-w-0">

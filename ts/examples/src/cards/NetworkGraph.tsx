@@ -1044,7 +1044,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           <div className="order-2 md:order-3 shrink-0 flex items-center gap-1.5">
             {headerRight}
           </div>
-          <div className="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <div className="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5">
             {controlChips}
           </div>
         </div>

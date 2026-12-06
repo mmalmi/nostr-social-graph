@@ -57,8 +57,6 @@ export const SignInModal: React.FC<SignInModalProps> = ({
   const [profileName, setProfileName] = useState("");
   const [busy, setBusy] = useState<null | "extension" | "bunker" | "key" | "create">(null);
   const [error, setError] = useState<string | null>(null);
-  const [showSecretBackup, setShowSecretBackup] = useState(false);
-  const [secretRevealed, setSecretRevealed] = useState(false);
   const [secretCopied, setSecretCopied] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -76,8 +74,6 @@ export const SignInModal: React.FC<SignInModalProps> = ({
       setBunkerInput("");
       setBunkerOpen(false);
       setProfileName("");
-      setShowSecretBackup(false);
-      setSecretRevealed(false);
       setSecretCopied(false);
       return;
     }
@@ -98,7 +94,6 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
-        setSecretRevealed(false);
         setSecretCopied(false);
       }
     };
@@ -276,18 +271,18 @@ export const SignInModal: React.FC<SignInModalProps> = ({
   };
 
   const handleCopySecret = async () => {
-    if (!activeAccount?.nsec || !secretRevealed) return;
+    if (!activeAccount?.nsec) return;
     try {
       await navigator.clipboard.writeText(activeAccount.nsec);
       setSecretCopied(true);
       setTimeout(() => setSecretCopied(false), 1800);
     } catch {
-      setError("Copy failed. Select the key text or download it.");
+      setError("Copy failed. Try downloading the key file instead.");
     }
   };
 
   const handleDownloadSecret = () => {
-    if (!activeAccount?.nsec || !secretRevealed) return;
+    if (!activeAccount?.nsec) return;
     const blob = new Blob([`${activeAccount.nsec}\n`], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -619,63 +614,24 @@ export const SignInModal: React.FC<SignInModalProps> = ({
             )}
 
             {hasLocalSecret && activeAccount?.nsec && (
-              <div className="rounded-2xl bg-slate-900/75 border border-slate-700/70 p-3 flex flex-col gap-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-200">Secret key backup</span>
+              <div className="rounded-2xl bg-slate-900/75 border border-slate-700/70 p-3 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-200">Secret key</span>
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowSecretBackup((v) => !v);
-                      setSecretRevealed(false);
-                      setSecretCopied(false);
-                    }}
-                    className="text-xs font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
+                    onClick={() => void handleCopySecret()}
+                    className={SMALL_NEUTRAL_BTN}
                   >
-                    {showSecretBackup ? "Hide" : "Back up key"}
+                    {secretCopied ? "Copied" : "Copy"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSecret}
+                    className={SMALL_NEUTRAL_BTN}
+                  >
+                    Download
                   </button>
                 </div>
-                {showSecretBackup && (
-                  <>
-                    <p className="text-[11px] leading-relaxed text-slate-400">
-                      Keep this key somewhere safe. Anyone with it can sign in as you.
-                    </p>
-                    {secretRevealed ? (
-                      <>
-                        <textarea
-                          readOnly
-                          rows={2}
-                          value={activeAccount.nsec}
-                          onFocus={(e) => e.currentTarget.select()}
-                          className="w-full resize-none rounded-xl bg-slate-950/90 border border-slate-700/80 p-2.5 font-mono text-[11px] text-slate-200 focus:outline-none"
-                        />
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleCopySecret()}
-                            className="px-3 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/50 text-xs font-semibold text-white cursor-pointer"
-                          >
-                            {secretCopied ? "Copied" : "Copy nsec"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleDownloadSecret}
-                            className={SMALL_NEUTRAL_BTN}
-                          >
-                            Download .txt
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setSecretRevealed(true)}
-                        className="self-start px-3 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/50 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        Reveal secret key
-                      </button>
-                    )}
-                  </>
-                )}
               </div>
             )}
 
