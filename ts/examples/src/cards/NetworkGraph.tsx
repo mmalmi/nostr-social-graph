@@ -170,6 +170,12 @@ const WhisperEventIcon: React.FC<{
           <path d="M11 5a3 3 0 11-6 0 3 3 0 016 0zM2.615 16.428a1.224 1.224 0 01-.569-1.175 6.002 6.002 0 0111.908 0c.058.467-.172.92-.57 1.174A9.953 9.953 0 018 18a9.953 9.953 0 01-5.385-1.572zM16.25 5.75a.75.75 0 00-1.5 0v2h-2a.75.75 0 000 1.5h2v2a.75.75 0 001.5 0v-2h2a.75.75 0 000-1.5h-2v-2z" />
         </svg>
       );
+    case "unfollow":
+      return (
+        <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: "#fb7185" }} aria-hidden="true">
+          <path d="M11 5a3 3 0 11-6 0 3 3 0 016 0zM2.046 15.253c-.058.468.172.92.57 1.175A9.953 9.953 0 008 18c1.982 0 3.83-.578 5.384-1.573.398-.254.628-.707.57-1.175a6.001 6.001 0 00-11.908 0zM12.75 7.75a.75.75 0 000 1.5h5.5a.75.75 0 000-1.5h-5.5z" />
+        </svg>
+      );
     case "mute":
       return (
         <svg viewBox="0 0 20 20" fill="currentColor" className={cls} style={{ color: "#fb7185" }} aria-hidden="true">
@@ -851,7 +857,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                       const srcIdx = d.pubKeys.indexOf(diff.pubkey);
                       if (srcIdx < 0) continue;
                       const isMute = diff.kind === 10000;
-                      const icon = isMute ? ("mute" as const) : ("follow" as const);
+                      const isUnfollow = diff.action === "unfollowed";
+                      const icon = isMute
+                        ? ("mute" as const)
+                        : isUnfollow
+                          ? ("unfollow" as const)
+                          : ("follow" as const);
                       if (diff.action && diff.targetPubKey) {
                         const dstIdx = d.pubKeys.indexOf(diff.targetPubKey);
                         const explicitDst =
@@ -878,9 +889,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                           rendererRef.current?.triggerMention(
                             srcIdx,
                             dstIdx,
-                            isMute ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98],
-                            "",
-                            { kind: isMute ? "mute" : "follow" }
+                            isMute || isUnfollow ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98],
+                            isUnfollow ? "−" : "",
+                            { kind: isMute ? "mute" : isUnfollow ? "unfollow" : "follow" }
                           );
                         }
                         pushWhisper(srcIdx, "other", undefined, { kind: diff.kind, icon }, {
@@ -1316,10 +1327,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       />
 
       <GlassCheckboxChip
-        label="Labels"
+        label="Top users"
         checked={showClusterLabels}
         onToggle={toggleClusterLabels}
-        title="Always display representative user labels on clusters"
+        title="Always display top representative users on clusters"
       />
     </>
   );

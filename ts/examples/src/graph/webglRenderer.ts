@@ -41,6 +41,7 @@ export type LiveSparkleIconKind =
   | "zap"
   | "repost"
   | "follow"
+  | "unfollow"
   | "mute"
   | "note";
 
@@ -2070,7 +2071,7 @@ export class NetworkGraphRenderer {
     }
     if (plan.removedEdges.length > 0 && plan.removedEdges.length <= 16) {
       for (const [u, v] of plan.removedEdges) {
-        this.triggerMention(u, v, [1.0, 0.44, 0.64], "−");
+        this.triggerMention(u, v, [1.0, 0.44, 0.64], "−", { kind: "unfollow" });
       }
     }
     if (plan.removedPositions.length > 0 && plan.removedPositions.length <= 32) {
@@ -5576,6 +5577,18 @@ export class NetworkGraphRenderer {
           ctx.stroke();
           ctx.strokeStyle = "#ffffff";
           ctx.lineWidth = 1.85;
+          ctx.stroke();
+        } else if (icon.kind === "unfollow") {
+          // Luminous minus
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(-4.2, 0);
+          ctx.lineTo(4.2, 0);
+          ctx.strokeStyle = rimColor;
+          ctx.lineWidth = 3.3;
+          ctx.stroke();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.95;
           ctx.stroke();
         } else if (icon.kind === "mute") {
           // Luminous X mark

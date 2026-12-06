@@ -43,6 +43,7 @@ export type LiveEventIcon =
   | "reaction"
   | "repost"
   | "follow"
+  | "unfollow"
   | "mute"
   | "other";
 
