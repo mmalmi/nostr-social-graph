@@ -72,9 +72,9 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
         headerLeft={
           <div className="flex items-center gap-2 shrink-0">
             <span
-              className="inline-flex items-center justify-center min-w-[24px] h-6 px-1 rounded-full text-xs font-bold text-white shrink-0"
+              className="inline-flex items-center justify-center min-w-[24px] h-6 px-1.5 rounded-full text-xs font-bold text-white shrink-0 tabular-nums"
               style={{
-                backgroundColor: DISTANCE_PALETTE_CSS[Math.min(distance, 5)],
+                backgroundColor: DISTANCE_PALETTE_CSS[Math.min(distance, DISTANCE_PALETTE_CSS.length - 1)],
               }}
             >
               {andAbove ? `${distance}+` : distance}

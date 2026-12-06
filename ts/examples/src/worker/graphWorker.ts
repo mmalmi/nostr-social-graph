@@ -439,9 +439,10 @@ function buildExploreSummary(sampleCount: number, reshuffle = false): ExploreBuc
     .filter((d) => Number.isFinite(d) && d >= 0 && (sz.sizeByDistance[d] ?? 0) > 0)
     .sort((a, b) => a - b);
 
+  const EXPLORE_PLUS_BUCKET_DISTANCE = 10;
   const buckets: ExploreBucket[] = [];
   for (const d of allDistances) {
-    if (d >= 5) continue;
+    if (d >= EXPLORE_PLUS_BUCKET_DISTANCE) continue;
     const ids = reshuffle
       ? graph.sampleUsersByDistance(d, sampleCount)
       : d <= 1
@@ -458,17 +459,23 @@ function buildExploreSummary(sampleCount: number, reshuffle = false): ExploreBuc
     });
   }
 
-  let count5Plus = 0;
+  let count10Plus = 0;
   for (const d of allDistances) {
-    if (d >= 5) count5Plus += sz.sizeByDistance[d] ?? 0;
+    if (d >= EXPLORE_PLUS_BUCKET_DISTANCE) count10Plus += sz.sizeByDistance[d] ?? 0;
   }
-  if (count5Plus > 0) {
+  if (count10Plus > 0) {
     const ids =
-      sampleCount > 0 ? Array.from(graph.getDistanceUserIds(5, reshuffle ? 1 : 0, true).subarray(0, sampleCount)) : [];
+      sampleCount > 0
+        ? Array.from(
+            graph
+              .getDistanceUserIds(EXPLORE_PLUS_BUCKET_DISTANCE, reshuffle ? 1 : 0, true)
+              .subarray(0, sampleCount)
+          )
+        : [];
     buckets.push({
-      distance: 5,
+      distance: EXPLORE_PLUS_BUCKET_DISTANCE,
       andAbove: true,
-      count: count5Plus,
+      count: count10Plus,
       samples: ids.map((id) => ({
         ...entryForId(id),
         followerCount: graph.followerCountById(id),
