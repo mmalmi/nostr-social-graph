@@ -5,11 +5,13 @@ import type { GraphDirection, NostrListEvent, VisualGraphPayload } from "../work
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
+import { CustomEmoji } from "../ui/CustomEmoji";
 import { GlassCheckboxChip, GlassSelect } from "../ui/GlassControls";
 import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
 import { requestMissingProfiles } from "../utils/liveNostr";
+import { LiveWhisperThrottle } from "../utils/liveWhisperThrottle";
 import { settingsStore, useAppSettings } from "../utils/settings";
 import {
   EDGE_INCOMING_CSS,
@@ -47,6 +49,7 @@ interface LiveWhisperItem {
   dstPicture?: string | null;
   dstDistance?: number;
   dstMutual?: number;
+  actionLabel?: string;
 }
 
 const LIVE_CATEGORY_META: Record<
@@ -77,9 +80,22 @@ const WhisperEventIcon: React.FC<{
             ? "note"
             : "other");
 
+  if (icon === "reaction" && preview?.reactionShortcode && preview?.reactionEmojiUrl) {
+    return (
+      <CustomEmoji
+        shortcode={preview.reactionShortcode}
+        url={preview.reactionEmojiUrl}
+        size={14}
+      />
+    );
+  }
+
   if (icon === "reaction" && preview?.reactionEmoji) {
     return (
-      <span className="shrink-0 leading-none text-[11px]" title="Reaction">
+      <span
+        className="shrink-0 leading-none text-[11px] max-w-[3.5rem] truncate"
+        title={preview.reactionEmoji}
+      >
         {preview.reactionEmoji}
       </span>
     );
@@ -267,6 +283,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const liveStickToBottomRef = useRef(true);
   const liveProgrammaticScrollUntilRef = useRef(0);
   const pendingLiveRef = useRef<LiveWhisperItem[]>([]);
+  const liveWhisperThrottleRef = useRef<LiveWhisperThrottle>(new LiveWhisperThrottle());
   const pendingLiveListsRef = useRef<Map<string, NostrListEvent>>(new Map());
   const liveListFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootPubKeyRef = useRef<string>(rootPubKey.toLowerCase());
@@ -545,7 +562,19 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       srcIdx: number,
       category: LiveEventCategory,
       dstIdx?: number,
-      preview?: LiveEventPreview
+      preview?: LiveEventPreview,
+      extra?: {
+        explicitDst?: {
+          pubKey: string;
+          idx: number;
+          name?: string;
+          nip05?: string;
+          picture?: string | null;
+          distance?: number;
+          mutual?: number;
+        };
+        actionLabel?: string;
+      }
     ) => {
       const d = graphDataRef.current;
       if (!d || !d.pubKeys[srcIdx]) return;
@@ -555,14 +584,47 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const srcPicture = d.pictures[srcIdx] ?? null;
       const srcDistance = d.distances[srcIdx] ?? 1000;
       const srcMutual = d.mutualFriendCounts[srcIdx] ?? 0;
-      const hasDst = dstIdx !== undefined && Boolean(d.pubKeys[dstIdx]);
-      const dstPubKey = hasDst ? d.pubKeys[dstIdx!] : undefined;
-      const dstName = hasDst ? d.names[dstIdx!] || "" : undefined;
-      const dstNip05 = hasDst ? d.nip05s[dstIdx!] || undefined : undefined;
-      const dstPicture = hasDst ? (d.pictures[dstIdx!] ?? null) : undefined;
-      const dstDistance = hasDst ? (d.distances[dstIdx!] ?? 1000) : undefined;
-      const dstMutual = hasDst ? (d.mutualFriendCounts[dstIdx!] ?? 0) : undefined;
+      const hasExplicitDst = Boolean(extra?.explicitDst?.pubKey);
+      const hasIdxDst = !hasExplicitDst && dstIdx !== undefined && Boolean(d.pubKeys[dstIdx]);
+      const dstPubKey = hasExplicitDst
+        ? extra!.explicitDst!.pubKey
+        : hasIdxDst
+          ? d.pubKeys[dstIdx!]
+          : undefined;
+      const resolvedDstIdx = hasExplicitDst
+        ? extra!.explicitDst!.idx
+        : hasIdxDst
+          ? dstIdx
+          : undefined;
+      const dstName = hasExplicitDst
+        ? extra!.explicitDst!.name
+        : hasIdxDst
+          ? d.names[dstIdx!] || ""
+          : undefined;
+      const dstNip05 = hasExplicitDst
+        ? extra!.explicitDst!.nip05
+        : hasIdxDst
+          ? d.nip05s[dstIdx!] || undefined
+          : undefined;
+      const dstPicture = hasExplicitDst
+        ? extra!.explicitDst!.picture
+        : hasIdxDst
+          ? (d.pictures[dstIdx!] ?? null)
+          : undefined;
+      const dstDistance = hasExplicitDst
+        ? extra!.explicitDst!.distance
+        : hasIdxDst
+          ? (d.distances[dstIdx!] ?? 1000)
+          : undefined;
+      const dstMutual = hasExplicitDst
+        ? extra!.explicitDst!.mutual
+        : hasIdxDst
+          ? (d.mutualFriendCounts[dstIdx!] ?? 0)
+          : undefined;
       const now = Date.now();
+      if (!liveWhisperThrottleRef.current.allow(srcPubKey, now)) {
+        return;
+      }
       const id = ++liveFeedSeqRef.current;
       const nextItem: LiveWhisperItem = {
         id,
@@ -576,20 +638,22 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         srcPicture,
         srcDistance,
         srcMutual,
-        dstIdx: hasDst ? dstIdx : undefined,
+        dstIdx: resolvedDstIdx,
         dstPubKey,
         dstName,
         dstNip05,
         dstPicture,
         dstDistance,
         dstMutual,
+        actionLabel: extra?.actionLabel,
       };
       const dedupMatch = (item: LiveWhisperItem) =>
         (preview?.irisUrl && item.preview?.irisUrl === preview.irisUrl) ||
         (now - item.ts < LIVE_WHISPER_DEDUP_MS &&
           item.srcPubKey === srcPubKey &&
           item.dstPubKey === dstPubKey &&
-          item.category === category);
+          item.category === category &&
+          item.actionLabel === extra?.actionLabel);
 
       if (!liveStickToBottomRef.current) {
         pendingLiveRef.current = [
@@ -618,6 +682,14 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                 fromP2P ? 1.25 : 1.0,
                 glyph
               );
+              // When relayGraphUpdates is enabled, kind 3 / 10000 whispers wait ~120ms for
+              // applyEventsWithDiffs so single-user changes display "followed/muted <user>".
+              if (
+                (preview?.kind === 3 || preview?.kind === 10000) &&
+                settingsStore.getState().relayGraphUpdates
+              ) {
+                return;
+              }
               pushWhisper(nodeIdx, category, undefined, preview);
             },
             onMention: (srcIdx, dstIdx, category, _fromP2P, preview) => {
@@ -650,8 +722,58 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                   const affectsRoot = batch.some(
                     (ev) => ev.pubkey.toLowerCase() === rootPubKeyRef.current
                   );
-                  void graphClient.applyEvents(batch, affectsRoot);
-                }, 250);
+                  void graphClient.applyEventsWithDiffs(batch, affectsRoot).then(({ diffs }) => {
+                    const d = graphDataRef.current;
+                    if (!d || diffs.length === 0) return;
+                    for (const diff of diffs) {
+                      const srcIdx = d.pubKeys.indexOf(diff.pubkey);
+                      if (srcIdx < 0) continue;
+                      const isMute = diff.kind === 10000;
+                      const icon = isMute ? ("mute" as const) : ("follow" as const);
+                      if (diff.action && diff.targetPubKey) {
+                        const dstIdx = d.pubKeys.indexOf(diff.targetPubKey);
+                        const explicitDst =
+                          dstIdx >= 0
+                            ? {
+                                pubKey: diff.targetPubKey,
+                                idx: dstIdx,
+                                name: d.names[dstIdx] || diff.targetProfile?.name || "",
+                                nip05: d.nip05s[dstIdx] || diff.targetProfile?.nip05,
+                                picture: d.pictures[dstIdx] ?? diff.targetProfile?.picture ?? null,
+                                distance: d.distances[dstIdx] ?? diff.targetDistance ?? 1000,
+                                mutual: d.mutualFriendCounts[dstIdx] ?? diff.targetMutual ?? 0,
+                              }
+                            : {
+                                pubKey: diff.targetPubKey,
+                                idx: -1,
+                                name: diff.targetProfile?.name || "",
+                                nip05: diff.targetProfile?.nip05,
+                                picture: diff.targetProfile?.picture ?? null,
+                                distance: diff.targetDistance ?? 1000,
+                                mutual: diff.targetMutual ?? 0,
+                              };
+                        if (dstIdx >= 0) {
+                          rendererRef.current?.triggerMention(
+                            srcIdx,
+                            dstIdx,
+                            isMute ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98],
+                            ""
+                          );
+                        }
+                        pushWhisper(srcIdx, "other", undefined, { kind: diff.kind, icon }, {
+                          explicitDst,
+                          actionLabel: diff.action,
+                        });
+                      } else {
+                        pushWhisper(srcIdx, "other", undefined, {
+                          kind: diff.kind,
+                          icon,
+                          text: isMute ? "updated mutes" : "updated follows",
+                        });
+                      }
+                    }
+                  });
+                }, 120);
               }
             },
             onStats: (stats) => setLiveStats(stats),
@@ -679,6 +801,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   useEffect(() => {
     setLiveFeed([]);
     pendingLiveRef.current = [];
+    liveWhisperThrottleRef.current.reset();
     liveOpenedAtRef.current = Date.now();
     liveStickToBottomRef.current = true;
     setLivePinned(true);
@@ -917,6 +1040,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
       const id = ++liveFeedSeqRef.current;
       const now = Date.now();
+      liveWhisperThrottleRef.current.recordAccepted(pk, now);
       const scrollEl = liveScrollRef.current;
       if (scrollEl && Math.abs(scrollEl.scrollTop) > 1) {
         liveProgrammaticScrollUntilRef.current = now + 800;
@@ -1245,7 +1369,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                                 className={`${
                                   shouldAnimate ? "live-whisper-enter " : ""
                                 }flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
-                                title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
+                                title={
+                                  item.actionLabel ||
+                                  item.preview?.text ||
+                                  LIVE_CATEGORY_META[item.category].title
+                                }
                               >
                           {item.preview?.event || item.preview?.eventId || item.preview?.irisUrl ? (
                             <button
@@ -1288,12 +1416,23 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                               className="shrink-0"
                             />
                           </button>
-                          {item.dstPubKey && item.dstIdx !== undefined && (
+                          {item.dstPubKey && (
                             <>
-                              <span className="text-slate-500 shrink-0">→</span>
+                              {item.actionLabel ? (
+                                <span
+                                  data-testid="live-whisper-action"
+                                  className="text-slate-400 shrink-0"
+                                >
+                                  {item.actionLabel}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 shrink-0">→</span>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
+                                onClick={() =>
+                                  handleSelectWhisperUser(item.dstPubKey!, item.dstIdx ?? -1)
+                                }
                                 className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
                               >
                                 <Avatar

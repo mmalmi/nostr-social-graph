@@ -14,6 +14,7 @@ import { warmupVerifier } from "nostr-pubsub/verify";
 import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrListEvent, ProfileEntry } from "../worker/protocol";
+import { extractReactionDisplay } from "./noteParser";
 import { DEFAULT_GRAPH_RELAYS, normalizeRelayUrl, settingsStore } from "./settings";
 import {
   publishLiveNetworkStatus,
@@ -50,6 +51,8 @@ export interface LiveEventPreview {
   icon: LiveEventIcon;
   text?: string;
   reactionEmoji?: string;
+  reactionShortcode?: string;
+  reactionEmojiUrl?: string;
   irisUrl?: string;
   eventId?: string;
   targetPubKey?: string;
@@ -332,17 +335,22 @@ export function extractEventPreview(
 
   if (ev.kind === 7) {
     const trimmed = content.trim();
-    if (!trimmed || trimmed === "+") {
-      return { kind: ev.kind, icon: "reaction" };
-    }
     if (trimmed === "-") {
       return { kind: ev.kind, icon: "reaction", reactionEmoji: "👎" };
     }
-    // Custom emoji shortcodes like :pepe: fall back to heart; actual unicode emoji renders directly
-    if (!/^:[a-z0-9_+-]+:$/i.test(trimmed) && Array.from(trimmed).length <= 4) {
-      return { kind: ev.kind, icon: "reaction", reactionEmoji: trimmed };
+    const display = extractReactionDisplay(content, tags);
+    if (display.kind === "default-like") {
+      return { kind: ev.kind, icon: "reaction" };
     }
-    return { kind: ev.kind, icon: "reaction" };
+    if (display.kind === "custom-emoji") {
+      return {
+        kind: ev.kind,
+        icon: "reaction",
+        reactionShortcode: display.shortcode,
+        reactionEmojiUrl: display.url,
+      };
+    }
+    return { kind: ev.kind, icon: "reaction", reactionEmoji: display.text };
   }
 
   if (ev.kind === 6 || ev.kind === 16) {

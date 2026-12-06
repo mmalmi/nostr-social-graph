@@ -5,7 +5,8 @@ export type NoteSegment =
   | { type: "mention"; pubkey: string; bech32: string }
   | { type: "event-ref"; bech32: string; irisUrl: string; label: string }
   | { type: "link"; url: string; label: string }
-  | { type: "hashtag"; tag: string };
+  | { type: "hashtag"; tag: string }
+  | { type: "custom-emoji"; shortcode: string; url: string };
 
 export type NoteMedia =
   | { kind: "image"; url: string }
@@ -87,18 +88,102 @@ function shortenBech32(value: string): string {
   return `${value.slice(0, 10)}…${value.slice(-6)}`;
 }
 
-export function parseNoteContent(content: string): ParsedNoteContent {
+const CUSTOM_EMOJI_SHORTCODE_RE = /^[a-zA-Z0-9_-]{1,50}$/;
+const CUSTOM_EMOJI_INLINE_RE = /:([a-zA-Z0-9_-]{1,50}):/g;
+
+function safeExternalHttpUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function extractCustomEmojiMap(tags?: readonly string[][]): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!Array.isArray(tags)) return map;
+  for (const tag of tags) {
+    if (tag[0] !== "emoji" || typeof tag[1] !== "string" || typeof tag[2] !== "string") continue;
+    const shortcode = tag[1];
+    if (!CUSTOM_EMOJI_SHORTCODE_RE.test(shortcode) || map.has(shortcode)) continue;
+    const url = safeExternalHttpUrl(tag[2]);
+    if (url) map.set(shortcode, url);
+  }
+  return map;
+}
+
+export type ReactionDisplay =
+  | { kind: "default-like" }
+  | { kind: "custom-emoji"; shortcode: string; url: string }
+  | { kind: "text"; text: string };
+
+/**
+ * Resolve a kind 7 reaction's display representation (matching iris-social):
+ * - empty or `"+"` -> default heart like
+ * - `:shortcode:` backed by a NIP-30 `["emoji", shortcode, url]` tag -> custom emoji image
+ * - any other emoji or short reaction string -> actual reaction text
+ */
+export function extractReactionDisplay(
+  content: string,
+  tags?: readonly string[][]
+): ReactionDisplay {
+  const trimmed = typeof content === "string" ? content.trim() : "";
+  if (!trimmed || trimmed === "+") {
+    return { kind: "default-like" };
+  }
+  const match = /^:([a-zA-Z0-9_-]{1,50}):$/.exec(trimmed);
+  if (match) {
+    const shortcode = match[1];
+    const url = extractCustomEmojiMap(tags).get(shortcode);
+    if (url) {
+      return { kind: "custom-emoji", shortcode, url };
+    }
+  }
+  return { kind: "text", text: trimmed };
+}
+
+export function parseNoteContent(
+  content: string,
+  tags?: readonly string[][]
+): ParsedNoteContent {
   const segments: NoteSegment[] = [];
   const media: NoteMedia[] = [];
   const seenMedia = new Set<string>();
+  const customEmojis = extractCustomEmojiMap(tags);
 
-  const pushText = (text: string) => {
+  const pushRawText = (text: string) => {
     if (!text) return;
     const prev = segments[segments.length - 1];
     if (prev && prev.type === "text") {
       prev.text += text;
     } else {
       segments.push({ type: "text", text });
+    }
+  };
+
+  const pushText = (text: string) => {
+    if (!text) return;
+    if (customEmojis.size === 0 || !text.includes(":")) {
+      pushRawText(text);
+      return;
+    }
+    let lastIdx = 0;
+    CUSTOM_EMOJI_INLINE_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = CUSTOM_EMOJI_INLINE_RE.exec(text)) !== null) {
+      const shortcode = m[1];
+      const url = customEmojis.get(shortcode);
+      if (!url) continue;
+      if (m.index > lastIdx) {
+        pushRawText(text.slice(lastIdx, m.index));
+      }
+      segments.push({ type: "custom-emoji", shortcode, url });
+      lastIdx = m.index + m[0].length;
+    }
+    if (lastIdx < text.length) {
+      pushRawText(text.slice(lastIdx));
     }
   };
 
@@ -456,6 +541,8 @@ export interface NoteEngagementSummary {
   zapSats: number;
   viewerReacted: boolean;
   viewerReactionContent?: string;
+  viewerReactionShortcode?: string;
+  viewerReactionEmojiUrl?: string;
   viewerReposted: boolean;
   viewerZapped: boolean;
   replyEvents: EngagementNostrEvent[];
@@ -586,9 +673,19 @@ export function summarizeNoteEngagements(
     const reactionAuthors = Array.from(acc.reactionsByAuthor.keys());
     const repostAuthors = Array.from(acc.repostAuthors);
     const viewerReaction = viewer ? acc.reactionsByAuthor.get(viewer) : undefined;
-    const rawViewerContent = viewerReaction ? viewerReaction.content.trim() || "+" : undefined;
+    const viewerDisplay = viewerReaction
+      ? extractReactionDisplay(viewerReaction.content, viewerReaction.tags)
+      : null;
     const viewerReactionContent =
-      rawViewerContent && rawViewerContent !== "+" ? rawViewerContent : undefined;
+      viewerDisplay?.kind === "text"
+        ? viewerDisplay.text
+        : viewerDisplay?.kind === "custom-emoji"
+          ? `:${viewerDisplay.shortcode}:`
+          : undefined;
+    const viewerReactionShortcode =
+      viewerDisplay?.kind === "custom-emoji" ? viewerDisplay.shortcode : undefined;
+    const viewerReactionEmojiUrl =
+      viewerDisplay?.kind === "custom-emoji" ? viewerDisplay.url : undefined;
 
     let zapSats = 0;
     let viewerZapped = false;
@@ -607,6 +704,8 @@ export function summarizeNoteEngagements(
       zapSats,
       viewerReacted: Boolean(viewerReaction),
       ...(viewerReactionContent ? { viewerReactionContent } : {}),
+      ...(viewerReactionShortcode ? { viewerReactionShortcode } : {}),
+      ...(viewerReactionEmojiUrl ? { viewerReactionEmojiUrl } : {}),
       viewerReposted: Boolean(viewer && acc.repostAuthors.has(viewer)),
       viewerZapped,
       replyEvents,
@@ -636,6 +735,12 @@ export function mergeNoteEngagement(
   const repostAuthors = Array.from(new Set([...base.repostAuthors, ...incoming.repostAuthors]));
   const zapReceiptIds = Array.from(new Set([...base.zapReceiptIds, ...incoming.zapReceiptIds]));
   const viewerReactionContent = incoming.viewerReactionContent ?? base.viewerReactionContent;
+  const viewerReactionShortcode = incoming.viewerReactionContent
+    ? incoming.viewerReactionShortcode
+    : base.viewerReactionShortcode;
+  const viewerReactionEmojiUrl = incoming.viewerReactionContent
+    ? incoming.viewerReactionEmojiUrl
+    : base.viewerReactionEmojiUrl;
 
   return {
     replyCount: Math.max(replyEvents.length, base.replyCount, incoming.replyCount),
@@ -645,6 +750,8 @@ export function mergeNoteEngagement(
     zapSats: Math.max(base.zapSats, incoming.zapSats),
     viewerReacted: base.viewerReacted || incoming.viewerReacted,
     ...(viewerReactionContent ? { viewerReactionContent } : {}),
+    ...(viewerReactionShortcode ? { viewerReactionShortcode } : {}),
+    ...(viewerReactionEmojiUrl ? { viewerReactionEmojiUrl } : {}),
     viewerReposted: base.viewerReposted || incoming.viewerReposted,
     viewerZapped: base.viewerZapped || incoming.viewerZapped,
     replyEvents,
@@ -664,16 +771,21 @@ export interface UnsignedNoteDraft {
 export function buildReactionEventDraft(
   target: { id: string; pubkey: string; kind: number },
   content = "+",
-  createdAt = Math.floor(Date.now() / 1000)
+  createdAt = Math.floor(Date.now() / 1000),
+  emojiTag?: string[]
 ): UnsignedNoteDraft {
+  const tags: string[][] = [
+    ["e", target.id.toLowerCase()],
+    ["p", target.pubkey.toLowerCase()],
+    ["k", String(target.kind)],
+  ];
+  if (emojiTag && emojiTag[0] === "emoji" && emojiTag[1] && emojiTag[2]) {
+    tags.push([...emojiTag]);
+  }
   return {
     kind: 7,
     created_at: createdAt,
-    tags: [
-      ["e", target.id.toLowerCase()],
-      ["p", target.pubkey.toLowerCase()],
-      ["k", String(target.kind)],
-    ],
+    tags,
     content: content.trim() || "+",
   };
 }

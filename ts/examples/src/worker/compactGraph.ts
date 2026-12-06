@@ -147,6 +147,17 @@ export interface NostrListEvent {
   tags: string[][];
 }
 
+export type ListChangeAction = "followed" | "unfollowed" | "muted" | "unmuted";
+
+export interface ListEventDiff {
+  kind: 3 | 10000;
+  pubkey: string;
+  created_at: number;
+  /** Only populated when we had a previous list in the social graph AND exactly 1 user changed. */
+  action?: ListChangeAction;
+  targetPubKey?: string;
+}
+
 export type GraphDirection = "outbound" | "mutual" | "all";
 
 export interface VisualSubgraphOptions {
@@ -1519,24 +1530,40 @@ export class CompactSocialGraph {
 
   /** Apply a batch of live Nostr kind 3 / kind 10000 events, recalculating distances once. */
   applyEvents(events: readonly NostrListEvent[]): boolean {
+    return this.applyEventsWithDiffs(events).changed;
+  }
+
+  /**
+   * Apply a batch of live kind 3 / kind 10000 events and report per-event diffs.
+   * Single-target attribution (`action` + `targetPubKey`) is emitted ONLY when we already had a
+   * previous list for that author in the social graph AND exactly 1 person was added or removed
+   * (if > 1 changed, our stored list may be an older version so we fall back to generic update).
+   */
+  applyEventsWithDiffs(events: readonly NostrListEvent[]): {
+    changed: boolean;
+    diffs: ListEventDiff[];
+  } {
     let followChanged = false;
     let muteChanged = false;
     let rootMuteChanged = false;
+    const diffs: ListEventDiff[] = [];
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
-      const applied = this.applyEventToOverlay(ev);
-      if (applied === "follow") {
+      const res = this.applyEventToOverlay(ev);
+      if (res.applied === "follow") {
         followChanged = true;
-      } else if (applied === "mute") {
+        if (res.diff) diffs.push(res.diff);
+      } else if (res.applied === "mute") {
         muteChanged = true;
+        if (res.diff) diffs.push(res.diff);
         if (this.idOf(ev.pubkey) === this.rootId) {
           rootMuteChanged = true;
         }
       }
     }
 
-    if (!followChanged && !muteChanged) return false;
+    if (!followChanged && !muteChanged) return { changed: false, diffs };
 
     if (followChanged) {
       this.recalculateDistances();
@@ -1551,15 +1578,20 @@ export class CompactSocialGraph {
       }
       this.rebuildOvermutedCache();
     }
-    return true;
+    return { changed: true, diffs };
   }
 
-  private applyEventToOverlay(event: NostrListEvent): "none" | "follow" | "mute" {
+  private applyEventToOverlay(event: NostrListEvent): {
+    applied: "none" | "follow" | "mute";
+    diff?: ListEventDiff;
+  } {
     if ((event.kind !== 3 && event.kind !== 10000) || !PUBKEY_HEX_RE.test(event.pubkey)) {
-      return "none";
+      return { applied: "none" };
     }
     const maxTs = Math.floor(Date.now() / 1000) + 600;
-    if (!Number.isFinite(event.created_at) || event.created_at > maxTs) return "none";
+    if (!Number.isFinite(event.created_at) || event.created_at > maxTs) {
+      return { applied: "none" };
+    }
 
     const owner = this.getOrCreateId(event.pubkey);
     const isFollow = event.kind === 3;
@@ -1567,7 +1599,7 @@ export class CompactSocialGraph {
       ? (this.followOverlayCreatedAt.get(owner) ?? (owner < this.baseNodeCount ? this.followCreatedAt[owner] : 0))
       : (this.muteOverlayCreatedAt.get(owner) ?? (owner < this.baseNodeCount ? this.muteCreatedAt[owner] : 0));
 
-    if (event.created_at <= prevTs) return "none";
+    if (event.created_at <= prevTs) return { applied: "none" };
 
     const targets: number[] = [];
     const seen = new Set<number>();
@@ -1581,13 +1613,14 @@ export class CompactSocialGraph {
     targets.sort((a, b) => a - b);
     const nextArr = Uint32Array.from(targets);
 
-    // Collect old targets to update differential reverse indexes.
+    // Collect old targets to update differential reverse indexes & compute exact 1-person diff.
     const oldSet = new Set<number>();
     if (isFollow) {
       this.forEachFollowedId(owner, (t) => oldSet.add(t));
     } else {
       this.forEachMutedId(owner, (t) => oldSet.add(t));
     }
+    const hadPreviousList = prevTs > 0 || oldSet.size > 0;
 
     const baseRevOff = isFollow ? this.followerOffsets : this.muterOffsets;
     const baseRevSrc = isFollow ? this.followerSources : this.muterSources;
@@ -1597,8 +1630,15 @@ export class CompactSocialGraph {
     const inBaseRev = (t: number): boolean =>
       t < this.baseNodeCount && binarySearchRange(baseRevSrc, baseRevOff[t], baseRevOff[t + 1], owner);
 
+    let addedCount = 0;
+    let firstAdded = -1;
+    let removedCount = 0;
+    let firstRemoved = -1;
+
     for (const t of nextArr) {
       if (!oldSet.has(t)) {
+        if (addedCount === 0) firstAdded = t;
+        addedCount++;
         if (inBaseRev(t)) {
           removedRev.get(t)?.delete(owner);
         } else {
@@ -1610,6 +1650,8 @@ export class CompactSocialGraph {
     }
     for (const t of oldSet) {
       if (!seen.has(t)) {
+        if (removedCount === 0) firstRemoved = t;
+        removedCount++;
         if (inBaseRev(t)) {
           let s = removedRev.get(t);
           if (!s) removedRev.set(t, (s = new Set()));
@@ -1620,17 +1662,36 @@ export class CompactSocialGraph {
       }
     }
 
+    let action: ListChangeAction | undefined;
+    let targetPubKey: string | undefined;
+    if (hadPreviousList && addedCount + removedCount === 1) {
+      if (addedCount === 1) {
+        action = isFollow ? "followed" : "muted";
+        targetPubKey = this.strOf(firstAdded);
+      } else {
+        action = isFollow ? "unfollowed" : "unmuted";
+        targetPubKey = this.strOf(firstRemoved);
+      }
+    }
+
+    const diff: ListEventDiff = {
+      kind: isFollow ? 3 : 10000,
+      pubkey: event.pubkey.toLowerCase(),
+      created_at: event.created_at,
+      ...(action && targetPubKey ? { action, targetPubKey } : {}),
+    };
+
     const delta = nextArr.length - oldSet.size;
     if (isFollow) {
       this.followOverlay.set(owner, nextArr);
       this.followOverlayCreatedAt.set(owner, event.created_at);
       this.followDelta += delta;
-      return "follow";
+      return { applied: "follow", diff };
     } else {
       this.muteOverlay.set(owner, nextArr);
       this.muteOverlayCreatedAt.set(owner, event.created_at);
       this.muteDelta += delta;
-      return "mute";
+      return { applied: "mute", diff };
     }
   }
 

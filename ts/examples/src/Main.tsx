@@ -639,9 +639,13 @@ const Main = () => {
   );
 
   const handleLikePost = useCallback(
-    async (target: NostrEvent): Promise<NostrEvent | null> => {
+    async (
+      target: NostrEvent,
+      content = "+",
+      emojiTag?: string[]
+    ): Promise<NostrEvent | null> => {
       if (!signedInAccount || !canWrite) return null;
-      const draft = buildReactionEventDraft(target, "+");
+      const draft = buildReactionEventDraft(target, content, undefined, emojiTag);
       const signed = await signAccountEvent(signedInAccount, draft);
       void publishSignedEvent(signed).catch(() => {});
       return signed;

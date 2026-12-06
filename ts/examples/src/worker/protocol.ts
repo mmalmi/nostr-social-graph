@@ -1,6 +1,8 @@
 import type {
   CompactGraphSize,
   GraphDirection,
+  ListChangeAction,
+  ListEventDiff,
   NostrListEvent,
   VisualSubgraphData,
   VisualSubgraphOptions,
@@ -94,6 +96,17 @@ export interface InitConfig {
   includeOvermuted?: boolean;
 }
 
+export interface ResolvedListEventDiff extends ListEventDiff {
+  targetProfile?: ProfileEntry;
+  targetDistance?: number;
+  targetMutual?: number;
+}
+
+export interface ApplyEventsDiffResult {
+  changed: boolean;
+  diffs: ResolvedListEventDiff[];
+}
+
 export type WorkerRequest =
   | { id: number; type: "init"; config: InitConfig }
   | { id: number; type: "setRoot"; root: string }
@@ -125,6 +138,7 @@ export type WorkerRequest =
   | { id: number; type: "loadBinary"; buffer: ArrayBuffer; merge: boolean; label: string }
   | { id: number; type: "exportBinary" }
   | { id: number; type: "applyEvents"; events: NostrListEvent[]; refreshLayout?: boolean }
+  | { id: number; type: "applyEventsWithDiffs"; events: NostrListEvent[]; refreshLayout?: boolean }
   | { id: number; type: "upsertProfile"; profile: ProfileEntry }
   | { id: number; type: "getTopProfiles"; ranking: TopProfileRanking; limit: number }
   | { id: number; type: "getFollowingPubKeys"; pubKey: string }
@@ -137,4 +151,13 @@ export type WorkerResponse =
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: string };
 
-export type { CompactGraphSize, GraphDirection, NostrListEvent, ProfileEntry, SearchHit, VisualSubgraphOptions };
+export type {
+  CompactGraphSize,
+  GraphDirection,
+  ListChangeAction,
+  ListEventDiff,
+  NostrListEvent,
+  ProfileEntry,
+  SearchHit,
+  VisualSubgraphOptions,
+};

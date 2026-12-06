@@ -4,6 +4,7 @@ import profileDataUrl from "../../../data/profileData.json?url";
 import expandedMeta from "../utils/expandedGraphMeta.json";
 import { settingsStore } from "../utils/settings";
 import type {
+  ApplyEventsDiffResult,
   ExploreBucket,
   GraphStatusSnapshot,
   NostrListEvent,
@@ -256,6 +257,13 @@ class GraphWorkerClient {
 
   applyEvents(events: NostrListEvent[], refreshLayout = false): Promise<boolean> {
     return this.call({ type: "applyEvents", events, refreshLayout });
+  }
+
+  applyEventsWithDiffs(
+    events: NostrListEvent[],
+    refreshLayout = false
+  ): Promise<ApplyEventsDiffResult> {
+    return this.call({ type: "applyEventsWithDiffs", events, refreshLayout });
   }
 
   upsertProfile(profile: ProfileEntry): Promise<boolean> {

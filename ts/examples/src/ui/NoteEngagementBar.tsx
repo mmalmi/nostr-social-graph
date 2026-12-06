@@ -1,9 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { CustomEmoji } from "./CustomEmoji";
 import {
   EMPTY_NOTE_ENGAGEMENT,
   formatCompactStat,
   type NoteEngagementSummary,
 } from "../utils/noteParser";
+
+const QUICK_REACTIONS = ["❤️", "🔥", "😂", "🤙", "👀", "🙏"] as const;
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_SLOP_PX = 10;
 
 export interface NoteEngagementBarProps {
   engagement?: NoteEngagementSummary;
@@ -11,7 +17,7 @@ export interface NoteEngagementBarProps {
   repliesOpen?: boolean;
   onToggleReplies: () => void;
   onRepost: () => void;
-  onLike: () => void;
+  onLike: (content?: string, emojiTag?: string[]) => void;
 }
 
 const ACTION_BTN =
@@ -27,13 +33,104 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
     onLike,
   }) => {
     const [copied, setCopied] = useState(false);
+    const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
     const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const likeBtnRef = useRef<HTMLButtonElement | null>(null);
+    const pickerRef = useRef<HTMLDivElement | null>(null);
+    const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+    const suppressClickUntilRef = useRef(0);
+
+    const cancelLongPress = () => {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+      longPressStartRef.current = null;
+    };
 
     useEffect(() => {
       return () => {
         if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        cancelLongPress();
       };
     }, []);
+
+    useEffect(() => {
+      if (!pickerPos) return;
+      const onPointerDown = (e: PointerEvent) => {
+        const target = e.target as Node | null;
+        if (pickerRef.current?.contains(target) || likeBtnRef.current?.contains(target)) return;
+        setPickerPos(null);
+      };
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") setPickerPos(null);
+      };
+      const onScroll = (e: Event) => {
+        const target = e.target;
+        if (
+          target === document ||
+          target === window ||
+          (target instanceof Node && likeBtnRef.current && target.contains(likeBtnRef.current))
+        ) {
+          setPickerPos(null);
+        }
+      };
+      document.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("scroll", onScroll, true);
+      return () => {
+        document.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("scroll", onScroll, true);
+      };
+    }, [pickerPos]);
+
+    const openQuickPicker = () => {
+      const rect = likeBtnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const pickerWidth = 216;
+      const left = Math.max(
+        8,
+        Math.min(Math.round(rect.left + rect.width / 2 - pickerWidth / 2), window.innerWidth - pickerWidth - 8)
+      );
+      const top = rect.top > 56 ? Math.round(rect.top - 46) : Math.round(rect.bottom + 6);
+      setPickerPos({ top, left });
+    };
+
+    const handleLikePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0) return;
+      cancelLongPress();
+      longPressStartRef.current = { x: e.clientX, y: e.clientY };
+      longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null;
+        suppressClickUntilRef.current = Date.now() + 600;
+        openQuickPicker();
+      }, LONG_PRESS_MS);
+    };
+
+    const handleLikePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+      const start = longPressStartRef.current;
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > LONG_PRESS_SLOP_PX) {
+        cancelLongPress();
+      }
+    };
+
+    const handleLikeContextMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      cancelLongPress();
+      suppressClickUntilRef.current = Date.now() + 600;
+      openQuickPicker();
+    };
+
+    const handleLikeClick = () => {
+      if (Date.now() < suppressClickUntilRef.current) {
+        suppressClickUntilRef.current = 0;
+        return;
+      }
+      onLike("+");
+    };
 
     const handleShare = async () => {
       try {
@@ -42,17 +139,20 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
         if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = setTimeout(() => setCopied(false), 1600);
       } catch {
-        // Fallback: open link if clipboard API unavailable
         window.open(irisUrl, "_blank", "noopener,noreferrer");
       }
     };
 
-    const viewerEmoji =
+    const hasCustomViewerEmoji = Boolean(
       engagement.viewerReacted &&
+        engagement.viewerReactionShortcode &&
+        engagement.viewerReactionEmojiUrl
+    );
+    const viewerTextReaction =
+      engagement.viewerReacted &&
+      !hasCustomViewerEmoji &&
       engagement.viewerReactionContent &&
-      engagement.viewerReactionContent !== "+" &&
-      !/^:[a-z0-9_+-]+:$/i.test(engagement.viewerReactionContent) &&
-      Array.from(engagement.viewerReactionContent).length <= 4
+      engagement.viewerReactionContent !== "+"
         ? engagement.viewerReactionContent
         : null;
 
@@ -128,26 +228,44 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
           <span data-testid="note-repost-count">{formatCompactStat(engagement.repostCount)}</span>
         </button>
 
-        {/* Like / Reaction */}
+        {/* Like / Reaction (click for ❤️, right-click or long-press for emoji picker) */}
         <button
+          ref={likeBtnRef}
           type="button"
           data-testid="note-like-button"
           data-liked={engagement.viewerReacted ? "true" : "false"}
           aria-label={engagement.viewerReacted ? "Liked" : "Like"}
           title={
             engagement.viewerReacted
-              ? "Liked"
+              ? "Reacted (right-click for emoji)"
               : `${engagement.reactionCount} ${
                   engagement.reactionCount === 1 ? "reaction" : "reactions"
-                }`
+                } (right-click for emoji)`
           }
-          onClick={onLike}
+          onClick={handleLikeClick}
+          onPointerDown={handleLikePointerDown}
+          onPointerMove={handleLikePointerMove}
+          onPointerUp={cancelLongPress}
+          onPointerCancel={cancelLongPress}
+          onPointerLeave={cancelLongPress}
+          onContextMenu={handleLikeContextMenu}
           className={`${ACTION_BTN} ${
             engagement.viewerReacted ? "text-rose-400" : "hover:text-rose-400"
           }`}
         >
-          {viewerEmoji ? (
-            <span className="leading-none text-xs">{viewerEmoji}</span>
+          {hasCustomViewerEmoji ? (
+            <CustomEmoji
+              shortcode={engagement.viewerReactionShortcode!}
+              url={engagement.viewerReactionEmojiUrl!}
+              size={15}
+            />
+          ) : viewerTextReaction ? (
+            <span
+              data-testid="note-like-emoji"
+              className="leading-none text-xs max-w-[3.5rem] truncate"
+            >
+              {viewerTextReaction}
+            </span>
           ) : engagement.viewerReacted ? (
             <svg
               viewBox="0 0 19 18"
@@ -269,6 +387,37 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
             </svg>
           )}
         </button>
+
+        {pickerPos &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              ref={pickerRef}
+              role="menu"
+              aria-label="Choose reaction emoji"
+              data-testid="reaction-quick-picker"
+              style={{ top: pickerPos.top, left: pickerPos.left }}
+              className="fixed z-50 flex items-center gap-0.5 rounded-full border glass-popover px-1.5 py-1 shadow-xl"
+            >
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  role="menuitem"
+                  data-testid="quick-reaction-emoji"
+                  aria-label={`React with ${emoji}`}
+                  onClick={() => {
+                    setPickerPos(null);
+                    onLike(emoji === "❤️" ? "+" : emoji);
+                  }}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full text-base leading-none hover:bg-slate-700/70 transition-colors cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>,
+            document.body
+          )}
       </div>
     );
   }

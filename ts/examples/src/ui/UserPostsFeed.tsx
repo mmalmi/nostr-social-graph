@@ -4,6 +4,7 @@ import * as nip19 from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-pubsub";
 import { Avatar } from "./Avatar";
 import { DistancePill } from "./Badge";
+import { CustomEmoji, ReactionGlyph } from "./CustomEmoji";
 import { NoteEngagementBar } from "./NoteEngagementBar";
 import ProxyImg from "./ProxyImg";
 import { UserName } from "./UserName";
@@ -23,6 +24,7 @@ import {
   eventHasMedia,
   extractEmbeddedRepostEvent,
   extractImetaMedia,
+  extractReactionDisplay,
   extractReferencedEventId,
   formatRelativeNoteTime,
   isReplyEvent,
@@ -32,6 +34,7 @@ import {
   summarizeNoteEngagements,
   type EngagementNostrEvent,
   type NoteEngagementSummary,
+  type ReactionDisplay,
 } from "../utils/noteParser";
 import { graphClient } from "../worker/graphClient";
 
@@ -198,7 +201,7 @@ const ReplyMiniItem: React.FC<{
   event: EngagementNostrEvent;
   author?: PostAuthorMeta;
 }> = React.memo(({ event, author }) => {
-  const parsed = useMemo(() => parseNoteContent(event.content), [event.content]);
+  const parsed = useMemo(() => parseNoteContent(event.content, event.tags), [event.content, event.tags]);
   const irisUrl = useMemo(() => buildIrisNoteUrl(event), [event.id, event.pubkey, event.kind]);
   const timeLabel = useMemo(() => formatRelativeNoteTime(event.created_at), [event.created_at]);
   const authorPubKey = event.pubkey.toLowerCase();
@@ -285,6 +288,9 @@ const ReplyMiniItem: React.FC<{
                 </span>
               );
             }
+            if (seg.type === "custom-emoji") {
+              return <CustomEmoji key={i} shortcode={seg.shortcode} url={seg.url} size={15} />;
+            }
             if (seg.type === "event-ref") {
               return (
                 <a
@@ -318,7 +324,7 @@ const ReplyMiniItem: React.FC<{
 
 interface PostContextBadge {
   kind: "repost" | "like";
-  emoji?: string;
+  reaction?: ReactionDisplay;
   actorPubKey?: string;
   isViewerActor?: boolean;
   createdAt: number;
@@ -336,7 +342,7 @@ interface UserPostItemProps {
   viewerPubKey?: string | null;
   resolveReplyAuthor?: (pubKey: string) => PostAuthorMeta | undefined;
   onToggleReplies: (event: NostrEvent) => void;
-  onLike: (event: NostrEvent) => void;
+  onLike: (event: NostrEvent, content?: string, emojiTag?: string[]) => void;
   onRepost: (event: NostrEvent) => void;
   onSubmitReply: (event: NostrEvent, content: string) => Promise<void>;
   onRequireSignIn?: () => void;
@@ -387,7 +393,10 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
     }, [repliesOpen, engagement.replyEvents, viewerPubKey, resolveReplyAuthor]);
 
     const handleToggleReplies = useCallback(() => onToggleReplies(event), [onToggleReplies, event]);
-    const handleLike = useCallback(() => onLike(event), [onLike, event]);
+    const handleLike = useCallback(
+      (content?: string, emojiTag?: string[]) => onLike(event, content, emojiTag),
+      [onLike, event]
+    );
     const handleRepost = useCallback(() => onRepost(event), [onRepost, event]);
 
     const handleReplyFormSubmit = useCallback(
@@ -402,7 +411,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
       [replyDraft, replySubmitting, onSubmitReply, event]
     );
 
-    const parsed = useMemo(() => parseNoteContent(event.content), [event.content]);
+    const parsed = useMemo(() => parseNoteContent(event.content, event.tags), [event.content, event.tags]);
     const media = useMemo(
       () => mergeNoteMedia(parsed.media, extractImetaMedia(event.tags)),
       [parsed.media, event.tags]
@@ -486,22 +495,16 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                 </span>
               </>
             ) : (
-              <>
-                {contextBadge.emoji ? (
-                  <span className="leading-none text-[11px]">{contextBadge.emoji}</span>
-                ) : (
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    className="w-3 h-3 text-rose-400 shrink-0"
-                    aria-hidden="true"
-                  >
-                    <path d="M9.653 16.915l-.005-.003-.019-.01a20.759 20.759 0 01-1.162-.682 22.045 22.045 0 01-2.582-1.9C4.045 12.733 2 10.352 2 7.5a4.5 4.5 0 018-2.828A4.5 4.5 0 0118 7.5c0 2.852-2.044 5.233-3.885 6.82a22.049 22.049 0 01-3.744 2.582l-.019.01-.005.003h-.002a.739.739 0 01-.69.001l-.002-.001z" />
-                  </svg>
-                )}
+              <span data-testid="post-reaction-badge" className="inline-flex items-center gap-1.5 min-w-0">
+                <ReactionGlyph
+                  reaction={contextBadge.reaction ?? { kind: "default-like" }}
+                  size={14}
+                />
                 <span className="truncate">
                   {contextBadge.isViewerActor ? (
-                    contextBadge.emoji ? "You reacted" : "You liked"
+                    (contextBadge.reaction?.kind ?? "default-like") === "default-like"
+                      ? "You liked"
+                      : "You reacted"
                   ) : contextBadge.actorPubKey ? (
                     <>
                       <UserName
@@ -509,15 +512,17 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                         realClassName="font-medium text-slate-300"
                         placeholderClassName="italic text-slate-400"
                       />{" "}
-                      {contextBadge.emoji ? "reacted" : "liked"}
+                      {(contextBadge.reaction?.kind ?? "default-like") === "default-like"
+                        ? "liked"
+                        : "reacted"}
                     </>
-                  ) : contextBadge.emoji ? (
-                    "Reacted"
-                  ) : (
+                  ) : (contextBadge.reaction?.kind ?? "default-like") === "default-like" ? (
                     "Liked"
+                  ) : (
+                    "Reacted"
                   )}
                 </span>
-              </>
+              </span>
             )}
             <span className="text-slate-500">· {formatRelativeNoteTime(contextBadge.createdAt)}</span>
           </div>
@@ -645,6 +650,17 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     <span key={i} className="text-violet-300/90 font-medium">
                       #{seg.tag}
                     </span>
+                  );
+                }
+                if (seg.type === "custom-emoji") {
+                  return (
+                    <CustomEmoji
+                      key={i}
+                      shortcode={seg.shortcode}
+                      url={seg.url}
+                      size={16}
+                      className="mx-0.5"
+                    />
                   );
                 }
                 return (
@@ -809,7 +825,11 @@ interface UserPostsFeedProps {
   viewerPubKey?: string | null;
   signedInPubKey?: string | null;
   canWrite?: boolean;
-  onLikePost?: (target: NostrEvent) => Promise<NostrEvent | null>;
+  onLikePost?: (
+    target: NostrEvent,
+    content?: string,
+    emojiTag?: string[]
+  ) => Promise<NostrEvent | null>;
   onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
   onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
   onRequireSignIn?: () => void;
@@ -884,7 +904,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
 
   useHorizontalWheelScroll(tabsScrollRef, true);
 
-  // Sync bucket state when switching profiles or active perspective
+  // Sync bucket state when switching profiles
   useEffect(() => {
     profileGenRef.current++;
     for (const key of ["notes", "reposts", "likes", "you"] as const) {
@@ -943,6 +963,27 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       for (const req of engagementFetchesRef.current) req.cancel();
       engagementFetchesRef.current = [];
     };
+  }, [normalizedPubKey]);
+
+  // When active viewer changes on the same profile (e.g. sign-in), only reset the "You" bucket
+  // without yanking the user out of their current tab or closing popovers.
+  useEffect(() => {
+    const cached = getOrCreateProfileBuckets(normalizedPubKey);
+    if (cached.youViewerPubKey === youPubKey) return;
+    activeFetchesRef.current.you?.cancel();
+    activeFetchesRef.current.you = undefined;
+    inFlightStreamsRef.current.you = false;
+    cached.you = createEmptyBucket();
+    cached.youViewerPubKey = youPubKey;
+    setLoadingStreams((prev) => (prev.you ? { ...prev, you: false } : prev));
+    setBuckets((prev) => ({
+      ...prev,
+      you: { ...cached.you },
+      youViewerPubKey: youPubKey,
+    }));
+    if (activeTabRef.current === "you" && (!youPubKey || youPubKey === normalizedPubKey)) {
+      setActiveTab("posts");
+    }
   }, [normalizedPubKey, youPubKey]);
 
   const countTabMatches = useCallback((tab: ProfileFeedTab, events: NostrEvent[]): number => {
@@ -1295,17 +1336,14 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         const target = targetEventCache.get(refId);
         if (!target) continue;
         seen.add(refId);
-        const customEmoji =
-          content &&
-          content !== "+" &&
-          !/^:[a-z0-9_+-]+:$/i.test(content) &&
-          Array.from(content).length <= 4
-            ? content
-            : undefined;
         items.push({
           key: `like:${likeEv.id}:${refId}`,
           event: target,
-          contextBadge: { kind: "like", emoji: customEmoji, createdAt: likeEv.created_at },
+          contextBadge: {
+            kind: "like",
+            reaction: extractReactionDisplay(likeEv.content, likeEv.tags),
+            createdAt: likeEv.created_at,
+          },
         });
       }
       return items;
@@ -1347,19 +1385,12 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         const target = targetEventCache.get(refId);
         if (!target) continue;
         seenReactionKeys.add(rKey);
-        const customEmoji =
-          content &&
-          content !== "+" &&
-          !/^:[a-z0-9_+-]+:$/i.test(content) &&
-          Array.from(content).length <= 4
-            ? content
-            : undefined;
         items.push({
           key: `you-like:${ev.id}:${refId}`,
           event: target,
           contextBadge: {
             kind: "like",
-            emoji: customEmoji,
+            reaction: extractReactionDisplay(ev.content, ev.tags),
             actorPubKey: actorPk,
             isViewerActor,
             createdAt: ev.created_at,
@@ -1577,22 +1608,32 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   );
 
   const handleLikeAction = useCallback(
-    (targetEvent: NostrEvent) => {
+    (targetEvent: NostrEvent, content = "+", emojiTag?: string[]) => {
       if (!canWrite || !onLikePost || !normalizedViewer) {
         onRequireSignIn?.();
         return;
       }
+      const normalizedContent = content.trim() || "+";
       const noteId = targetEvent.id.toLowerCase();
       const current = resolveViewerEngagement(engagementCache.get(noteId), normalizedViewer);
-      if (current.viewerReacted) return;
+      const currentContent = current.viewerReacted ? current.viewerReactionContent ?? "+" : null;
+      if (currentContent === normalizedContent) return;
+
+      const display = extractReactionDisplay(
+        normalizedContent,
+        emojiTag ? [emojiTag] : undefined
+      );
       upsertCachedEngagement(noteId, {
         ...EMPTY_NOTE_ENGAGEMENT,
         reactionCount: 1,
         viewerReacted: true,
+        viewerReactionContent: normalizedContent === "+" ? undefined : normalizedContent,
+        viewerReactionShortcode: display.kind === "custom-emoji" ? display.shortcode : undefined,
+        viewerReactionEmojiUrl: display.kind === "custom-emoji" ? display.url : undefined,
         reactionAuthors: [normalizedViewer],
       });
       setEngagementVersion((v) => v + 1);
-      void onLikePost(targetEvent).catch(() => {});
+      void onLikePost(targetEvent, normalizedContent, emojiTag).catch(() => {});
     },
     [canWrite, onLikePost, normalizedViewer, onRequireSignIn]
   );

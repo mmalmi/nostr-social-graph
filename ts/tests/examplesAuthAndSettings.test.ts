@@ -26,6 +26,7 @@ import {
   setHoveredGraphUser,
   subscribeHoveredGraphUser,
 } from "../examples/src/utils/hoverHighlight";
+import { LiveWhisperThrottle } from "../examples/src/utils/liveWhisperThrottle";
 import {
   buildReactionEventDraft,
   buildReplyEventDraft,
@@ -33,6 +34,7 @@ import {
   eventHasMedia,
   extractEmbeddedRepostEvent,
   extractImetaMedia,
+  extractReactionDisplay,
   extractReferencedEventId,
   formatCompactStat,
   formatRelativeNoteTime,
@@ -759,5 +761,183 @@ describe("noteParser", () => {
     expect(
       isProfileInteractionEvent({ kind: 1, pubkey: bob, tags: [["p", bob]] }, bob, bob)
     ).toBe(false);
+  });
+});
+
+describe("LiveWhisperThrottle", () => {
+  it("throttles rapid per-author bursts, consecutive repeats, per-minute floods, and global spikes", () => {
+    const throttle = new LiveWhisperThrottle({
+      authorCooldownMs: 10_000,
+      authorWindowMs: 60_000,
+      maxPerAuthorInWindow: 3,
+      maxConsecutivePerAuthor: 2,
+      consecutiveResetMs: 45_000,
+      globalMinIntervalMs: 350,
+    });
+    const alice = pk(1);
+    const bob = pk(2);
+    const carol = pk(3);
+
+    // First event allowed; rapid repeat from same author suppressed within 10s cooldown
+    expect(throttle.allow(alice, 1_000)).toBe(true);
+    expect(throttle.allow(alice, 1_500)).toBe(false);
+    expect(throttle.allow(alice, 10_999)).toBe(false);
+
+    // Different author suppressed within 350ms global burst interval, allowed right after
+    expect(throttle.allow(bob, 1_200)).toBe(false);
+    expect(throttle.allow(bob, 1_400)).toBe(true);
+
+    // Consecutive-row cap: at most 2 consecutive rows from the same author within 45s
+    expect(throttle.allow(bob, 12_000)).toBe(true); // 2nd consecutive from bob
+    expect(throttle.allow(bob, 23_000)).toBe(false); // 3rd consecutive blocked
+
+    // Interleaved author resets consecutive streak, then bob can emit his 3rd in 60s window
+    expect(throttle.allow(carol, 24_000)).toBe(true);
+    expect(throttle.allow(bob, 25_000)).toBe(true); // 3rd from bob in 60s window
+
+    // 4th from bob within 60s window is blocked even after cooldown + interleaving
+    expect(throttle.allow(carol, 36_000)).toBe(true);
+    expect(throttle.allow(bob, 37_000)).toBe(false);
+
+    // Once the first bob timestamp expires (> 60s after 1_400), bob is allowed again
+    expect(throttle.allow(bob, 62_000)).toBe(true);
+
+    // Quiet gap >= 45s relaxes consecutive cap so a quiet feed never stalls forever
+    expect(throttle.allow(bob, 73_000)).toBe(true); // 2nd consecutive
+    expect(throttle.allow(bob, 120_000)).toBe(true); // 47s quiet gap resets streak
+
+    // Local composer posts always record into throttle state and reset clears all history
+    throttle.reset();
+    throttle.recordAccepted(alice, 200_000);
+    expect(throttle.allow(alice, 201_000)).toBe(false);
+    expect(throttle.allow(bob, 200_500)).toBe(true);
+  });
+});
+
+describe("CompactSocialGraph list diffs & NIP-30 custom emoji reactions", () => {
+  it("reports single-user follow/unfollow/mute/unmute diffs only when previous list existed and exactly 1 user changed", () => {
+    const g = CompactSocialGraph.empty(pk(1));
+    const alice = pk(2);
+    const bob = pk(3);
+    const carol = pk(4);
+    const dave = pk(5);
+
+    // First-ever follow list for alice (no prior list) -> no single-target attribution
+    const first = g.applyEventsWithDiffs([
+      { kind: 3, pubkey: alice, created_at: 100, tags: [["p", bob]] },
+    ]);
+    expect(first.changed).toBe(true);
+    expect(first.diffs).toEqual([{ kind: 3, pubkey: alice, created_at: 100 }]);
+
+    // Adding exactly 1 person (carol) -> "followed" carol
+    const followed = g.applyEventsWithDiffs([
+      { kind: 3, pubkey: alice, created_at: 101, tags: [["p", bob], ["p", carol]] },
+    ]);
+    expect(followed.diffs).toEqual([
+      { kind: 3, pubkey: alice, created_at: 101, action: "followed", targetPubKey: carol },
+    ]);
+
+    // Removing exactly 1 person (bob) -> "unfollowed" bob
+    const unfollowed = g.applyEventsWithDiffs([
+      { kind: 3, pubkey: alice, created_at: 102, tags: [["p", carol]] },
+    ]);
+    expect(unfollowed.diffs).toEqual([
+      { kind: 3, pubkey: alice, created_at: 102, action: "unfollowed", targetPubKey: bob },
+    ]);
+
+    // Changing > 1 person (adding bob + dave at once) -> generic update (could be stale prior list)
+    const multi = g.applyEventsWithDiffs([
+      { kind: 3, pubkey: alice, created_at: 103, tags: [["p", carol], ["p", bob], ["p", dave]] },
+    ]);
+    expect(multi.diffs).toEqual([{ kind: 3, pubkey: alice, created_at: 103 }]);
+
+    // Mute list: seed prior list -> mute 1 person -> unmute 1 person
+    const firstMute = g.applyEventsWithDiffs([
+      { kind: 10000, pubkey: alice, created_at: 200, tags: [] },
+    ]);
+    expect(firstMute.diffs).toEqual([{ kind: 10000, pubkey: alice, created_at: 200 }]);
+
+    const muted = g.applyEventsWithDiffs([
+      { kind: 10000, pubkey: alice, created_at: 201, tags: [["p", dave]] },
+    ]);
+    expect(muted.diffs).toEqual([
+      { kind: 10000, pubkey: alice, created_at: 201, action: "muted", targetPubKey: dave },
+    ]);
+
+    const unmuted = g.applyEventsWithDiffs([
+      { kind: 10000, pubkey: alice, created_at: 202, tags: [] },
+    ]);
+    expect(unmuted.diffs).toEqual([
+      { kind: 10000, pubkey: alice, created_at: 202, action: "unmuted", targetPubKey: dave },
+    ]);
+  });
+
+  it("extracts default likes, actual unicode/multi-codepoint/text reactions, and NIP-30 custom emoji images", () => {
+    expect(extractReactionDisplay("+")).toEqual({ kind: "default-like" });
+    expect(extractReactionDisplay("")).toEqual({ kind: "default-like" });
+    expect(extractReactionDisplay("🔥")).toEqual({ kind: "text", text: "🔥" });
+    expect(extractReactionDisplay("🤦🏽‍♂️")).toEqual({ kind: "text", text: "🤦🏽‍♂️" });
+    expect(extractReactionDisplay("GM")).toEqual({ kind: "text", text: "GM" });
+    expect(
+      extractReactionDisplay(":pepe_clap:", [
+        ["emoji", "pepe_clap", "https://cdn.example.com/pepe.webp"],
+      ])
+    ).toEqual({
+      kind: "custom-emoji",
+      shortcode: "pepe_clap",
+      url: "https://cdn.example.com/pepe.webp",
+    });
+    // Unsafe URLs (e.g. javascript:) are rejected and fall back safely to text
+    expect(
+      extractReactionDisplay(":bad:", [["emoji", "bad", "javascript:alert(1)"]])
+    ).toEqual({ kind: "text", text: ":bad:" });
+
+    // Inline NIP-30 custom emojis inside note text
+    const parsed = parseNoteContent("gm :nostr_ostrich: friends", [
+      ["emoji", "nostr_ostrich", "https://cdn.example.com/ostrich.png"],
+    ]);
+    expect(parsed.segments).toEqual([
+      { type: "text", text: "gm " },
+      {
+        type: "custom-emoji",
+        shortcode: "nostr_ostrich",
+        url: "https://cdn.example.com/ostrich.png",
+      },
+      { type: "text", text: " friends" },
+    ]);
+
+    // Reaction draft preserves NIP-30 emoji tag
+    const customDraft = buildReactionEventDraft(
+      { id: pk(10), pubkey: pk(11), kind: 1 },
+      ":pepe:",
+      999,
+      ["emoji", "pepe", "https://cdn.example.com/pepe.webp"]
+    );
+    expect(customDraft.content).toBe(":pepe:");
+    expect(customDraft.tags).toContainEqual(["emoji", "pepe", "https://cdn.example.com/pepe.webp"]);
+
+    // summarizeNoteEngagements captures viewer NIP-30 custom emoji URL & shortcode
+    const eng = summarizeNoteEngagements(
+      [pk(50)],
+      [
+        {
+          id: pk(51),
+          pubkey: pk(11),
+          kind: 7,
+          created_at: 300,
+          content: ":shaka:",
+          tags: [
+            ["e", pk(50)],
+            ["emoji", "shaka", "https://cdn.example.com/shaka.png"],
+          ],
+          sig: "",
+        },
+      ],
+      pk(11)
+    ).get(pk(50))!;
+    expect(eng.viewerReacted).toBe(true);
+    expect(eng.viewerReactionContent).toBe(":shaka:");
+    expect(eng.viewerReactionShortcode).toBe("shaka");
+    expect(eng.viewerReactionEmojiUrl).toBe("https://cdn.example.com/shaka.png");
   });
 });

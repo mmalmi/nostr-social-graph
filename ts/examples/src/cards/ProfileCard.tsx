@@ -20,7 +20,11 @@ interface ProfileCardProps {
   isSignedInFollowing?: boolean;
   followError?: string | null;
   onToggleFollow?: (targetPubKey: string, shouldFollow: boolean) => void;
-  onLikePost?: (target: NostrEvent) => Promise<NostrEvent | null>;
+  onLikePost?: (
+    target: NostrEvent,
+    content?: string,
+    emojiTag?: string[]
+  ) => Promise<NostrEvent | null>;
   onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
   onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
   onRequireSignIn?: () => void;

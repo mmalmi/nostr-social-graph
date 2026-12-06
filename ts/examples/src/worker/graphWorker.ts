@@ -3,6 +3,7 @@
 import { CompactSocialGraph } from "./compactGraph";
 import { FastProfileStore, type ProfileEntry, type SearchHit } from "./profileIndex";
 import type {
+  ApplyEventsDiffResult,
   DatasetTier,
   ExploreBucket,
   GraphStatusSnapshot,
@@ -10,6 +11,7 @@ import type {
   ProfileSummary,
   RelationKind,
   RelationsPage,
+  ResolvedListEventDiff,
   TopProfileItem,
   VisualGraphPayload,
   WorkerRequest,
@@ -862,9 +864,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         self.postMessage({ id: req.id, ok: true, result: bytes.buffer }, [bytes.buffer]);
         break;
       }
-      case "applyEvents": {
+      case "applyEvents":
+      case "applyEventsWithDiffs": {
         const rootBeforeFollows = graph.followingCountById(graph.getRootId());
-        const changed = graph.applyEvents(req.events);
+        const { changed, diffs } = graph.applyEventsWithDiffs(req.events);
         if (changed) {
           rawCurrentBytes = null;
           versionCounter++;
@@ -875,7 +878,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           cachedExplore = null;
           emitStatus({ stats: graph.visibleSize() });
         }
-        self.postMessage({ id: req.id, ok: true, result: changed });
+        if (req.type === "applyEventsWithDiffs") {
+          const resolvedDiffs: ResolvedListEventDiff[] = diffs.map((d) => {
+            if (!d.targetPubKey) return d;
+            const tid = graph.idOf(d.targetPubKey);
+            const targetDistance = tid === -1 ? 1000 : graph.getDistanceById(tid);
+            const targetMutual =
+              tid === -1 || targetDistance !== 2 ? 0 : graph.followedByFriendsCountById(tid);
+            return {
+              ...d,
+              targetProfile: profiles.getProfile(d.targetPubKey),
+              targetDistance,
+              targetMutual,
+            };
+          });
+          const res: ApplyEventsDiffResult = { changed, diffs: resolvedDiffs };
+          self.postMessage({ id: req.id, ok: true, result: res });
+        } else {
+          self.postMessage({ id: req.id, ok: true, result: changed });
+        }
         break;
       }
       case "upsertProfile": {
