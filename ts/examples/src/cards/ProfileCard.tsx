@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from "react";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
-import FollowedBy from "../ui/FollowedBy";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
 import { graphClient } from "../worker/graphClient";
 import type { ProfileSummary } from "../worker/protocol";
@@ -308,17 +307,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
 
       {displaySummary ? (
         <>
-          <FollowedBy
-            distance={displaySummary.distance}
-            followedByFriendsCount={displaySummary.followedByFriendsCount}
-            followedByFriends={displaySummary.followedByFriends}
-          />
-
           {/* Compact relationship & distance badges */}
           <div className="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px]">
-            {displaySummary.distance < 1000 && (
+            {displaySummary.distance < 1000 ? (
               <div className="px-2.5 py-0.5 rounded-full bg-slate-800/65 border border-slate-700/70 text-[11px] text-slate-200">
                 Distance: <b className="text-white">{displaySummary.distance}°</b>
+              </div>
+            ) : (
+              <div className="px-2.5 py-0.5 rounded-full bg-slate-800/55 border border-slate-700/60 text-[11px] text-slate-400">
+                Outside follow graph
               </div>
             )}
             {displaySummary.pubKey !== currentUser.toLowerCase() &&
