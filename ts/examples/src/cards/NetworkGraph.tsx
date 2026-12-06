@@ -972,7 +972,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const liveConnected =
     liveActive && ((liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0);
   const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
-  const liveCardExpanded = liveActive && liveFeedOpen && !spotlight && !isEmptyGraph;
+  const liveCardExpanded = liveFeedOpen && !spotlight && !isEmptyGraph;
 
   useEffect(() => {
     onLiveCardExpandedChange?.(liveCardExpanded);
@@ -1232,17 +1232,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         onToggle={toggleClusterLabels}
         title="Always display representative user labels on clusters"
       />
-
-      <GlassCheckboxChip
-        label="Live"
-        checked={liveEnabled}
-        onToggle={toggleLiveEnabled}
-        title={
-          liveEnabled
-            ? "Pause live Nostr activity on the graph"
-            : "Enable live Nostr activity on the graph"
-        }
-      />
     </>
   );
 
@@ -1311,7 +1300,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       )}
 
       {/* Collapsible bottom-left Live activity card (aligned to left border, sharing left column below profile card) */}
-      {liveActive && !spotlight && !isEmptyGraph && (
+      {!spotlight && !isEmptyGraph && (
         <div
           className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 md:left-4 z-20 flex-col items-start text-left ${
             liveFeedOpen
@@ -1324,15 +1313,37 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               liveFeedOpen ? "rounded-2xl" : "rounded-full"
             }`}
           >
-            {/* Card heading / collapse toggle (independent of Live stream active state) */}
-            <button
-              type="button"
-              onClick={toggleLiveFeedOpen}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
-              aria-expanded={liveFeedOpen}
-              title={liveFeedOpen ? "Collapse live feed widget" : "Expand live feed widget"}
-            >
-              <span className="flex items-center gap-1.5 min-w-0">
+            {/* Card header: Live checkbox toggles stream independently of expand/collapse chevron */}
+            <div className="w-full flex items-center justify-between gap-1 px-2 py-1 text-xs font-medium text-slate-100">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={liveEnabled}
+                data-testid="live-enabled-checkbox"
+                onClick={toggleLiveEnabled}
+                title={
+                  liveEnabled
+                    ? "Pause live Nostr activity on the graph"
+                    : "Enable live Nostr activity on the graph"
+                }
+                className="flex items-center gap-1.5 py-0.5 pl-0.5 pr-1 rounded-full text-left hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <span
+                  className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-[4px] border transition-colors shrink-0 ${
+                    liveEnabled
+                      ? "bg-violet-500 border-violet-400 text-white"
+                      : "bg-slate-900/60 border-slate-500/70 text-transparent"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <svg viewBox="0 0 16 16" fill="currentColor" className="w-2.5 h-2.5">
+                    <path
+                      fillRule="evenodd"
+                      d="M12.416 3.376a.75.75 0 0 1 .208 1.04l-5 7.5a.75.75 0 0 1-1.154.114l-3-3a.75.75 0 0 1 1.06-1.06l2.353 2.353 4.493-6.74a.75.75 0 0 1 1.04-.207Z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                </span>
                 <span
                   className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
                     !liveActive
@@ -1342,26 +1353,36 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                         : "bg-amber-400 animate-pulse"
                   }`}
                 />
-                <span className="truncate">Live</span>
-              </span>
-              <svg
-                viewBox="0 0 20 20"
-                fill="currentColor"
-                className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
-                  liveFeedOpen ? "rotate-0" : "rotate-180"
-                }`}
-                aria-hidden="true"
+                <span className={liveEnabled ? "text-slate-100" : "text-slate-400"}>Live</span>
+              </button>
+              <button
+                type="button"
+                data-testid="live-widget-toggle"
+                onClick={toggleLiveFeedOpen}
+                aria-expanded={liveFeedOpen}
+                aria-label={liveFeedOpen ? "Collapse live feed" : "Expand live feed"}
+                title={liveFeedOpen ? "Collapse live feed" : "Expand live feed"}
+                className="flex-1 flex items-center justify-end py-0.5 pl-1.5 pr-0.5 text-slate-400 hover:text-white transition-colors cursor-pointer min-w-[22px]"
               >
-                <path
-                  fillRule="evenodd"
-                  d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-                  clipRule="evenodd"
-                />
-              </svg>
-            </button>
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                    liveFeedOpen ? "rotate-0" : "rotate-180"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <path
+                    fillRule="evenodd"
+                    d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+              </button>
+            </div>
 
             {/* Fixed-size scrollable live event preview list (column-reverse anchored to bottom, rows smoothly expand & slide in from below) */}
-            {liveActive && liveFeedOpen && (
+            {liveFeedOpen && (
               <div className="relative border-t border-slate-700/50">
                 <div
                   ref={liveScrollRef}
@@ -1395,7 +1416,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                 >
                   {liveFeed.length === 0 ? (
                     <div className="px-1 py-0.5 text-[11px] text-slate-400">
-                      {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
+                      {!liveActive
+                        ? "Live activity paused."
+                        : liveConnected
+                          ? "Listening for live events…"
+                          : "Connecting to relays…"}
                     </div>
                   ) : (
                     liveFeed
@@ -1568,7 +1593,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             )}
 
             {/* Simple optimistic Nostr note composer when signed in with write access */}
-            {liveActive && liveFeedOpen && liveComposerUser && onPostLiveNote && (
+            {liveFeedOpen && liveComposerUser && onPostLiveNote && (
               <div className="border-t border-slate-700/50 px-2 py-1.5 flex flex-col gap-1">
                 <form onSubmit={handleSubmitLiveNote} className="flex items-center gap-1.5">
                   <input
@@ -1705,7 +1730,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                 ? liveComposerUser && onPostLiveNote
                   ? "bottom-[15.75rem]"
                   : "bottom-[13.25rem]"
-                : liveActive && !spotlight
+                : !spotlight
                   ? "bottom-[5.25rem]"
                   : "bottom-11"
           }`}
