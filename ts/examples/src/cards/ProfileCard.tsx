@@ -33,10 +33,13 @@ interface ProfileCardProps {
   isDefaultRoot: boolean;
   graphVersion: number;
   ready: boolean;
+  active?: boolean;
   embedded?: boolean;
-  scrollBodyRef?: React.RefObject<HTMLDivElement | null>;
+  scrollBodyRef?: React.Ref<HTMLDivElement>;
   focusedPost?: FocusedPostRequest | null;
+  onBack?: () => void;
   onClose?: () => void;
+  onOpenThread?: (event: NostrEvent) => void;
   viewAsSelectedUser: () => void;
   onResetToDefault: () => void;
 }
@@ -56,10 +59,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   isDefaultRoot,
   graphVersion,
   ready,
+  active = true,
   embedded = false,
   scrollBodyRef,
   focusedPost = null,
+  onBack,
   onClose,
+  onOpenThread,
   viewAsSelectedUser,
   onResetToDefault,
 }) => {
@@ -72,7 +78,18 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [aboutOverflows, setAboutOverflows] = useState(false);
   const aboutRef = useRef<HTMLDivElement | null>(null);
   const internalScrollRef = useRef<HTMLDivElement | null>(null);
-  const activeScrollRef = scrollBodyRef ?? internalScrollRef;
+
+  const setCombinedScrollRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      internalScrollRef.current = node;
+      if (typeof scrollBodyRef === "function") {
+        scrollBodyRef(node);
+      } else if (scrollBodyRef && "current" in scrollBodyRef) {
+        (scrollBodyRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+      }
+    },
+    [scrollBodyRef]
+  );
 
   // Use synchronous cached summary when switching between users so the card never flashes empty
   // or triggers redundant missing-profile lookups during the ~2ms worker round-trip.
@@ -100,9 +117,9 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     setCopied(false);
     setAboutExpanded(false);
     if (focusedPostRef.current?.pubKey.toLowerCase() !== normalizedPubKey) {
-      activeScrollRef.current?.scrollTo({ top: 0 });
+      internalScrollRef.current?.scrollTo({ top: 0 });
     }
-  }, [normalizedPubKey, activeScrollRef]);
+  }, [normalizedPubKey]);
 
   const resolvedTitleName = resolveDisplayName(
     displaySummary?.profile.name,
@@ -111,9 +128,9 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   ).text;
 
   useEffect(() => {
-    if (typeof document === "undefined") return;
+    if (!active || typeof document === "undefined") return;
     document.title = `${resolvedTitleName} - Nostr Social Graph`;
-  }, [resolvedTitleName]);
+  }, [active, resolvedTitleName]);
 
   useEffect(() => {
     if (!ready) return;
@@ -403,7 +420,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         onClick={(e) => {
           if (!embedded) return;
           if ((e.target as HTMLElement | null)?.closest("button, a")) return;
-          activeScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+          internalScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         }}
         title={embedded ? "Scroll to top" : undefined}
         className={
@@ -412,7 +429,25 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             : "flex flex-row gap-2.5 justify-between items-start min-h-[48px]"
         }
       >
-        <div className="flex flex-row gap-3 items-center min-w-0">
+        <div className="flex flex-row gap-2.5 items-center min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              data-testid="card-back-btn"
+              onClick={onBack}
+              aria-label="Go back"
+              title="Back"
+              className="inline-flex items-center justify-center w-8 h-8 -ml-1 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/90 transition-colors cursor-pointer shrink-0"
+            >
+              <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+                <path
+                  fillRule="evenodd"
+                  d="M17 10a.75.75 0 0 1-.75.75H5.612l4.158 3.96a.75.75 0 1 1-1.04 1.08l-5.5-5.25a.75.75 0 0 1 0-1.08l5.5-5.25a.75.75 0 1 1 1.04 1.08L5.612 9.25H16.25A.75.75 0 0 1 17 10Z"
+                  clipRule="evenodd"
+                />
+              </svg>
+            </button>
+          )}
           {displaySummary?.profile.picture ? (
             <button
               type="button"
@@ -515,7 +550,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       </div>
 
       <div
-        ref={activeScrollRef}
+        ref={setCombinedScrollRef}
         data-testid="profile-scroll-body"
         className={
           embedded
@@ -911,6 +946,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         onReplyPost={onReplyPost}
         onOpenMedia={handleOpenMedia}
         onOpenZap={handleOpenZap}
+        onOpenThread={onOpenThread}
         lastPaidZap={lastPaidZap}
         onRequireSignIn={onRequireSignIn}
       />

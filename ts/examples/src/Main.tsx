@@ -1,9 +1,27 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BrowserRouter as Router, Route, Routes, useParams, useNavigate } from "react-router-dom";
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  BrowserRouter as Router,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useParams,
+} from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-pubsub";
 import SearchBox from "./ui/SearchBox";
 import ProfileCard from "./cards/ProfileCard";
+import ThreadCard from "./cards/ThreadCard";
 import Explore from "./cards/Explore";
 import Stats from "./cards/Stats";
 import { SettingsPanel } from "./cards/SettingsPanel";
@@ -12,6 +30,14 @@ import { Avatar } from "./ui/Avatar";
 import { UserName } from "./ui/UserName";
 import { SignInModal, type SignInModalMode } from "./ui/SignInModal";
 import useLocalStorage from "./hooks/useLocalStorage";
+import {
+  decodeCardRoute,
+  encodeProfileRoutePath,
+  encodeThreadRoutePath,
+  primeKnownEvent,
+  syncCardRouteStack,
+  type CardRoute,
+} from "./utils/cardRouteStack";
 import { resolveDisplayName } from "./utils/coolName";
 import {
   applyFollowDeltasToContactsDraft,
@@ -53,20 +79,7 @@ const NetworkGraph = lazy(() => import("./cards/NetworkGraph"));
 
 const HEX_64 = /^[0-9a-f]{64}$/i;
 
-function decodeRouteUser(param?: string): string | null {
-  if (!param) return null;
-  if (HEX_64.test(param)) return param.toLowerCase();
-  try {
-    const decoded = nip19.decode(param);
-    if (decoded.type === "npub") return decoded.data;
-    if (decoded.type === "nprofile") return decoded.data.pubkey;
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-type PanelMode = "none" | "profile" | "menu" | "root";
+type PanelMode = "none" | "card" | "menu" | "root";
 type MenuPage = "root" | "account" | "network" | "graph" | "data" | "about";
 
 const MENU_PAGE_TITLES: Record<Exclude<MenuPage, "root">, string> = {
@@ -90,6 +103,8 @@ function extractFollowedSetFromEvent(event: NostrEvent | null): Set<string> {
 
 const Main = () => {
   const { selectedUser: paramSelectedUser } = useParams();
+  const location = useLocation();
+  const navigationType = useNavigationType();
   const navigate = useNavigate();
   const auth = useAuth();
   const appSettings = useAppSettings();
@@ -126,12 +141,87 @@ const Main = () => {
     signedInPubKey && signedInHasFollows ? signedInPubKey : DEFAULT_SOCIAL_GRAPH_ROOT;
   const isHomeRoot = normalizedViewAs === homeRoot;
 
-  const selectedUser = useMemo(
-    () => decodeRouteUser(paramSelectedUser),
+  const activeCardRoute = useMemo(
+    () => decodeCardRoute(paramSelectedUser),
     [paramSelectedUser]
   );
+  const selectedUser = activeCardRoute?.kind === "profile" ? activeCardRoute.pubKey : null;
+  const [threadAuthorsById, setThreadAuthorsById] = useState<Record<string, string>>({});
+  const activeGraphSelectedPubKey = useMemo(() => {
+    if (selectedUser) return selectedUser;
+    if (activeCardRoute?.kind === "thread") {
+      return threadAuthorsById[activeCardRoute.eventId] ?? activeCardRoute.authorHint ?? null;
+    }
+    return null;
+  }, [selectedUser, activeCardRoute, threadAuthorsById]);
 
-  const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
+  const [cardStack, setCardStack] = useState<CardRoute[]>(() =>
+    activeCardRoute ? [activeCardRoute] : []
+  );
+  const renderedCardStack = useMemo(
+    () => (activeCardRoute ? syncCardRouteStack(cardStack, activeCardRoute) : cardStack),
+    [cardStack, activeCardRoute]
+  );
+  const [panelMode, setPanelMode] = useState<PanelMode>(() => (activeCardRoute ? "card" : "none"));
+  const [canGoBackInCard, setCanGoBackInCard] = useState(false);
+  const historyTrailRef = useRef<{ locationKey: string; routeKey: string | null }[]>([
+    { locationKey: location.key, routeKey: activeCardRoute?.key ?? null },
+  ]);
+  const historyCursorRef = useRef(0);
+  const scrollContainersRef = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const scrollContainerRefCallbacksRef = useRef<
+    Map<string, (node: HTMLDivElement | null) => void>
+  >(new Map());
+  const scrollByLocationKeyRef = useRef<Map<string, number>>(new Map());
+  const scrollByRouteKeyRef = useRef<Map<string, number>>(new Map());
+  const activeCardKeyRef = useRef<string | null>(activeCardRoute?.key ?? null);
+  const activeLocationKeyRef = useRef<string>(location.key);
+  activeCardKeyRef.current = activeCardRoute?.key ?? null;
+  activeLocationKeyRef.current = location.key;
+
+  const rememberScrollTop = useCallback((locKey: string, routeKey: string, top: number) => {
+    const safeTop = Math.max(0, Math.round(top));
+    const locMap = scrollByLocationKeyRef.current;
+    if (locMap.size >= 40 && !locMap.has(locKey)) {
+      const oldest = locMap.keys().next().value;
+      if (oldest !== undefined) locMap.delete(oldest);
+    }
+    locMap.set(locKey, safeTop);
+
+    const routeMap = scrollByRouteKeyRef.current;
+    if (routeMap.size >= 40 && !routeMap.has(routeKey)) {
+      const oldest = routeMap.keys().next().value;
+      if (oldest !== undefined) routeMap.delete(oldest);
+    }
+    routeMap.set(routeKey, safeTop);
+  }, []);
+
+  const captureActiveCardScroll = useCallback(() => {
+    const routeKey = activeCardKeyRef.current;
+    if (!routeKey) return;
+    const el = scrollContainersRef.current.get(routeKey);
+    if (el) {
+      rememberScrollTop(activeLocationKeyRef.current, routeKey, el.scrollTop);
+    }
+  }, [rememberScrollTop]);
+
+  const getCardScrollRef = useCallback((entryKey: string) => {
+    let cb = scrollContainerRefCallbacksRef.current.get(entryKey);
+    if (!cb) {
+      cb = (node: HTMLDivElement | null) => {
+        if (node) {
+          scrollContainersRef.current.set(entryKey, node);
+          if (activeCardKeyRef.current === entryKey) {
+            sheetBodyRef.current = node;
+          }
+        } else {
+          scrollContainersRef.current.delete(entryKey);
+        }
+      };
+      scrollContainerRefCallbacksRef.current.set(entryKey, cb);
+    }
+    return cb;
+  }, []);
   const [rootCardOpen, setRootCardOpen] = useState(false);
   const [liveCardExpanded, setLiveCardExpanded] = useState<boolean>(
     () =>
@@ -196,23 +286,114 @@ const Main = () => {
     setSheetClosing(false);
   }, []);
 
-  // Open profile overlay automatically whenever a user route is selected; close if route cleared to /
-  useEffect(() => {
-    if (selectedUser) {
+  // Open shared profile/thread card automatically whenever a profile or thread route is active
+  useLayoutEffect(() => {
+    if (activeCardRoute) {
       cancelPendingSheetClose();
       setSheetDragHeight(null);
       setSheetDragging(false);
+      setCardStack((prev) => syncCardRouteStack(prev, activeCardRoute));
       setPanelMode((prev) => {
-        if (prev !== "profile") setSheetExpanded(false);
-        return "profile";
+        if (prev !== "card") setSheetExpanded(false);
+        return "card";
       });
     } else {
-      setPanelMode((prev) => (prev === "profile" ? "none" : prev));
+      setPanelMode((prev) => (prev === "card" ? "none" : prev));
       if (typeof document !== "undefined") {
         document.title = "Nostr Social Graph";
       }
     }
-  }, [selectedUser, cancelPendingSheetClose]);
+  }, [activeCardRoute, cancelPendingSheetClose]);
+
+  // Track in-app navigation trail so the card Back button reliably returns to the previous card
+  useLayoutEffect(() => {
+    const routeKey = activeCardRoute?.key ?? null;
+    const locKey = location.key;
+    const trail = historyTrailRef.current;
+    let cursor = historyCursorRef.current;
+    const currentEntry = trail[cursor];
+
+    if (currentEntry && currentEntry.locationKey === locKey) {
+      currentEntry.routeKey = routeKey;
+    } else if (navigationType === "PUSH") {
+      trail.splice(cursor + 1);
+      trail.push({ locationKey: locKey, routeKey });
+      cursor = trail.length - 1;
+    } else if (navigationType === "REPLACE") {
+      trail[cursor] = { locationKey: locKey, routeKey };
+    } else if (navigationType === "POP") {
+      const foundIdx = trail.findIndex((item) => item.locationKey === locKey);
+      if (foundIdx >= 0) {
+        cursor = foundIdx;
+        trail[cursor]!.routeKey = routeKey;
+      } else {
+        trail.splice(0, trail.length, { locationKey: locKey, routeKey });
+        cursor = 0;
+      }
+    }
+
+    historyCursorRef.current = cursor;
+    setCanGoBackInCard(cursor > 0 && trail[cursor - 1]?.routeKey !== null);
+  }, [location.key, activeCardRoute?.key, navigationType]);
+
+  // Continuously persist the active card's scroll offset & restore exact scrollTop on POP (Back/Forward)
+  useLayoutEffect(() => {
+    if (panelMode !== "card" || !activeCardRoute) return;
+    const routeKey = activeCardRoute.key;
+    const locKey = location.key;
+    const el = scrollContainersRef.current.get(routeKey);
+    if (!el) return;
+    sheetBodyRef.current = el;
+
+    let userScrolled = false;
+    let restoring = false;
+    let rafId = 0;
+    let rafId2 = 0;
+
+    if (navigationType === "POP") {
+      const saved =
+        scrollByLocationKeyRef.current.get(locKey) ??
+        scrollByRouteKeyRef.current.get(routeKey) ??
+        0;
+      restoring = saved > 0;
+      el.scrollTop = saved;
+      rafId = requestAnimationFrame(() => {
+        if (!userScrolled && Math.abs(el.scrollTop - saved) > 1) {
+          el.scrollTop = saved;
+        }
+        rafId2 = requestAnimationFrame(() => {
+          if (!userScrolled && Math.abs(el.scrollTop - saved) > 1) {
+            el.scrollTop = saved;
+          }
+          restoring = false;
+        });
+      });
+    } else if (navigationType === "PUSH") {
+      el.scrollTop = 0;
+      rememberScrollTop(locKey, routeKey, 0);
+    }
+
+    const markUserInput = () => {
+      userScrolled = true;
+      restoring = false;
+    };
+    const onScroll = () => {
+      if (restoring) return;
+      rememberScrollTop(locKey, routeKey, el.scrollTop);
+    };
+    el.addEventListener("wheel", markUserInput, { passive: true });
+    el.addEventListener("touchstart", markUserInput, { passive: true });
+    el.addEventListener("pointerdown", markUserInput, { passive: true });
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      if (rafId2) cancelAnimationFrame(rafId2);
+      el.removeEventListener("wheel", markUserInput);
+      el.removeEventListener("touchstart", markUserInput);
+      el.removeEventListener("pointerdown", markUserInput);
+      el.removeEventListener("scroll", onScroll);
+    };
+  }, [panelMode, activeCardRoute?.key, location.key, navigationType, rememberScrollTop]);
 
   useEffect(() => {
     const unsubscribe = graphClient.subscribe(setStatus);
@@ -429,32 +610,91 @@ const Main = () => {
   const onSelect = useCallback(
     (pubkey: string) => {
       const normalized = pubkey.toLowerCase();
+      captureActiveCardScroll();
       setFocusedPost(null);
-      navigate(`/${nip19.npubEncode(normalized)}`);
+      navigate(encodeProfileRoutePath(normalized));
       if (selectedUser === normalized) {
         setPanelMode((prev) => {
-          if (prev !== "profile") setSheetExpanded(false);
-          return "profile";
+          if (prev !== "card") setSheetExpanded(false);
+          return "card";
         });
       }
     },
-    [navigate, selectedUser]
+    [captureActiveCardScroll, navigate, selectedUser]
   );
+
+  const handleOpenThread = useCallback(
+    (event: NostrEvent) => {
+      captureActiveCardScroll();
+      primeKnownEvent(event);
+      const id = event.id.toLowerCase();
+      const author = event.pubkey.toLowerCase();
+      setThreadAuthorsById((prev) => (prev[id] === author ? prev : { ...prev, [id]: author }));
+      setFocusedPost(null);
+      navigate(encodeThreadRoutePath(event));
+      setPanelMode("card");
+    },
+    [captureActiveCardScroll, navigate]
+  );
+
+  const handleCardBack = useCallback(() => {
+    captureActiveCardScroll();
+    if (canGoBackInCard) {
+      navigate(-1);
+      return;
+    }
+    if (activeCardRoute?.kind === "thread") {
+      const fallbackAuthor =
+        threadAuthorsById[activeCardRoute.eventId] ?? activeCardRoute.authorHint;
+      if (fallbackAuthor) {
+        navigate(encodeProfileRoutePath(fallbackAuthor), { replace: true });
+        return;
+      }
+    }
+    navigate("/");
+  }, [captureActiveCardScroll, canGoBackInCard, navigate, activeCardRoute, threadAuthorsById]);
+
+  const handleThreadAuthorResolved = useCallback((eventId: string, pubKey: string) => {
+    const id = eventId.toLowerCase();
+    const pk = pubKey.toLowerCase();
+    setThreadAuthorsById((prev) => (prev[id] === pk ? prev : { ...prev, [id]: pk }));
+  }, []);
 
   const handleFocusLivePost = useCallback(
     (focus: { pubKey: string; eventId?: string; event?: NostrEvent }) => {
+      captureActiveCardScroll();
       const normalized = focus.pubKey.toLowerCase();
+      if (focus.event) {
+        primeKnownEvent(focus.event);
+      }
+      if (focus.eventId) {
+        const eid = focus.eventId.toLowerCase();
+        setThreadAuthorsById((prev) =>
+          prev[eid] === normalized ? prev : { ...prev, [eid]: normalized }
+        );
+        setFocusedPost(null);
+        navigate(
+          encodeThreadRoutePath({
+            id: eid,
+            pubkey: normalized,
+            kind: focus.event?.kind ?? 1,
+          })
+        );
+        setPanelMode("card");
+        setSheetExpanded(true);
+        return;
+      }
       setFocusedPost({
         pubKey: normalized,
         eventId: focus.eventId,
         event: focus.event,
         seq: ++focusPostSeqRef.current,
       });
-      navigate(`/${nip19.npubEncode(normalized)}`);
-      setPanelMode("profile");
+      navigate(encodeProfileRoutePath(normalized));
+      setPanelMode("card");
       setSheetExpanded(true);
     },
-    [navigate]
+    [captureActiveCardScroll, navigate]
   );
 
   const onSelectFromSearch = useCallback(
@@ -472,13 +712,6 @@ const Main = () => {
     },
     [setViewAs]
   );
-
-  const viewAsSelectedUser = useCallback(() => {
-    if (selectedUser) {
-      manualViewAsRef.current = true;
-      setViewAs(selectedUser);
-    }
-  }, [selectedUser, setViewAs]);
 
   const resetToDefault = useCallback(() => {
     manualViewAsRef.current = false;
@@ -993,9 +1226,8 @@ const Main = () => {
     rootProfile?.profile.nip05
   );
 
-  const activeProfilePubKey = selectedUser ?? normalizedViewAs;
   const mobileSheetVisible =
-    panelMode !== "none" && (panelMode !== "profile" || selectedUser !== null);
+    panelMode !== "none" && (panelMode !== "card" || activeCardRoute !== null);
 
   useEffect(() => {
     if (!mobileSheetVisible || !viewportSize.isMobile) {
@@ -1056,7 +1288,7 @@ const Main = () => {
           data-testid="topbar-account-btn"
           onClick={() => onSelect(signedInAccount.pubkey)}
           className={`pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border transition-colors cursor-pointer text-left ${
-            panelMode === "profile" && selectedUser === signedInAccount.pubkey
+            panelMode === "card" && selectedUser === signedInAccount.pubkey
               ? "glass-control-active"
               : "glass-control glass-control-interactive"
           }`}
@@ -1094,7 +1326,7 @@ const Main = () => {
           className={`pointer-events-auto inline-flex items-center h-10 md:h-11 rounded-full border overflow-hidden transition-colors ${
             rootCardOpen ||
             panelMode === "root" ||
-            (panelMode === "profile" && selectedUser === signedInAccount.pubkey)
+            (panelMode === "card" && selectedUser === signedInAccount.pubkey)
               ? "glass-control-active"
               : "glass-control"
           }`}
@@ -1295,7 +1527,7 @@ const Main = () => {
       >
         <Explore
           pubKey={normalizedViewAs}
-          selectedPubKey={selectedUser ?? undefined}
+          selectedPubKey={activeGraphSelectedPubKey ?? undefined}
           isDefaultRoot={isHomeRoot}
           graphVersion={status.version}
           ready={status.ready}
@@ -1318,12 +1550,12 @@ const Main = () => {
       >
         <NetworkGraph
           rootPubKey={normalizedViewAs}
-          selectedPubKey={selectedUser ?? ""}
+          selectedPubKey={activeGraphSelectedPubKey ?? ""}
           centerRequest={centerRequest}
           isDefaultRoot={isHomeRoot}
           layoutVersion={status.layoutVersion}
           ready={status.ready}
-          leftPanelOpen={panelMode === "profile" || panelMode === "menu"}
+          leftPanelOpen={panelMode === "card" || panelMode === "menu"}
           hasOpenPanel={panelMode !== "none" || rootCardOpen}
           mobileSheetState={mobileSheetState}
           headerLeft={headerLeft}
@@ -1344,13 +1576,15 @@ const Main = () => {
       </Suspense>
 
       {/* Google-Maps floating left card (desktop) / Iris-Maps draggable bottom sheet (mobile) */}
-      {panelMode !== "none" && (panelMode !== "profile" || selectedUser !== null) && (
+      {panelMode !== "none" && (panelMode !== "card" || activeCardRoute !== null) && (
         <aside
           ref={sheetRef}
           onPointerDown={handleSheetPointerDown}
           aria-label={
-            panelMode === "profile"
-              ? "Profile details"
+            panelMode === "card"
+              ? activeCardRoute?.kind === "thread"
+                ? "Post thread"
+                : "Profile details"
               : panelMode === "root"
                 ? "Viewing as follow distances"
                 : menuPage === "root"
@@ -1364,7 +1598,7 @@ const Main = () => {
           } ${
             panelMode === "root"
               ? "md:hidden"
-              : panelMode === "profile"
+              : panelMode === "card"
                 ? `md:inset-x-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto md:max-h-none ${
                     liveCardExpanded
                       ? signedInAccount && canWrite
@@ -1402,29 +1636,73 @@ const Main = () => {
             <span className="w-11 h-1.5 rounded-full bg-slate-400/65" />
           </div>
 
-          {panelMode === "profile" ? (
-            <ProfileCard
-              pubKey={activeProfilePubKey}
-              currentUser={normalizedViewAs}
-              signedInPubKey={signedInPubKey}
-              canWrite={canWrite}
-              isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
-              followError={followError}
-              onToggleFollow={handleToggleFollow}
-              onLikePost={handleLikePost}
-              onRepostPost={handleRepostPost}
-              onReplyPost={handleReplyPost}
-              onRequireSignIn={() => openSignInModal("create-profile")}
-              isDefaultRoot={isHomeRoot}
-              graphVersion={status.version}
-              ready={status.ready}
-              embedded={true}
-              scrollBodyRef={sheetBodyRef}
-              focusedPost={focusedPost}
-              onClose={closePanel}
-              viewAsSelectedUser={viewAsSelectedUser}
-              onResetToDefault={resetToDefault}
-            />
+          {panelMode === "card" ? (
+            renderedCardStack.map((entry) => {
+              const isActive = activeCardRoute?.key === entry.key;
+              return (
+                <div
+                  key={entry.key}
+                  hidden={!isActive}
+                  aria-hidden={!isActive}
+                  data-card-route-key={entry.key}
+                  data-card-active={isActive ? "true" : "false"}
+                  className={isActive ? "flex-1 min-h-0 flex flex-col" : "hidden"}
+                >
+                  {entry.kind === "profile" ? (
+                    <ProfileCard
+                      pubKey={entry.pubKey}
+                      currentUser={normalizedViewAs}
+                      signedInPubKey={signedInPubKey}
+                      canWrite={canWrite}
+                      isSignedInFollowing={viewerFollowedSet.has(entry.pubKey.toLowerCase())}
+                      followError={isActive ? followError : null}
+                      onToggleFollow={handleToggleFollow}
+                      onLikePost={handleLikePost}
+                      onRepostPost={handleRepostPost}
+                      onReplyPost={handleReplyPost}
+                      onRequireSignIn={() => openSignInModal("create-profile")}
+                      isDefaultRoot={isHomeRoot}
+                      graphVersion={status.version}
+                      ready={status.ready}
+                      active={isActive}
+                      embedded={true}
+                      scrollBodyRef={getCardScrollRef(entry.key)}
+                      focusedPost={
+                        focusedPost?.pubKey.toLowerCase() === entry.pubKey.toLowerCase()
+                          ? focusedPost
+                          : null
+                      }
+                      onBack={canGoBackInCard ? handleCardBack : undefined}
+                      onClose={closePanel}
+                      onOpenThread={handleOpenThread}
+                      viewAsSelectedUser={() => handleViewAs(entry.pubKey)}
+                      onResetToDefault={resetToDefault}
+                    />
+                  ) : (
+                    <ThreadCard
+                      eventId={entry.eventId}
+                      authorHint={entry.authorHint}
+                      relaysHint={entry.relaysHint}
+                      active={isActive}
+                      currentUser={normalizedViewAs}
+                      signedInPubKey={signedInPubKey}
+                      canWrite={canWrite}
+                      graphVersion={status.version}
+                      ready={status.ready}
+                      scrollBodyRef={getCardScrollRef(entry.key)}
+                      onBack={handleCardBack}
+                      onClose={closePanel}
+                      onOpenThread={handleOpenThread}
+                      onAuthorResolved={(pk) => handleThreadAuthorResolved(entry.eventId, pk)}
+                      onLikePost={handleLikePost}
+                      onRepostPost={handleRepostPost}
+                      onReplyPost={handleReplyPost}
+                      onRequireSignIn={() => openSignInModal("create-profile")}
+                    />
+                  )}
+                </div>
+              );
+            })
           ) : panelMode === "root" ? (
             renderViewingAsCardContent(closePanel)
           ) : (

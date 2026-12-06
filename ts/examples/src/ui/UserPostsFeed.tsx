@@ -13,6 +13,12 @@ import type { ZapModalTarget } from "./ZapModal";
 import { useHorizontalWheelScroll, useInfiniteScrollSentinel } from "../hooks/useInfiniteScroll";
 import { blurhashToDataUrl } from "../utils/blurhash";
 import {
+  encodeThreadRoutePath,
+  hasActiveTextSelection,
+  primeKnownEvent,
+  shouldIgnorePostCardClick,
+} from "../utils/cardRouteStack";
+import {
   groupStableFeedPages,
   mergeFeedEventsWithoutViewportShift,
   resolveStableMediaAspectRatio,
@@ -135,6 +141,7 @@ function createEmptyProfileBuckets(): ProfileBuckets {
 const profileFeedCache = new Map<string, ProfileBuckets>();
 const targetEventCache = new Map<string, NostrEvent>();
 const engagementCache = new Map<string, NoteEngagementSummary>();
+const engagementListeners = new Set<() => void>();
 const queriedEngagementIds = new Set<string>();
 const queriedThreadReplyIds = new Set<string>();
 let activeEngagementScopeKey = "";
@@ -183,6 +190,19 @@ function upsertCachedEngagement(noteId: string, incoming: NoteEngagementSummary)
     if (oldest !== undefined) engagementCache.delete(oldest);
   }
   engagementCache.set(id, merged);
+}
+
+export function getCachedNoteEngagement(noteId: string): NoteEngagementSummary | undefined {
+  return engagementCache.get(noteId.toLowerCase());
+}
+
+export function updateSharedNoteEngagement(
+  noteId: string,
+  incoming: NoteEngagementSummary
+): NoteEngagementSummary {
+  upsertCachedEngagement(noteId, incoming);
+  for (const listener of engagementListeners) listener();
+  return engagementCache.get(noteId.toLowerCase()) ?? incoming;
 }
 
 function resolveViewerEngagement(
@@ -240,13 +260,14 @@ const ReplyMiniItem: React.FC<{
   event: EngagementNostrEvent;
   author?: PostAuthorMeta;
   onOpenMedia?: (items: MediaModalItem[], index: number) => void;
-}> = React.memo(({ event, author, onOpenMedia }) => {
+  onOpenThread?: (event: NostrEvent) => void;
+}> = React.memo(({ event, author, onOpenMedia, onOpenThread }) => {
   const parsed = useMemo(() => parseNoteContent(event.content, event.tags), [event.content, event.tags]);
   const replyMedia = useMemo(
     () => mergeNoteMedia(parsed.media, extractImetaMedia(event.tags)),
     [parsed.media, event.tags]
   );
-  const irisUrl = useMemo(() => buildIrisNoteUrl(event), [event.id, event.pubkey, event.kind]);
+  const threadPath = useMemo(() => encodeThreadRoutePath(event), [event.id, event.pubkey, event.kind]);
   const timeLabel = useMemo(() => formatRelativeNoteTime(event.created_at), [event.created_at]);
   const authorPubKey = event.pubkey.toLowerCase();
   const authorNpub = useMemo(() => {
@@ -257,10 +278,25 @@ const ReplyMiniItem: React.FC<{
     }
   }, [authorPubKey]);
 
+  const handleReplyClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!onOpenThread) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (shouldIgnorePostCardClick(e.target) || hasActiveTextSelection()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenThread(event);
+    },
+    [onOpenThread, event]
+  );
+
   return (
     <div
       data-testid="post-reply-item"
-      className="flex flex-col gap-1 py-1.5 first:pt-1 border-t border-slate-800/55 first:border-t-0"
+      onClick={onOpenThread ? handleReplyClick : undefined}
+      className={`flex flex-col gap-1 py-1.5 first:pt-1 border-t border-slate-800/55 first:border-t-0 rounded-lg px-1 -mx-1 transition-colors ${
+        onOpenThread ? "cursor-pointer hover:bg-slate-800/45" : ""
+      }`}
     >
       <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
         <Link
@@ -294,15 +330,14 @@ const ReplyMiniItem: React.FC<{
             />
           )}
         </Link>
-        <a
-          href={irisUrl}
-          target="_blank"
-          rel="noopener noreferrer"
+        <Link
+          to={threadPath}
+          onClick={() => primeKnownEvent(event)}
           className="shrink-0 hover:text-slate-200 transition-colors"
           title={new Date(event.created_at * 1000).toLocaleString()}
         >
           {timeLabel}
-        </a>
+        </Link>
       </div>
       {parsed.segments.length > 0 && (
         <div className="text-[11.5px] leading-[17px] text-slate-200/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere] pl-6">
@@ -336,6 +371,17 @@ const ReplyMiniItem: React.FC<{
               return <CustomEmoji key={i} shortcode={seg.shortcode} url={seg.url} size={15} />;
             }
             if (seg.type === "event-ref") {
+              if (/^(?:note1|nevent1)/i.test(seg.bech32)) {
+                return (
+                  <Link
+                    key={i}
+                    to={`/${seg.bech32}`}
+                    className="text-violet-300 hover:underline"
+                  >
+                    {seg.label}
+                  </Link>
+                );
+              }
               return (
                 <a
                   key={i}
@@ -488,6 +534,7 @@ interface UserPostItemProps {
   onZap: (event: NostrEvent, author?: PostAuthorMeta) => void;
   onSubmitReply: (event: NostrEvent, content: string) => Promise<void>;
   onOpenMedia?: (items: MediaModalItem[], index: number) => void;
+  onOpenThread?: (event: NostrEvent) => void;
   onRequireSignIn?: () => void;
 }
 
@@ -509,6 +556,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
     onZap,
     onSubmitReply,
     onOpenMedia,
+    onOpenThread,
     onRequireSignIn,
   }) => {
     const [expanded, setExpanded] = useState(highlighted);
@@ -544,6 +592,32 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
     );
     const handleRepost = useCallback(() => onRepost(event), [onRepost, event]);
     const handleZap = useCallback(() => onZap(event, author), [onZap, event, author]);
+    const threadPath = useMemo(
+      () => encodeThreadRoutePath(event),
+      [event.id, event.pubkey, event.kind]
+    );
+
+    const handleArticleClick = useCallback(
+      (e: React.MouseEvent<HTMLElement>) => {
+        if (!onOpenThread) return;
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        if (shouldIgnorePostCardClick(e.target) || hasActiveTextSelection()) return;
+        e.preventDefault();
+        onOpenThread(event);
+      },
+      [onOpenThread, event]
+    );
+
+    const handleArticleKeyDown = useCallback(
+      (e: React.KeyboardEvent<HTMLElement>) => {
+        if (!onOpenThread) return;
+        if (e.key !== "Enter" && e.key !== " ") return;
+        if (shouldIgnorePostCardClick(e.target)) return;
+        e.preventDefault();
+        onOpenThread(event);
+      },
+      [onOpenThread, event]
+    );
 
     const handleReplyFormSubmit = useCallback(
       (e: React.FormEvent) => {
@@ -599,9 +673,16 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
         data-testid="profile-post-item"
         data-post-id={event.id.toLowerCase()}
         data-focused={highlighted ? "true" : undefined}
-        className={`rounded-xl glass-card p-3 flex flex-col gap-2 text-xs transition-colors duration-200 [contain:layout_style] ${
-          highlighted ? "ring-2 ring-violet-400/80 bg-violet-500/15" : ""
-        }`}
+        role={onOpenThread ? "link" : undefined}
+        tabIndex={onOpenThread ? 0 : undefined}
+        aria-label={onOpenThread ? "Open thread" : undefined}
+        onClick={onOpenThread ? handleArticleClick : undefined}
+        onKeyDown={onOpenThread ? handleArticleKeyDown : undefined}
+        className={`rounded-xl glass-card p-3 flex flex-col gap-2 text-xs transition-colors duration-150 [contain:layout_style] ${
+          onOpenThread
+            ? "cursor-pointer hover:border-slate-500/70 hover:bg-slate-800/45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400/70"
+            : ""
+        } ${highlighted ? "ring-2 ring-violet-400/80 bg-violet-500/15" : ""}`}
       >
         {contextBadge && (
           <div className="flex items-center gap-1.5 text-[10.5px] text-slate-400 -mb-0.5">
@@ -711,15 +792,14 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                 Reply
               </span>
             )}
-            <a
-              href={irisUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <Link
+              to={threadPath}
+              onClick={() => primeKnownEvent(event)}
               className="hover:text-slate-200 transition-colors"
               title={new Date(event.created_at * 1000).toLocaleString()}
             >
               {timeLabel}
-            </a>
+            </Link>
             <a
               href={irisUrl}
               target="_blank"
@@ -775,6 +855,17 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                   );
                 }
                 if (seg.type === "event-ref") {
+                  if (/^(?:note1|nevent1)/i.test(seg.bech32)) {
+                    return (
+                      <Link
+                        key={i}
+                        to={`/${seg.bech32}`}
+                        className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md bg-slate-800/75 border border-slate-700/70 text-[11px] text-violet-300 hover:text-violet-200 hover:border-violet-400/50 transition-colors"
+                      >
+                        {seg.label}
+                      </Link>
+                    );
+                  }
                   return (
                     <a
                       key={i}
@@ -999,6 +1090,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     event={reply}
                     author={resolveReplyAuthor?.(reply.pubkey.toLowerCase())}
                     onOpenMedia={onOpenMedia}
+                    onOpenThread={onOpenThread}
                   />
                 ))}
                 {!showAllReplies && sortedReplies.length > INITIAL_VISIBLE_REPLIES && (
@@ -1140,6 +1232,7 @@ interface UserPostsFeedProps {
   onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
   onOpenMedia?: (items: MediaModalItem[], index: number) => void;
   onOpenZap?: (target: ZapModalTarget) => void;
+  onOpenThread?: (event: NostrEvent) => void;
   lastPaidZap?: { noteId: string; amountSats: number; seq: number } | null;
   onRequireSignIn?: () => void;
 }
@@ -1156,6 +1249,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   onReplyPost,
   onOpenMedia,
   onOpenZap,
+  onOpenThread,
   lastPaidZap = null,
   onRequireSignIn,
 }) => {
@@ -1180,6 +1274,13 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   const [resolvingTargets, setResolvingTargets] = useState(false);
   const [targetVersion, setTargetVersion] = useState(0);
   const [engagementVersion, setEngagementVersion] = useState(0);
+  useEffect(() => {
+    const onUpdate = () => setEngagementVersion((v) => v + 1);
+    engagementListeners.add(onUpdate);
+    return () => {
+      engagementListeners.delete(onUpdate);
+    };
+  }, []);
   const appSettings = useAppSettings();
   const [graphReady, setGraphReady] = useState(() => graphClient.getStatus().ready);
   const [graphRoot, setGraphRoot] = useState(() => graphClient.getStatus().root);
@@ -2360,6 +2461,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
                       onZap={handleZapAction}
                       onSubmitReply={handleSubmitReply}
                       onOpenMedia={onOpenMedia}
+                      onOpenThread={onOpenThread}
                       onRequireSignIn={onRequireSignIn}
                       highlighted={highlightedId !== null && noteId === highlightedId}
                     />
