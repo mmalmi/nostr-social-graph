@@ -24,6 +24,7 @@ import {
   buildIrisNoteUrl,
   eventHasMedia,
   extractEmbeddedRepostEvent,
+  extractEngagementActorPubkey,
   extractImetaMedia,
   extractReactionDisplay,
   extractReferencedEventId,
@@ -37,6 +38,7 @@ import {
   type NoteEngagementSummary,
   type ReactionDisplay,
 } from "../utils/noteParser";
+import { useAppSettings } from "../utils/settings";
 import { graphClient } from "../worker/graphClient";
 
 const INITIAL_NOTES_PAGE_SIZE = 20;
@@ -125,6 +127,32 @@ const targetEventCache = new Map<string, NostrEvent>();
 const engagementCache = new Map<string, NoteEngagementSummary>();
 const queriedEngagementIds = new Set<string>();
 const queriedThreadReplyIds = new Set<string>();
+let activeEngagementScopeKey = "";
+
+function resetEngagementCachesForScope(scopeKey: string): void {
+  if (scopeKey === activeEngagementScopeKey) return;
+  activeEngagementScopeKey = scopeKey;
+  engagementCache.clear();
+  queriedEngagementIds.clear();
+  queriedThreadReplyIds.clear();
+}
+
+async function summarizeSocialGraphEngagements(
+  noteIds: readonly string[],
+  rawEvents: readonly NostrEvent[],
+  viewerPubKey: string | null
+): Promise<Map<string, NoteEngagementSummary>> {
+  if (rawEvents.length === 0) {
+    return summarizeNoteEngagements(noteIds, rawEvents, viewerPubKey, () => false);
+  }
+  const actors: string[] = [];
+  for (const ev of rawEvents) {
+    const actor = extractEngagementActorPubkey(ev);
+    if (actor) actors.push(actor);
+  }
+  const allowed = await graphClient.filterSocialGraphPubKeys(actors);
+  return summarizeNoteEngagements(noteIds, rawEvents, viewerPubKey, (pk) => allowed.has(pk));
+}
 
 function rememberBoundedId(set: Set<string>, id: string, limit: number): void {
   if (!set.has(id) && set.size >= limit) {
@@ -989,6 +1017,33 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   const [resolvingTargets, setResolvingTargets] = useState(false);
   const [targetVersion, setTargetVersion] = useState(0);
   const [engagementVersion, setEngagementVersion] = useState(0);
+  const appSettings = useAppSettings();
+  const [graphReady, setGraphReady] = useState(() => graphClient.getStatus().ready);
+  const [graphRoot, setGraphRoot] = useState(() => graphClient.getStatus().root);
+  const [graphTier, setGraphTier] = useState(() => graphClient.getStatus().datasetTier);
+  useEffect(() => {
+    const cur = graphClient.getStatus();
+    setGraphReady(cur.ready);
+    setGraphRoot(cur.root);
+    setGraphTier(cur.datasetTier);
+    return graphClient.subscribe((status) => {
+      setGraphReady((prev) => (prev === status.ready ? prev : status.ready));
+      setGraphRoot((prev) => (prev === status.root ? prev : status.root));
+      setGraphTier((prev) => (prev === status.datasetTier ? prev : status.datasetTier));
+    });
+  }, []);
+  const engagementScopeKey = `${graphReady ? 1 : 0}:${graphRoot.toLowerCase()}:${graphTier}:${appSettings.showOvermuted ? 1 : 0}`;
+  const engagementScopeRef = useRef(engagementScopeKey);
+  engagementScopeRef.current = engagementScopeKey;
+
+  useEffect(() => {
+    if (engagementScopeKey === activeEngagementScopeKey) return;
+    resetEngagementCachesForScope(engagementScopeKey);
+    for (const req of engagementFetchesRef.current) req.cancel();
+    engagementFetchesRef.current = [];
+    setLoadingReplyIds(new Set());
+    setEngagementVersion((v) => v + 1);
+  }, [engagementScopeKey]);
   const [openReplyIds, setOpenReplyIds] = useState<Set<string>>(() => new Set());
   const openReplyIdsRef = useRef<Set<string>>(new Set());
   const [loadingReplyIds, setLoadingReplyIds] = useState<Set<string>>(() => new Set());
@@ -1527,8 +1582,10 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     return items;
   }, [activeTab, buckets, targetVersion, pinnedForeignEvent, focusedPost, youPubKey]);
 
-  // Batch-fetch engagement stats (replies, reposts, reactions, zaps) for visible posts
+  // Batch-fetch social-graph-filtered engagement stats (replies, reposts, reactions, zaps) for visible posts
   useEffect(() => {
+    if (!graphReady) return;
+    resetEngagementCachesForScope(engagementScopeKey);
     const unqueried: string[] = [];
     for (const item of visibleItems) {
       const id = item.event.id.toLowerCase();
@@ -1540,15 +1597,20 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     if (unqueried.length === 0) return;
 
     const myGen = profileGenRef.current;
+    const myScope = engagementScopeKey;
     for (let i = 0; i < unqueried.length; i += ENGAGEMENT_BATCH_SIZE) {
       const chunk = unqueried.slice(i, i + ENGAGEMENT_BATCH_SIZE);
       const applyBatch = (rawEvents: NostrEvent[]) => {
-        if (myGen !== profileGenRef.current) return;
-        const summaries = summarizeNoteEngagements(chunk, rawEvents, normalizedViewer);
-        for (const [noteId, summary] of summaries) {
-          upsertCachedEngagement(noteId, summary);
-        }
-        setEngagementVersion((v) => v + 1);
+        void summarizeSocialGraphEngagements(chunk, rawEvents, normalizedViewer).then(
+          (summaries) => {
+            if (myGen !== profileGenRef.current || myScope !== engagementScopeRef.current) return;
+            for (const [noteId, summary] of summaries) {
+              upsertCachedEngagement(noteId, summary);
+            }
+            setEngagementVersion((v) => v + 1);
+          },
+          () => {}
+        );
       };
       const req = fetchNoteEngagementEvents(chunk, {
         timeoutMs: 3_500,
@@ -1560,7 +1622,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         engagementFetchesRef.current = engagementFetchesRef.current.filter((r) => r !== req);
       });
     }
-  }, [visibleItems, normalizedViewer]);
+  }, [visibleItems, normalizedViewer, engagementScopeKey, graphReady]);
 
   // Resolve social-graph distance & profile metadata for non-owner post & open-reply authors
   useEffect(() => {
@@ -1683,50 +1745,61 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     }
   }, [focusedPost, normalizedPubKey, visibleItems]);
 
-  const handleToggleReplies = useCallback(
-    (targetEvent: NostrEvent) => {
-      const noteId = targetEvent.id.toLowerCase();
-      const opening = !openReplyIdsRef.current.has(noteId);
-      const nextOpen = new Set(openReplyIdsRef.current);
-      if (opening) nextOpen.add(noteId);
-      else nextOpen.delete(noteId);
-      openReplyIdsRef.current = nextOpen;
-      setOpenReplyIds(nextOpen);
+  const handleToggleReplies = useCallback((targetEvent: NostrEvent) => {
+    const noteId = targetEvent.id.toLowerCase();
+    const opening = !openReplyIdsRef.current.has(noteId);
+    const nextOpen = new Set(openReplyIdsRef.current);
+    if (opening) nextOpen.add(noteId);
+    else nextOpen.delete(noteId);
+    openReplyIdsRef.current = nextOpen;
+    setOpenReplyIds(nextOpen);
+  }, []);
 
-      if (opening && !queriedThreadReplyIds.has(noteId)) {
-        rememberBoundedId(queriedThreadReplyIds, noteId, MAX_QUERIED_ENGAGEMENTS);
-        const myGen = profileGenRef.current;
-        setLoadingReplyIds((prev) => new Set(prev).add(noteId));
-        const applyReplies = (rawEvents: NostrEvent[]) => {
-          if (myGen !== profileGenRef.current) return;
-          const summary = summarizeNoteEngagements([noteId], rawEvents, normalizedViewer).get(noteId);
-          if (summary) {
-            upsertCachedEngagement(noteId, summary);
-            setEngagementVersion((v) => v + 1);
-          }
-        };
-        const req = fetchNoteEngagementEvents([noteId], {
-          kinds: [1, 1111],
-          limit: 40,
-          timeoutMs: 3_000,
-          onUpdate: applyReplies,
-        });
-        engagementFetchesRef.current.push(req);
-        void req.promise.then((rawEvents) => {
-          applyReplies(rawEvents);
-          engagementFetchesRef.current = engagementFetchesRef.current.filter((r) => r !== req);
-          if (myGen === profileGenRef.current) {
-            setLoadingReplyIds((prev) => {
-              const next = new Set(prev);
-              next.delete(noteId);
-              return next;
-            });
-          }
-        });
-      }
-    },
-    [normalizedViewer]
-  );
+  // Fetch social-graph-filtered thread replies whenever a reply drawer is open & unqueried
+  useEffect(() => {
+    if (!graphReady || openReplyIds.size === 0) return;
+    resetEngagementCachesForScope(engagementScopeKey);
+    const myGen = profileGenRef.current;
+    const myScope = engagementScopeKey;
+    for (const noteId of openReplyIds) {
+      if (queriedThreadReplyIds.has(noteId)) continue;
+      rememberBoundedId(queriedThreadReplyIds, noteId, MAX_QUERIED_ENGAGEMENTS);
+      setLoadingReplyIds((prev) => new Set(prev).add(noteId));
+      const applyReplies = (rawEvents: NostrEvent[]) => {
+        return summarizeSocialGraphEngagements([noteId], rawEvents, normalizedViewer).then(
+          (summaries) => {
+            if (myGen !== profileGenRef.current || myScope !== engagementScopeRef.current) return;
+            const summary = summaries.get(noteId);
+            if (summary) {
+              upsertCachedEngagement(noteId, summary);
+              setEngagementVersion((v) => v + 1);
+            }
+          },
+          () => {}
+        );
+      };
+      const req = fetchNoteEngagementEvents([noteId], {
+        kinds: [1, 1111],
+        limit: 100,
+        timeoutMs: 3_000,
+        onUpdate: (rawEvents) => {
+          void applyReplies(rawEvents);
+        },
+      });
+      engagementFetchesRef.current.push(req);
+      void req.promise.then(async (rawEvents) => {
+        await applyReplies(rawEvents);
+        engagementFetchesRef.current = engagementFetchesRef.current.filter((r) => r !== req);
+        if (myGen === profileGenRef.current && myScope === engagementScopeRef.current) {
+          setLoadingReplyIds((prev) => {
+            const next = new Set(prev);
+            next.delete(noteId);
+            return next;
+          });
+        }
+      });
+    }
+  }, [openReplyIds, normalizedViewer, engagementScopeKey, graphReady]);
 
   const handleLikeAction = useCallback(
     (targetEvent: NostrEvent, content = "+", emojiTag?: string[]) => {

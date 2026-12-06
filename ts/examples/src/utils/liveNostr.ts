@@ -938,7 +938,7 @@ export function fetchNoteEngagementEvents(
         const timeoutMs = options?.timeoutMs ?? 3_500;
         const limit = Math.max(
           20,
-          Math.min(500, options?.limit ?? uniqueIds.length * 30)
+          Math.min(500, options?.limit ?? uniqueIds.length * 50)
         );
         const { runtime, release } = await acquireLiveRuntime({
           relays: options?.relays,

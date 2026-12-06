@@ -1129,6 +1129,19 @@ export class CompactSocialGraph {
     return id === -1 ? 1000 : this.getDistanceById(id);
   }
 
+  /**
+   * Whether `pubkey` belongs to the current root's social graph within `maxDistance`
+   * (and is not muted/overmuted unless `includeOvermuted` is enabled).
+   */
+  isInSocialGraph(pubkey: string, maxDistance = 5): boolean {
+    const id = this.idOf(pubkey);
+    if (id === -1) return false;
+    const dist = this.getDistanceById(id);
+    if (dist < 0 || dist >= 1000 || dist > maxDistance) return false;
+    if (!this.includeOvermuted && this.isOvermutedById(id)) return false;
+    return true;
+  }
+
   followingCountById(id: number): number {
     if (id < 0) return 0;
     const over = this.followOverlay.size > 0 ? this.followOverlay.get(id) : undefined;

@@ -928,6 +928,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         self.postMessage({ id: req.id, ok: true, result: graph.getFollowingPubKeys(req.pubKey) });
         break;
       }
+      case "filterSocialGraphPubKeys": {
+        const maxDistance = req.maxDistance ?? 5;
+        const allowed: string[] = [];
+        for (const rawPk of req.pubKeys) {
+          const pk = rawPk.toLowerCase();
+          if (graph.isInSocialGraph(pk, maxDistance)) {
+            allowed.push(pk);
+          }
+        }
+        self.postMessage({ id: req.id, ok: true, result: allowed });
+        break;
+      }
       case "recalculateDistances": {
         lastBfsMs = graph.recalculateDistances();
         versionCounter++;

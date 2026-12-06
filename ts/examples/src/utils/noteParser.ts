@@ -590,13 +590,30 @@ function extractZapSenderPubkey(ev: Pick<EngagementNostrEvent, "tags">): string 
 }
 
 /**
+ * Extract the human actor pubkey for an engagement event (for kind 9735 zap receipts,
+ * uses the zap sender pubkey rather than the LNURL provider pubkey).
+ */
+export function extractEngagementActorPubkey(
+  ev: Pick<EngagementNostrEvent, "kind" | "pubkey" | "tags">
+): string | null {
+  if (ev.kind === 9735) {
+    return extractZapSenderPubkey(ev);
+  }
+  const author = ev.pubkey?.trim().toLowerCase();
+  return author && HEX_64.test(author) ? author : null;
+}
+
+/**
  * Summarize raw Nostr interaction events (kinds 1, 6, 7, 16, 1111, 9735) into per-note
  * engagement counts & reply lists, matching iris-social's deduplication rules.
+ * When `isAuthorAllowed` is provided, excludes events from actors outside the allowed set
+ * (always keeping the signed-in `viewerPubkey` so local actions remain visible).
  */
 export function summarizeNoteEngagements(
   targetNoteIds: readonly string[],
   events: readonly EngagementNostrEvent[],
-  viewerPubkey?: string | null
+  viewerPubkey?: string | null,
+  isAuthorAllowed?: ((pubKey: string) => boolean) | null
 ): Map<string, NoteEngagementSummary> {
   const wanted = new Set(
     targetNoteIds.map((id) => id.trim().toLowerCase()).filter((id) => HEX_64.test(id))
@@ -620,12 +637,20 @@ export function summarizeNoteEngagements(
     });
   }
 
+  const allowsActor = (actor: string | null): boolean => {
+    if (!isAuthorAllowed) return true;
+    if (!actor) return false;
+    if (viewer && actor === viewer) return true;
+    return isAuthorAllowed(actor);
+  };
+
   for (const ev of events) {
     const eid = ev.id?.toLowerCase();
     const author = ev.pubkey?.toLowerCase();
     if (!eid || !author) continue;
 
     if (ev.kind === 1 || ev.kind === 1111) {
+      if (!allowsActor(author)) continue;
       const parentId = getDirectReplyTargetId(ev.tags);
       if (!parentId) continue;
       const acc = accByNote.get(parentId);
@@ -633,6 +658,7 @@ export function summarizeNoteEngagements(
         acc.repliesById.set(eid, ev);
       }
     } else if (ev.kind === 7) {
+      if (!allowsActor(author)) continue;
       if (ev.content.trim() === "-") continue;
       const targetId = extractReferencedEventId(ev.tags);
       if (!targetId) continue;
@@ -647,11 +673,14 @@ export function summarizeNoteEngagements(
         acc.reactionsByAuthor.set(author, ev);
       }
     } else if (ev.kind === 6 || ev.kind === 16) {
+      if (!allowsActor(author)) continue;
       const targetId = extractReferencedEventId(ev.tags);
       if (!targetId) continue;
       const acc = accByNote.get(targetId);
       if (acc) acc.repostAuthors.add(author);
     } else if (ev.kind === 9735) {
+      const sender = extractZapSenderPubkey(ev);
+      if (!allowsActor(sender)) continue;
       const targetId = extractReferencedEventId(ev.tags);
       if (!targetId) continue;
       const acc = accByNote.get(targetId);
@@ -660,7 +689,7 @@ export function summarizeNoteEngagements(
       const sats = bolt11 ? parseBolt11Sats(bolt11) : 0;
       const key = bolt11 ? bolt11.toLowerCase() : eid;
       if (!acc.zapsByKey.has(key)) {
-        acc.zapsByKey.set(key, { sats, sender: extractZapSenderPubkey(ev) });
+        acc.zapsByKey.set(key, { sats, sender });
       }
     }
   }

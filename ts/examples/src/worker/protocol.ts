@@ -142,6 +142,7 @@ export type WorkerRequest =
   | { id: number; type: "upsertProfile"; profile: ProfileEntry }
   | { id: number; type: "getTopProfiles"; ranking: TopProfileRanking; limit: number }
   | { id: number; type: "getFollowingPubKeys"; pubKey: string }
+  | { id: number; type: "filterSocialGraphPubKeys"; pubKeys: string[]; maxDistance?: number }
   | { id: number; type: "recalculateDistances" }
   | { id: number; type: "clearCache" }
   | { id: number; type: "cancelDownload" };

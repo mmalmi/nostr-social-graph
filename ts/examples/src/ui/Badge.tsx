@@ -19,25 +19,22 @@ export const DistancePill: React.FC<{
   followedByFriendsCount?: number;
   testId?: string;
   className?: string;
-}> = React.memo(({ distance, followedByFriendsCount = 0, testId, className = "" }) => (
-  <span
-    data-testid={testId}
-    title={formatDistanceTooltip(distance, followedByFriendsCount)}
-    className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200 tabular-nums ${className}`}
-  >
-    {distance < 1000 ? (
-      <>
-        <span
-          className="inline-block w-1.5 h-1.5 rounded-full"
-          style={{ backgroundColor: DISTANCE_PALETTE_CSS[Math.min(distance, 5)] }}
-        />
-        {distance}°
-      </>
-    ) : (
-      <span className="text-slate-400">∞</span>
-    )}
-  </span>
-));
+}> = React.memo(({ distance, followedByFriendsCount = 0, testId, className = "" }) => {
+  if (distance < 0 || distance >= 1000) return null;
+  return (
+    <span
+      data-testid={testId}
+      title={formatDistanceTooltip(distance, followedByFriendsCount)}
+      className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200 tabular-nums ${className}`}
+    >
+      <span
+        className="inline-block w-1.5 h-1.5 rounded-full"
+        style={{ backgroundColor: DISTANCE_PALETTE_CSS[Math.min(distance, 5)] }}
+      />
+      {distance}°
+    </span>
+  );
+});
 
 export const Badge: React.FC<{
   distance?: number;

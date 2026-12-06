@@ -28,12 +28,16 @@ import {
 } from "../examples/src/utils/hoverHighlight";
 import { LiveWhisperThrottle } from "../examples/src/utils/liveWhisperThrottle";
 import { buildMediaModalSlides, wrapMediaIndex } from "../examples/src/ui/MediaModal";
+import { DistancePill } from "../examples/src/ui/Badge";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   buildReactionEventDraft,
   buildReplyEventDraft,
   buildRepostEventDraft,
   eventHasMedia,
   extractEmbeddedRepostEvent,
+  extractEngagementActorPubkey,
   extractImetaMedia,
   extractReactionDisplay,
   extractReferencedEventId,
@@ -976,5 +980,152 @@ describe("MediaModal carousel helpers", () => {
       [-1, 2],
       [1, 1],
     ]);
+  });
+});
+
+describe("Social-graph engagement filtering & DistancePill", () => {
+  it("CompactSocialGraph.isInSocialGraph excludes unconnected, muted, overmuted, and beyond-maxDistance users", () => {
+    const root = pk(1);
+    const friend = pk(2);
+    const fof = pk(3);
+    const muted = pk(4);
+    const stranger = pk(5);
+    const g = CompactSocialGraph.empty(root);
+    g.applyEvents([
+      { kind: 3, pubkey: root, created_at: 100, tags: [["p", friend]] },
+      { kind: 3, pubkey: friend, created_at: 101, tags: [["p", fof]] },
+      { kind: 10000, pubkey: root, created_at: 102, tags: [["p", muted]] },
+    ]);
+
+    expect(g.isInSocialGraph(root)).toBe(true);
+    expect(g.isInSocialGraph(friend)).toBe(true);
+    expect(g.isInSocialGraph(fof)).toBe(true);
+    expect(g.isInSocialGraph(fof, 1)).toBe(false);
+    expect(g.isInSocialGraph(muted)).toBe(false);
+    expect(g.isInSocialGraph(stranger)).toBe(false);
+
+    // Enabling includeOvermuted allows muted users when explicitly opted in, never strangers
+    g.setIncludeOvermuted(true);
+    expect(g.isInSocialGraph(stranger)).toBe(false);
+  });
+
+  it("summarizeNoteEngagements drops spam replies, reactions, reposts, and zaps from outside the social graph", () => {
+    const noteId = pk(90);
+    const trusted = pk(10);
+    const spammer = pk(11);
+    const viewer = pk(12);
+    const lnurlProvider = pk(99);
+    const allowed = new Set([trusted]);
+
+    const rawEvents = [
+      {
+        id: pk(101),
+        pubkey: trusted,
+        kind: 1,
+        created_at: 100,
+        content: "Great point!",
+        tags: [["e", noteId, "", "root"]],
+        sig: "",
+      },
+      {
+        id: pk(102),
+        pubkey: spammer,
+        kind: 1,
+        created_at: 101,
+        content: "FREE ETH GIVEAWAY click here",
+        tags: [["e", noteId, "", "root"]],
+        sig: "",
+      },
+      {
+        id: pk(103),
+        pubkey: trusted,
+        kind: 7,
+        created_at: 102,
+        content: "🔥",
+        tags: [["e", noteId]],
+        sig: "",
+      },
+      {
+        id: pk(104),
+        pubkey: spammer,
+        kind: 7,
+        created_at: 103,
+        content: "+",
+        tags: [["e", noteId]],
+        sig: "",
+      },
+      {
+        id: pk(105),
+        pubkey: spammer,
+        kind: 6,
+        created_at: 104,
+        content: "",
+        tags: [["e", noteId]],
+        sig: "",
+      },
+      {
+        id: pk(106),
+        pubkey: viewer,
+        kind: 7,
+        created_at: 105,
+        content: "🤙",
+        tags: [["e", noteId]],
+        sig: "",
+      },
+      {
+        id: pk(107),
+        pubkey: lnurlProvider,
+        kind: 9735,
+        created_at: 106,
+        content: "",
+        tags: [
+          ["e", noteId],
+          ["P", spammer],
+          ["bolt11", "lnbc100n1p0test"],
+        ],
+        sig: "",
+      },
+      {
+        id: pk(108),
+        pubkey: lnurlProvider,
+        kind: 9735,
+        created_at: 107,
+        content: "",
+        tags: [
+          ["e", noteId],
+          ["P", trusted],
+          ["bolt11", "lnbc100n1p0trusted"],
+        ],
+        sig: "",
+      },
+    ];
+
+    expect(extractEngagementActorPubkey(rawEvents[6])).toBe(spammer);
+    expect(extractEngagementActorPubkey(rawEvents[7])).toBe(trusted);
+
+    const summary = summarizeNoteEngagements(
+      [noteId],
+      rawEvents,
+      viewer,
+      (pkHex) => allowed.has(pkHex)
+    ).get(noteId)!;
+
+    expect(summary.replyCount).toBe(1);
+    expect(summary.replyEvents.map((e) => e.pubkey)).toEqual([trusted]);
+    expect(summary.reactionCount).toBe(2); // trusted + signed-in viewer, spammer excluded
+    expect(summary.reactionAuthors.sort()).toEqual([trusted, viewer].sort());
+    expect(summary.viewerReacted).toBe(true);
+    expect(summary.viewerReactionContent).toBe("🤙");
+    expect(summary.repostCount).toBe(0);
+    expect(summary.zapCount).toBe(1);
+  });
+
+  it("DistancePill hides unconnected users instead of showing an infinity icon", () => {
+    const unconnectedHtml = renderToStaticMarkup(React.createElement(DistancePill, { distance: 1000 }));
+    expect(unconnectedHtml).toBe("");
+    expect(unconnectedHtml).not.toContain("∞");
+
+    const connectedHtml = renderToStaticMarkup(React.createElement(DistancePill, { distance: 2 }));
+    expect(connectedHtml).toContain("2°");
   });
 });

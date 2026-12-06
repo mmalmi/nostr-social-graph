@@ -38,6 +38,7 @@ class GraphWorkerClient {
   private liveProfiles = new Map<string, ProfileEntry>();
   private summaryCache = new Map<string, ProfileSummary>();
   private firstRelationsCache = new Map<string, RelationsPage>();
+  private socialGraphMemberCache = new Map<string, boolean>();
   private cacheKeyPrefix = "";
   private currentStatus: GraphStatusSnapshot = {
     ready: false,
@@ -79,6 +80,7 @@ class GraphWorkerClient {
           this.cacheKeyPrefix = nextPrefix;
           this.summaryCache.clear();
           this.firstRelationsCache.clear();
+          this.socialGraphMemberCache.clear();
         }
         this.currentStatus = msg.status;
         for (const fn of this.listeners) fn(msg.status);
@@ -292,6 +294,57 @@ class GraphWorkerClient {
 
   getFollowingPubKeys(pubKey: string): Promise<string[]> {
     return this.call({ type: "getFollowingPubKeys", pubKey: pubKey.toLowerCase() });
+  }
+
+  /**
+   * Batch-filter pubkeys to those reachable in the current root's social graph
+   * (within `maxDistance`, excluding muted/overmuted unless `showOvermuted` is on).
+   */
+  async filterSocialGraphPubKeys(
+    pubKeys: readonly string[],
+    maxDistance = 5
+  ): Promise<Set<string>> {
+    const allowed = new Set<string>();
+    const unknown: string[] = [];
+    const seenUnknown = new Set<string>();
+    const prefix = this.cacheKeyPrefix;
+
+    for (const rawPk of pubKeys) {
+      const pk = rawPk?.trim().toLowerCase();
+      if (!pk) continue;
+      if (prefix) {
+        const cached = this.socialGraphMemberCache.get(`${prefix}:${maxDistance}:${pk}`);
+        if (cached !== undefined) {
+          if (cached) allowed.add(pk);
+          continue;
+        }
+      }
+      if (!seenUnknown.has(pk)) {
+        seenUnknown.add(pk);
+        unknown.push(pk);
+      }
+    }
+
+    if (unknown.length === 0) return allowed;
+
+    const acceptedList = await this.call<string[]>({
+      type: "filterSocialGraphPubKeys",
+      pubKeys: unknown,
+      maxDistance,
+    });
+    const acceptedSet = new Set(acceptedList);
+    for (const pk of acceptedSet) allowed.add(pk);
+
+    if (prefix && prefix === this.cacheKeyPrefix) {
+      for (const pk of unknown) {
+        if (this.socialGraphMemberCache.size >= 4096) {
+          const oldest = this.socialGraphMemberCache.keys().next().value;
+          if (oldest !== undefined) this.socialGraphMemberCache.delete(oldest);
+        }
+        this.socialGraphMemberCache.set(`${prefix}:${maxDistance}:${pk}`, acceptedSet.has(pk));
+      }
+    }
+    return allowed;
   }
 
   recalculateDistances(): Promise<GraphStatusSnapshot> {
