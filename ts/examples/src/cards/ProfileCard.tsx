@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as nip19 from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-pubsub";
 import { Avatar } from "../ui/Avatar";
+import MediaModal, { type MediaModalItem } from "../ui/MediaModal";
 import { UserName } from "../ui/UserName";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
 import { UserPostsFeed, type FocusedPostRequest } from "../ui/UserPostsFeed";
@@ -222,6 +223,9 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [followHovered, setFollowHovered] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [mediaModal, setMediaModal] = useState<{ items: MediaModalItem[]; index: number } | null>(
+    null
+  );
   const [shareMenuPos, setShareMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
   const shareMenuRef = useRef<HTMLDivElement | null>(null);
@@ -247,6 +251,23 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     setShareMenuOpen(false);
     setLinkCopied(false);
   }, [normalizedPubKey, isSignedInFollowing]);
+
+  useEffect(() => {
+    setMediaModal(null);
+  }, [normalizedPubKey]);
+
+  const handleOpenMedia = useCallback((items: MediaModalItem[], index: number) => {
+    if (items.length === 0) return;
+    setMediaModal({ items, index });
+  }, []);
+
+  const handleCloseMedia = useCallback(() => {
+    setMediaModal(null);
+  }, []);
+
+  const handleMediaIndexChange = useCallback((index: number) => {
+    setMediaModal((prev) => (prev ? { ...prev, index } : null));
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -365,16 +386,49 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         }
       >
         <div className="flex flex-row gap-3 items-center min-w-0">
-          <Avatar
-            width={48}
-            pubKey={cardPubKey}
-            name={displaySummary?.profile.name}
-            nip05={displaySummary?.profile.nip05}
-            picture={displaySummary?.profile.picture}
-            distance={displaySummary?.distance}
-            followedByFriendsCount={displaySummary?.followedByFriendsCount}
-            lookupIfMissing={displaySummary !== null}
-          />
+          {displaySummary?.profile.picture ? (
+            <button
+              type="button"
+              data-testid="profile-avatar-button"
+              aria-label="View profile photo"
+              title="View profile photo"
+              onClick={() =>
+                handleOpenMedia(
+                  [
+                    {
+                      kind: "image",
+                      url: displaySummary.profile.picture!,
+                      alt: displaySummary.profile.name || "Profile photo",
+                    },
+                  ],
+                  0
+                )
+              }
+              className="rounded-full p-0 border-0 bg-transparent shrink-0 cursor-zoom-in focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400"
+            >
+              <Avatar
+                width={48}
+                pubKey={cardPubKey}
+                name={displaySummary?.profile.name}
+                nip05={displaySummary?.profile.nip05}
+                picture={displaySummary?.profile.picture}
+                distance={displaySummary?.distance}
+                followedByFriendsCount={displaySummary?.followedByFriendsCount}
+                lookupIfMissing={displaySummary !== null}
+              />
+            </button>
+          ) : (
+            <Avatar
+              width={48}
+              pubKey={cardPubKey}
+              name={displaySummary?.profile.name}
+              nip05={displaySummary?.profile.nip05}
+              picture={displaySummary?.profile.picture}
+              distance={displaySummary?.distance}
+              followedByFriendsCount={displaySummary?.followedByFriendsCount}
+              lookupIfMissing={displaySummary !== null}
+            />
+          )}
           <div className="min-w-0">
             <div className="text-base sm:text-lg truncate">
               <UserName
@@ -798,9 +852,18 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         onLikePost={onLikePost}
         onRepostPost={onRepostPost}
         onReplyPost={onReplyPost}
+        onOpenMedia={handleOpenMedia}
         onRequireSignIn={onRequireSignIn}
       />
       </div>
+
+      <MediaModal
+        open={mediaModal !== null}
+        items={mediaModal?.items ?? []}
+        index={mediaModal?.index ?? 0}
+        onClose={handleCloseMedia}
+        onIndexChange={handleMediaIndexChange}
+      />
 
       {shareMenuOpen &&
         canNativeShare &&

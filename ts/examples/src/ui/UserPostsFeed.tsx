@@ -5,6 +5,7 @@ import type { NostrEvent } from "nostr-pubsub";
 import { Avatar } from "./Avatar";
 import { DistancePill } from "./Badge";
 import { CustomEmoji, ReactionGlyph } from "./CustomEmoji";
+import type { MediaModalItem } from "./MediaModal";
 import { NoteEngagementBar } from "./NoteEngagementBar";
 import ProxyImg from "./ProxyImg";
 import { UserName } from "./UserName";
@@ -200,8 +201,13 @@ function mergeSortedEvents(existing: NostrEvent[], incoming: NostrEvent[]): Nost
 const ReplyMiniItem: React.FC<{
   event: EngagementNostrEvent;
   author?: PostAuthorMeta;
-}> = React.memo(({ event, author }) => {
+  onOpenMedia?: (items: MediaModalItem[], index: number) => void;
+}> = React.memo(({ event, author, onOpenMedia }) => {
   const parsed = useMemo(() => parseNoteContent(event.content, event.tags), [event.content, event.tags]);
+  const replyMedia = useMemo(
+    () => mergeNoteMedia(parsed.media, extractImetaMedia(event.tags)),
+    [parsed.media, event.tags]
+  );
   const irisUrl = useMemo(() => buildIrisNoteUrl(event), [event.id, event.pubkey, event.kind]);
   const timeLabel = useMemo(() => formatRelativeNoteTime(event.created_at), [event.created_at]);
   const authorPubKey = event.pubkey.toLowerCase();
@@ -318,6 +324,78 @@ const ReplyMiniItem: React.FC<{
           })}
         </div>
       )}
+      {replyMedia.length > 0 && (
+        <div
+          className={`grid gap-1.5 pl-6 ${replyMedia.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}
+        >
+          {replyMedia.map((item, idx) =>
+            item.kind === "image" ? (
+              onOpenMedia ? (
+                <button
+                  key={item.url}
+                  type="button"
+                  data-testid="reply-media-image"
+                  aria-label="Open image"
+                  onClick={() => onOpenMedia(replyMedia, idx)}
+                  className="block w-full overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-zoom-in p-0 text-left"
+                >
+                  <ProxyImg
+                    src={item.url}
+                    width={240}
+                    square={false}
+                    alt=""
+                    className="w-full max-h-36 object-cover block"
+                  />
+                </button>
+              ) : (
+                <a
+                  key={item.url}
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
+                >
+                  <ProxyImg
+                    src={item.url}
+                    width={240}
+                    square={false}
+                    alt=""
+                    className="w-full max-h-36 object-cover block"
+                  />
+                </a>
+              )
+            ) : (
+              <div key={item.url} className="relative">
+                <video
+                  src={item.url}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full max-h-36 rounded-lg bg-black/50 border border-slate-700/50"
+                />
+                {onOpenMedia && (
+                  <button
+                    type="button"
+                    data-testid="reply-media-video-expand"
+                    aria-label="Open video in media viewer"
+                    title="Open in media viewer"
+                    onClick={(e) => {
+                      const vid = e.currentTarget.parentElement?.querySelector("video");
+                      vid?.pause();
+                      onOpenMedia(replyMedia, idx);
+                    }}
+                    className="absolute top-1.5 right-1.5 inline-flex items-center justify-center w-6 h-6 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 transition-colors cursor-pointer"
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
+                      <path d="M13.28 7.78l3.22-3.22v2.69a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.69l-3.22 3.22a.75.75 0 001.06 1.06zM2 17.25v-4.5a.75.75 0 011.5 0v2.69l3.22-3.22a.75.75 0 011.06 1.06L4.56 16.5h2.69a.75.75 0 010 1.5h-4.5a.747.747 0 01-.75-.75z" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            )
+          )}
+        </div>
+      )}
     </div>
   );
 });
@@ -345,6 +423,7 @@ interface UserPostItemProps {
   onLike: (event: NostrEvent, content?: string, emojiTag?: string[]) => void;
   onRepost: (event: NostrEvent) => void;
   onSubmitReply: (event: NostrEvent, content: string) => Promise<void>;
+  onOpenMedia?: (items: MediaModalItem[], index: number) => void;
   onRequireSignIn?: () => void;
 }
 
@@ -364,6 +443,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
     onLike,
     onRepost,
     onSubmitReply,
+    onOpenMedia,
     onRequireSignIn,
   }) => {
     const [expanded, setExpanded] = useState(highlighted);
@@ -690,32 +770,70 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
 
         {media.length > 0 && (
           <div className={`grid gap-1.5 ${media.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
-            {media.map((item) =>
+            {media.map((item, idx) =>
               item.kind === "image" ? (
-                <a
-                  key={item.url}
-                  href={item.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
-                >
-                  <ProxyImg
-                    src={item.url}
-                    width={320}
-                    square={false}
-                    alt=""
-                    className="w-full max-h-52 object-cover block"
-                  />
-                </a>
+                onOpenMedia ? (
+                  <button
+                    key={item.url}
+                    type="button"
+                    data-testid="post-media-image"
+                    aria-label="Open image"
+                    onClick={() => onOpenMedia(media, idx)}
+                    className="block w-full overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-zoom-in p-0 text-left hover:border-slate-500/70 transition-colors"
+                  >
+                    <ProxyImg
+                      src={item.url}
+                      width={320}
+                      square={false}
+                      alt=""
+                      className="w-full max-h-52 object-cover block"
+                    />
+                  </button>
+                ) : (
+                  <a
+                    key={item.url}
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
+                  >
+                    <ProxyImg
+                      src={item.url}
+                      width={320}
+                      square={false}
+                      alt=""
+                      className="w-full max-h-52 object-cover block"
+                    />
+                  </a>
+                )
               ) : (
-                <video
-                  key={item.url}
-                  src={item.url}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-52 rounded-lg bg-black/50 border border-slate-700/50"
-                />
+                <div key={item.url} className="relative">
+                  <video
+                    src={item.url}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-52 rounded-lg bg-black/50 border border-slate-700/50"
+                  />
+                  {onOpenMedia && (
+                    <button
+                      type="button"
+                      data-testid="post-media-video-expand"
+                      aria-label="Open video in media viewer"
+                      title="Open in media viewer"
+                      onClick={(e) => {
+                        const vid = e.currentTarget.parentElement?.querySelector("video");
+                        vid?.pause();
+                        onOpenMedia(media, idx);
+                      }}
+                      className="absolute top-2 right-2 inline-flex items-center justify-center w-7 h-7 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 transition-colors cursor-pointer"
+                    >
+                      <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
+                        <path d="M13.28 7.78l3.22-3.22v2.69a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.69l-3.22 3.22a.75.75 0 001.06 1.06zM2 17.25v-4.5a.75.75 0 011.5 0v2.69l3.22-3.22a.75.75 0 011.06 1.06L4.56 16.5h2.69a.75.75 0 010 1.5h-4.5a.747.747 0 01-.75-.75z" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
               )
             )}
           </div>
@@ -792,6 +910,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     key={reply.id}
                     event={reply}
                     author={resolveReplyAuthor?.(reply.pubkey.toLowerCase())}
+                    onOpenMedia={onOpenMedia}
                   />
                 ))}
                 {!showAllReplies && sortedReplies.length > INITIAL_VISIBLE_REPLIES && (
@@ -832,6 +951,7 @@ interface UserPostsFeedProps {
   ) => Promise<NostrEvent | null>;
   onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
   onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
+  onOpenMedia?: (items: MediaModalItem[], index: number) => void;
   onRequireSignIn?: () => void;
 }
 
@@ -845,6 +965,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   onLikePost,
   onRepostPost,
   onReplyPost,
+  onOpenMedia,
   onRequireSignIn,
 }) => {
   const normalizedPubKey = pubKey.toLowerCase();
@@ -1814,6 +1935,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
                 onLike={handleLikeAction}
                 onRepost={handleRepostAction}
                 onSubmitReply={handleSubmitReply}
+                onOpenMedia={onOpenMedia}
                 onRequireSignIn={onRequireSignIn}
                 highlighted={highlightedId !== null && noteId === highlightedId}
               />

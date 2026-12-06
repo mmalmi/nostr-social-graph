@@ -12,6 +12,8 @@ type Props = {
   onClick?: (ev: MouseEvent) => void;
   alt?: string;
   hideBroken?: boolean;
+  loading?: "lazy" | "eager";
+  draggable?: boolean;
 };
 
 function resolveStrictProxyUrl(
@@ -71,8 +73,9 @@ const ProxyImg: React.FC<Props> = React.memo((props) => {
   return (
     <img
       src={src}
-      loading="lazy"
+      loading={props.loading ?? "lazy"}
       decoding="async"
+      draggable={props.draggable}
       referrerPolicy="no-referrer"
       onError={handleError}
       onLoad={props.onLoad}

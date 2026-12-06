@@ -27,6 +27,7 @@ import {
   subscribeHoveredGraphUser,
 } from "../examples/src/utils/hoverHighlight";
 import { LiveWhisperThrottle } from "../examples/src/utils/liveWhisperThrottle";
+import { buildMediaModalSlides, wrapMediaIndex } from "../examples/src/ui/MediaModal";
 import {
   buildReactionEventDraft,
   buildReplyEventDraft,
@@ -939,5 +940,41 @@ describe("CompactSocialGraph list diffs & NIP-30 custom emoji reactions", () => 
     expect(eng.viewerReactionContent).toBe(":shaka:");
     expect(eng.viewerReactionShortcode).toBe("shaka");
     expect(eng.viewerReactionEmojiUrl).toBe("https://cdn.example.com/shaka.png");
+  });
+});
+
+describe("MediaModal carousel helpers", () => {
+  it("wraps negative and overflow indices cleanly and builds active-first neighbor slides with unique keys", () => {
+    expect(wrapMediaIndex(0, 0)).toBe(0);
+    expect(wrapMediaIndex(-1, 3)).toBe(2);
+    expect(wrapMediaIndex(4, 3)).toBe(1);
+    expect(wrapMediaIndex(-4, 3)).toBe(2);
+
+    const single = [{ kind: "image" as const, url: "https://example.com/a.jpg" }];
+    expect(buildMediaModalSlides(0, single)).toHaveLength(1);
+    expect(buildMediaModalSlides(0, single)[0]?.position).toBe(0);
+
+    // 2-item loop: both neighbors resolve to the same URL, so keys must remain distinct
+    const pair = [
+      { kind: "image" as const, url: "https://example.com/a.jpg" },
+      { kind: "video" as const, url: "https://example.com/b.mp4" },
+    ];
+    const pairSlides = buildMediaModalSlides(0, pair);
+    expect(pairSlides.map((s) => s.position)).toEqual([0, -1, 1]);
+    expect(pairSlides.map((s) => s.index)).toEqual([0, 1, 1]);
+    expect(new Set(pairSlides.map((s) => s.key)).size).toBe(3);
+
+    // 3-item carousel keeps active slide first in DOM order
+    const triple = [
+      { kind: "image" as const, url: "https://example.com/a.jpg" },
+      { kind: "image" as const, url: "https://example.com/b.jpg" },
+      { kind: "video" as const, url: "https://example.com/c.mp4" },
+    ];
+    const tripleSlides = buildMediaModalSlides(0, triple);
+    expect(tripleSlides.map((s) => [s.position, s.index])).toEqual([
+      [0, 0],
+      [-1, 2],
+      [1, 1],
+    ]);
   });
 });
