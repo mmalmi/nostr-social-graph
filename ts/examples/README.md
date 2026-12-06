@@ -24,4 +24,16 @@ New index writes use versioned CHK keys. Upgrade readers before publishing an up
 To point the examples search at a hashtree index, set `VITE_PROFILE_SEARCH_INDEX=nhash1qqsgm4ex4d4dxgz39hj6q7t7ax7u4k57gp2zkjuxtfga7wpw6dy6xpg9yqu6y09zecw9hzettkaulu928dt58ndt0h2exw6qg5kxyrprucz0cukym2c` (and optionally `VITE_BLOSSOM_SERVERS=url1,url2`).
 To publish the profile search index to Blossom, run `BLOSSOM_NSEC=... pnpm publish-profile-index`.
 
+## Hashtree release
+
+To test, build, verify through a fresh native Iris Drive profile, and publish the web app to the `graph` Hashtree tree:
+
+```sh
+IRIS_NATIVE_RELEASE_GATE=/path/to/iris-apps/scripts/native-release-gate.mjs \
+  IRIS_DRIVE_BIN=/path/to/idrive \
+  pnpm run release:hashtree
+```
+
+Use `--dry-run` to preview the release plan without executing it.
+
 [Back to the overview](../../README.md)

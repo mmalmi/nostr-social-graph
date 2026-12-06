@@ -85,6 +85,7 @@
     "server": "tsx ./server/server",
     "examples": "cd examples && vite build && tsc",
     "examples-dev": "cd examples && vite && tsc",
+    "release:hashtree": "node ./scripts/release-hashtree.mjs",
     "e2e": "playwright test",
     "prepare-npm-release": "pnpm run snapshot:verify",
     "prepack": "pnpm run prepare-npm-release",

@@ -14,6 +14,7 @@
     "test": "pnpm --filter nostr-social-graph test",
     "build": "pnpm --filter nostr-social-graph build",
     "examples": "pnpm --filter nostr-social-graph examples",
+    "release:hashtree": "node ./ts/scripts/release-hashtree.mjs",
     "e2e": "pnpm --filter nostr-social-graph e2e",
     "docs": "pnpm --filter nostr-social-graph docs",
     "server": "pnpm --filter nostr-social-graph server",

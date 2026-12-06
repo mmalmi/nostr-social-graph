@@ -1223,6 +1223,7 @@ export const App = () => (
   <Router basename={import.meta.env.BASE_URL}>
     <Routes>
       <Route path="/:selectedUser?" element={<Main />} />
+      <Route path="*" element={<Main />} />
     </Routes>
   </Router>
 );
