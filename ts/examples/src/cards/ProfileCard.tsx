@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
 import { UserName } from "../ui/UserName";
@@ -182,10 +183,116 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   );
   const viewingAsSignedIn = !normalizedSignedIn || normalizedCurrentUser === normalizedSignedIn;
   const [followHovered, setFollowHovered] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [shareMenuPos, setShareMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const shareMenuRef = useRef<HTMLDivElement | null>(null);
+  const linkCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const shareUrl = useMemo(() => {
+    const base = import.meta.env.BASE_URL || "/";
+    if (typeof window === "undefined") return `https://graph.iris.to/${npub}`;
+    return new URL(`${base.replace(/\/?$/, "/")}${npub}`, window.location.origin).toString();
+  }, [npub]);
+
+  const canNativeShare = useMemo(() => {
+    if (typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
+    try {
+      return !navigator.canShare || navigator.canShare({ url: shareUrl });
+    } catch {
+      return false;
+    }
+  }, [shareUrl]);
 
   useEffect(() => {
     setFollowHovered(false);
+    setShareMenuOpen(false);
+    setLinkCopied(false);
   }, [normalizedPubKey, isSignedInFollowing]);
+
+  useEffect(() => {
+    return () => {
+      if (linkCopiedTimerRef.current) clearTimeout(linkCopiedTimerRef.current);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!shareMenuOpen) return;
+    const updateShareMenuPos = () => {
+      const trigger = shareTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = 148;
+      const menuHeight = 84;
+      const left = Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - menuWidth - 8));
+      const below = Math.round(rect.bottom + 6);
+      const top =
+        below + menuHeight < window.innerHeight
+          ? below
+          : Math.max(8, Math.round(rect.top - menuHeight - 6));
+      setShareMenuPos({ top, left });
+    };
+    updateShareMenuPos();
+    window.addEventListener("resize", updateShareMenuPos);
+    window.addEventListener("scroll", updateShareMenuPos, true);
+    return () => {
+      window.removeEventListener("resize", updateShareMenuPos);
+      window.removeEventListener("scroll", updateShareMenuPos, true);
+    };
+  }, [shareMenuOpen, displaySummary, aboutExpanded]);
+
+  useEffect(() => {
+    if (!shareMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (shareTriggerRef.current && shareTriggerRef.current.contains(target)) ||
+        (shareMenuRef.current && shareMenuRef.current.contains(target))
+      ) {
+        return;
+      }
+      setShareMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShareMenuOpen(false);
+        shareTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [shareMenuOpen]);
+
+  const copyProfileLink = async () => {
+    setShareMenuOpen(false);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setLinkCopied(true);
+      if (linkCopiedTimerRef.current) clearTimeout(linkCopiedTimerRef.current);
+      linkCopiedTimerRef.current = setTimeout(() => setLinkCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleNativeShare = async () => {
+    setShareMenuOpen(false);
+    try {
+      await navigator.share({
+        title: displaySummary?.profile.name || "Nostr profile",
+        url: shareUrl,
+      });
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        void copyProfileLink();
+      }
+    }
+  };
 
   const copyNpub = async () => {
     try {
@@ -482,7 +589,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/75">
         <a
           href={`https://social.iris.to/${npub}`}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-xs font-medium text-violet-200 transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-btn-primary text-xs font-medium"
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -501,10 +608,57 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           </svg>
         </a>
         <button
+          ref={shareTriggerRef}
+          type="button"
+          data-testid="profile-share-btn"
+          onClick={() => {
+            if (canNativeShare) {
+              setShareMenuOpen((v) => !v);
+            } else {
+              void copyProfileLink();
+            }
+          }}
+          aria-expanded={canNativeShare ? shareMenuOpen : undefined}
+          title={canNativeShare ? "Share profile" : `Copy link (${shareUrl})`}
+          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
+        >
+          {linkCopied ? (
+            <svg
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+              aria-hidden="true"
+            >
+              <path
+                fillRule="evenodd"
+                d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
+                clipRule="evenodd"
+              />
+            </svg>
+          ) : (
+            <svg
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              className="w-3.5 h-3.5 opacity-80 shrink-0"
+              aria-hidden="true"
+            >
+              <path d="M12 2.58582L18.2071 8.79292L16.7929 10.2071L13 6.41424V16H11V6.41424L7.20711 10.2071L5.79289 8.79292L12 2.58582ZM3 18V14H5V18C5 18.5523 5.44772 19 6 19H18C18.5523 19 19 18.5523 19 18V14H21V18C21 19.6569 19.6569 21 18 21H6C4.34315 21 3 19.6569 3 18Z" />
+            </svg>
+          )}
+          <span className="inline-grid">
+            <span className={`col-start-1 row-start-1 ${linkCopied ? "invisible" : ""}`}>
+              Share
+            </span>
+            <span className={`col-start-1 row-start-1 text-center ${linkCopied ? "" : "invisible"}`}>
+              Copied
+            </span>
+          </span>
+        </button>
+        <button
           type="button"
           onClick={copyNpub}
           title={`Copy ${npub}`}
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-700/65 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
         >
           <span className="inline-grid">
             <span className={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>
@@ -540,6 +694,40 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           )}
         </button>
       </div>
+
+      {shareMenuOpen &&
+        canNativeShare &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={shareMenuRef}
+            role="menu"
+            aria-label="Share profile"
+            data-testid="profile-share-menu"
+            style={{ top: shareMenuPos.top, left: shareMenuPos.left, minWidth: 148 }}
+            className="fixed z-50 rounded-2xl border glass-popover p-1.5 flex flex-col gap-0.5 text-slate-100"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="profile-share-copy-link"
+              onClick={() => void copyProfileLink()}
+              className="w-full px-3 py-2 rounded-xl text-xs font-medium text-left text-slate-200 hover:bg-slate-800/75 hover:text-white transition-colors cursor-pointer"
+            >
+              Copy link
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="profile-share-native"
+              onClick={() => void handleNativeShare()}
+              className="w-full px-3 py-2 rounded-xl text-xs font-medium text-left text-slate-200 hover:bg-slate-800/75 hover:text-white transition-colors cursor-pointer"
+            >
+              Share via…
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

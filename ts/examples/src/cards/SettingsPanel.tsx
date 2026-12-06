@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import {
   accountMethodLabel,
+  authStore,
   canWriteAccount,
   type AuthSnapshot,
   type GraphAccount,
@@ -20,7 +21,9 @@ interface SettingsPanelProps {
   status: GraphStatusSnapshot;
   viewAsPubKey: string;
   signedInHasFollows: boolean;
+  onSelectUser: (pubkey: string) => void;
   onOpenSignIn: (mode?: "sign-in" | "create-profile" | "account") => void;
+  onSwitchAccount: (account: GraphAccount) => void;
   onSignOut: (account: GraphAccount) => void;
   onViewAsMe: () => void;
   onResetToDefault: () => void;
@@ -35,7 +38,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   status,
   viewAsPubKey,
   signedInHasFollows,
+  onSelectUser,
   onOpenSignIn,
+  onSwitchAccount,
   onSignOut,
   onViewAsMe,
   onResetToDefault,
@@ -48,6 +53,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [relayError, setRelayError] = useState<string | null>(null);
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
+  const [showSecretBackup, setShowSecretBackup] = useState(false);
+  const [secretRevealed, setSecretRevealed] = useState(false);
+  const [secretCopied, setSecretCopied] = useState(false);
+  const [secretError, setSecretError] = useState<string | null>(null);
   const [topProfiles, setTopProfiles] = useState<
     Partial<Record<TopProfileRanking, TopProfileItem[]>>
   >({});
@@ -57,7 +66,31 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const activeAccount = auth.activeAccount;
   const writable = canWriteAccount(activeAccount, auth.extensionPending);
+  const otherAccounts = auth.accounts.filter((a) => a.pubkey !== activeAccount?.pubkey);
   const disabledSet = new Set(settings.disabledRelays);
+
+  const handleCopySecret = async () => {
+    if (!activeAccount?.nsec || !secretRevealed) return;
+    try {
+      await navigator.clipboard.writeText(activeAccount.nsec);
+      setSecretCopied(true);
+      setSecretError(null);
+      setTimeout(() => setSecretCopied(false), 1800);
+    } catch {
+      setSecretError("Copy failed. Select the key text or download it.");
+    }
+  };
+
+  const handleDownloadSecret = () => {
+    if (!activeAccount?.nsec || !secretRevealed) return;
+    const blob = new Blob([`${activeAccount.nsec}\n`], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nostr-key-${activeAccount.npub.slice(0, 16)}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const handleAddRelay = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -121,7 +154,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           {activeAccount ? (
             <>
               <div className="p-3 flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onSelectUser(activeAccount.pubkey)}
+                  onMouseEnter={() => setHoveredGraphUser(activeAccount.pubkey)}
+                  onMouseLeave={() => clearHoveredGraphUser(activeAccount.pubkey)}
+                  className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                  title="Open your profile"
+                >
                   <Avatar
                     width={36}
                     pubKey={activeAccount.pubkey}
@@ -130,7 +170,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     showTooltip={false}
                   />
                   <div className="min-w-0">
-                    <div className="text-sm truncate">
+                    <div className="text-sm truncate group-hover:underline">
                       <UserName
                         pubKey={activeAccount.pubkey}
                         name={activeAccount.name}
@@ -146,49 +186,162 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       </span>
                     </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenSignIn("account")}
-                  className="px-2.5 py-1 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer shrink-0"
-                >
-                  Manage
                 </button>
+                {viewAsPubKey.toLowerCase() !== activeAccount.pubkey && signedInHasFollows ? (
+                  <button
+                    type="button"
+                    onClick={onViewAsMe}
+                    className="px-2.5 py-1 rounded-full glass-btn-primary text-[11px] font-semibold cursor-pointer shrink-0"
+                  >
+                    View as me
+                  </button>
+                ) : viewAsPubKey.toLowerCase() !== activeAccount.pubkey && !isDefaultRoot ? (
+                  <button
+                    type="button"
+                    onClick={onResetToDefault}
+                    className="px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    Default view
+                  </button>
+                ) : null}
               </div>
-              {viewAsPubKey.toLowerCase() !== activeAccount.pubkey && (
-                <div className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-950/35">
-                  <span className="text-[11px] text-slate-400">
-                    {signedInHasFollows
-                      ? "Viewing another perspective"
-                      : "No follows yet — using default graph"}
-                  </span>
-                  {signedInHasFollows ? (
+
+              {activeAccount.nsec && (
+                <div className="px-3 py-2.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200">Secret key backup</span>
                     <button
                       type="button"
-                      onClick={onViewAsMe}
-                      className="px-2.5 py-1 rounded-full bg-violet-500/25 hover:bg-violet-500/35 border border-violet-400/50 text-[11px] font-semibold text-violet-100 cursor-pointer shrink-0"
+                      data-testid="settings-secret-backup-toggle"
+                      onClick={() => {
+                        setShowSecretBackup((v) => !v);
+                        setSecretRevealed(false);
+                        setSecretCopied(false);
+                        setSecretError(null);
+                      }}
+                      className="text-xs font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
                     >
-                      View as me
+                      {showSecretBackup ? "Hide" : "Back up key"}
                     </button>
-                  ) : !isDefaultRoot ? (
-                    <button
-                      type="button"
-                      onClick={onResetToDefault}
-                      className="px-2.5 py-1 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-[11px] font-medium text-slate-200 cursor-pointer shrink-0"
-                    >
-                      Default view
-                    </button>
-                  ) : null}
+                  </div>
+                  {showSecretBackup && (
+                    <div className="flex flex-col gap-2">
+                      <p className="text-[11px] leading-relaxed text-slate-400">
+                        Keep this key somewhere safe. Anyone with it can sign in as you.
+                      </p>
+                      {secretRevealed ? (
+                        <>
+                          <textarea
+                            readOnly
+                            rows={2}
+                            data-testid="settings-secret-nsec"
+                            value={activeAccount.nsec}
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="w-full resize-none rounded-xl glass-input p-2 font-mono text-[11px] text-slate-200"
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySecret()}
+                              className="px-3 py-1 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer"
+                            >
+                              {secretCopied ? "Copied" : "Copy nsec"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleDownloadSecret}
+                              className="px-3 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
+                            >
+                              Download .txt
+                            </button>
+                          </div>
+                          {secretError && (
+                            <div className="text-[11px] text-rose-300">{secretError}</div>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="settings-secret-reveal"
+                          onClick={() => setSecretRevealed(true)}
+                          className="self-start px-3 py-1 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer"
+                        >
+                          Reveal secret key
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
-              <div className="px-3 py-2 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenSignIn("sign-in")}
-                  className="text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
-                >
-                  Switch or add profile
-                </button>
+
+              {otherAccounts.length > 0 && (
+                <div className="px-3 py-2.5 flex flex-col gap-1.5">
+                  <div className="text-[11px] font-medium text-slate-400">Switch profile</div>
+                  {otherAccounts.map((account) => (
+                    <div
+                      key={account.pubkey}
+                      className="flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 hover:bg-slate-800/50 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          authStore.switchAccount(account.pubkey);
+                          onSwitchAccount(account);
+                          setShowSecretBackup(false);
+                          setSecretRevealed(false);
+                        }}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <Avatar
+                          width={24}
+                          pubKey={account.pubkey}
+                          name={account.name}
+                          showBadge={false}
+                          showTooltip={false}
+                        />
+                        <span className="min-w-0 truncate">
+                          <UserName
+                            pubKey={account.pubkey}
+                            name={account.name}
+                            className="text-xs truncate block"
+                            realClassName="font-medium text-slate-100"
+                            placeholderClassName="italic text-slate-300"
+                          />
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSignOut(account)}
+                        aria-label={`Remove ${account.name || "profile"}`}
+                        title="Remove profile"
+                        className="inline-flex items-center justify-center w-6 h-6 rounded-full text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
+                      >
+                        <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
+                          <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSignIn("sign-in")}
+                    className="text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Add account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSignIn("create-profile")}
+                    className="text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    New profile
+                  </button>
+                </div>
                 <button
                   type="button"
                   data-testid="settings-sign-out"
@@ -211,7 +364,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 type="button"
                 data-testid="settings-sign-in"
                 onClick={() => onOpenSignIn("create-profile")}
-                className="px-3.5 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/60 text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
+                className="px-3.5 py-1.5 rounded-full glass-btn-primary text-xs font-semibold cursor-pointer shrink-0"
               >
                 Sign in
               </button>

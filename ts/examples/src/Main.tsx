@@ -300,13 +300,16 @@ const Main = () => {
 
   const onSelect = useCallback(
     (pubkey: string) => {
-      navigate(`/${nip19.npubEncode(pubkey)}`);
-      setPanelMode((prev) => {
-        if (prev !== "profile") setSheetExpanded(false);
-        return "profile";
-      });
+      const normalized = pubkey.toLowerCase();
+      navigate(`/${nip19.npubEncode(normalized)}`);
+      if (selectedUser === normalized) {
+        setPanelMode((prev) => {
+          if (prev !== "profile") setSheetExpanded(false);
+          return "profile";
+        });
+      }
     },
-    [navigate]
+    [navigate, selectedUser]
   );
 
   const onSelectFromSearch = useCallback(
@@ -676,10 +679,14 @@ const Main = () => {
         <button
           type="button"
           data-testid="topbar-account-btn"
-          onClick={() => openSignInModal("account")}
-          className="pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border glass-control-active hover:brightness-110 transition cursor-pointer text-left"
-          title="Signed-in account — manage or sign out"
-          aria-label="Manage signed-in account"
+          onClick={() => onSelect(signedInAccount.pubkey)}
+          className={`pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border transition-colors cursor-pointer text-left ${
+            panelMode === "profile" && selectedUser === signedInAccount.pubkey
+              ? "glass-control-active"
+              : "glass-control glass-control-interactive"
+          }`}
+          title="Open your profile"
+          aria-label="Open your profile"
         >
           <Avatar
             width={28}
@@ -707,70 +714,135 @@ const Main = () => {
         </button>
       ) : null}
 
-      <button
-        type="button"
-        onClick={handleRootAvatarClick}
-        aria-expanded={rootCardOpen || panelMode === "root"}
-        className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left ${
-          rootCardOpen || panelMode === "root"
-            ? "glass-control-active"
-            : "glass-control glass-control-interactive"
-        }`}
-        title={
-          viewingAsSignedIn && canWrite
-            ? `Signed in as ${rootResolvedName.text} — click to toggle follow distance list`
-            : `Viewing as ${rootResolvedName.text} — click to toggle follow distance list`
-        }
-        aria-label={
-          viewingAsSignedIn && canWrite
-            ? `Signed in as ${rootResolvedName.text}`
-            : `Viewing as ${rootResolvedName.text}`
-        }
-      >
-        <Avatar
-          width={30}
-          pubKey={normalizedViewAs}
-          name={rootProfile?.profile.name}
-          nip05={rootProfile?.profile.nip05}
-          picture={rootProfile?.profile.picture}
-          distance={0}
-          showBadge={true}
-          showTooltip={false}
-          lookupIfMissing={rootProfile !== null}
-        />
-        <span className="hidden md:flex flex-col min-w-0 leading-none">
-          <span
-            className={`text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
-              viewingAsSignedIn && canWrite ? "text-emerald-300/95" : "text-violet-300/90"
-            }`}
+      {viewingAsSignedIn && signedInAccount ? (
+        <div
+          className={`pointer-events-auto inline-flex items-center h-10 md:h-11 rounded-full border overflow-hidden transition-colors ${
+            rootCardOpen ||
+            panelMode === "root" ||
+            (panelMode === "profile" && selectedUser === signedInAccount.pubkey)
+              ? "glass-control-active"
+              : "glass-control"
+          }`}
+        >
+          <button
+            type="button"
+            data-testid="topbar-account-btn"
+            onClick={() => onSelect(signedInAccount.pubkey)}
+            className="flex items-center gap-2 h-full pl-1.5 pr-2 md:pr-2.5 hover:bg-slate-700/40 transition-colors cursor-pointer text-left"
+            title={`Signed in as ${rootResolvedName.text} — open your profile`}
+            aria-label={`Open profile for ${rootResolvedName.text}`}
           >
-            {viewingAsSignedIn && canWrite ? "Signed in" : "Viewing as"}
-          </span>
-          <UserName
+            <Avatar
+              width={30}
+              pubKey={normalizedViewAs}
+              name={rootProfile?.profile.name}
+              nip05={rootProfile?.profile.nip05}
+              picture={rootProfile?.profile.picture}
+              distance={0}
+              showBadge={true}
+              showTooltip={false}
+              lookupIfMissing={rootProfile !== null}
+            />
+            <span className="hidden md:flex flex-col min-w-0 leading-none">
+              <span
+                className={`text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 ${
+                  canWrite ? "text-emerald-300/95" : "text-violet-300/90"
+                }`}
+              >
+                {canWrite ? "Signed in" : "Read-only"}
+              </span>
+              <UserName
+                pubKey={normalizedViewAs}
+                name={rootProfile?.profile.name}
+                nip05={rootProfile?.profile.nip05}
+                className="text-xs max-w-[116px] truncate leading-tight"
+                realClassName="font-semibold text-slate-100"
+                placeholderClassName="italic font-normal text-slate-300"
+                lookupIfMissing={rootProfile !== null}
+              />
+            </span>
+          </button>
+          <span className="w-px h-5 bg-slate-600/45 shrink-0" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="topbar-viewing-as-toggle"
+            onClick={handleRootAvatarClick}
+            aria-expanded={rootCardOpen || panelMode === "root"}
+            aria-label="Toggle follow distance list"
+            title="Toggle follow distance list"
+            className="inline-flex items-center justify-center h-full px-2 md:px-2.5 text-slate-300 hover:text-white hover:bg-slate-700/45 transition-colors cursor-pointer"
+          >
+            <svg
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                rootCardOpen || panelMode === "root" ? "rotate-180" : ""
+              }`}
+              aria-hidden="true"
+            >
+              <path
+                fillRule="evenodd"
+                d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                clipRule="evenodd"
+              />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-testid="topbar-viewing-as-toggle"
+          onClick={handleRootAvatarClick}
+          aria-expanded={rootCardOpen || panelMode === "root"}
+          className={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-2.5 transition-colors cursor-pointer text-left ${
+            rootCardOpen || panelMode === "root"
+              ? "glass-control-active"
+              : "glass-control glass-control-interactive"
+          }`}
+          title={`Viewing as ${rootResolvedName.text} — click to toggle follow distance list`}
+          aria-label={`Viewing as ${rootResolvedName.text}`}
+        >
+          <Avatar
+            width={30}
             pubKey={normalizedViewAs}
             name={rootProfile?.profile.name}
             nip05={rootProfile?.profile.nip05}
-            className="text-xs max-w-[116px] truncate leading-tight"
-            realClassName="font-semibold text-slate-100"
-            placeholderClassName="italic font-normal text-slate-300"
+            picture={rootProfile?.profile.picture}
+            distance={0}
+            showBadge={true}
+            showTooltip={false}
             lookupIfMissing={rootProfile !== null}
           />
-        </span>
-        <svg
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          className={`hidden md:block w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
-            rootCardOpen ? "rotate-180" : ""
-          }`}
-          aria-hidden="true"
-        >
-          <path
-            fillRule="evenodd"
-            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-            clipRule="evenodd"
-          />
-        </svg>
-      </button>
+          <span className="hidden md:flex flex-col min-w-0 leading-none">
+            <span className="text-[9px] uppercase tracking-wider font-semibold leading-none mb-0.5 text-violet-300/90">
+              Viewing as
+            </span>
+            <UserName
+              pubKey={normalizedViewAs}
+              name={rootProfile?.profile.name}
+              nip05={rootProfile?.profile.nip05}
+              className="text-xs max-w-[116px] truncate leading-tight"
+              realClassName="font-semibold text-slate-100"
+              placeholderClassName="italic font-normal text-slate-300"
+              lookupIfMissing={rootProfile !== null}
+            />
+          </span>
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            className={`hidden md:block w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+              rootCardOpen ? "rotate-180" : ""
+            }`}
+            aria-hidden="true"
+          >
+            <path
+              fillRule="evenodd"
+              d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+              clipRule="evenodd"
+            />
+          </svg>
+        </button>
+      )}
     </>
   );
 
@@ -818,11 +890,20 @@ const Main = () => {
           </div>
         </button>
         <div className="flex items-center gap-1.5 shrink-0">
+          {signedInAccount && !viewingAsSignedIn && signedInHasFollows && (
+            <button
+              type="button"
+              onClick={handleViewAsMe}
+              className="px-2.5 py-1 rounded-full glass-btn-primary text-[11px] font-semibold cursor-pointer"
+            >
+              View as me
+            </button>
+          )}
           {!isDefaultRoot && (
             <button
               type="button"
               onClick={resetToDefault}
-              className="px-2.5 py-1 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/55 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
+              className="px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
             >
               Reset
             </button>
@@ -840,53 +921,6 @@ const Main = () => {
           </button>
         </div>
       </div>
-
-      {signedInAccount && (
-        <div className="shrink-0 px-4 py-2 border-b border-slate-800/80 bg-slate-900/45 flex items-center justify-between gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => openSignInModal("account")}
-            className="flex items-center gap-2 min-w-0 text-left hover:text-white transition-colors cursor-pointer"
-          >
-            <Avatar
-              width={22}
-              pubKey={signedInAccount.pubkey}
-              name={signedInAccount.name}
-              showBadge={false}
-              showTooltip={false}
-            />
-            <span className="truncate text-[11px] text-slate-300">
-              {viewingAsSignedIn ? "Signed in" : "Signed in as "}
-              {!viewingAsSignedIn && (
-                <UserName
-                  pubKey={signedInAccount.pubkey}
-                  name={signedInAccount.name}
-                  realClassName="font-medium text-slate-100"
-                  placeholderClassName="italic text-slate-300"
-                />
-              )}
-            </span>
-          </button>
-          <div className="flex items-center gap-2 shrink-0">
-            {!viewingAsSignedIn && signedInHasFollows && (
-              <button
-                type="button"
-                onClick={handleViewAsMe}
-                className="text-[11px] font-semibold text-violet-300 hover:text-violet-200 cursor-pointer"
-              >
-                View as me
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleSignOutPrompt(signedInAccount)}
-              className="text-[11px] font-medium text-rose-400 hover:text-rose-300 cursor-pointer"
-            >
-              Sign out
-            </button>
-          </div>
-        </div>
-      )}
 
       <div
         ref={panelMode === "root" ? sheetBodyRef : undefined}
@@ -935,7 +969,7 @@ const Main = () => {
       </Suspense>
 
       {/* Google-Maps floating left card (desktop) / Iris-Maps draggable bottom sheet (mobile) */}
-      {panelMode !== "none" && (
+      {panelMode !== "none" && (panelMode !== "profile" || selectedUser !== null) && (
         <aside
           ref={sheetRef}
           onPointerDown={handleSheetPointerDown}
@@ -1181,7 +1215,9 @@ const Main = () => {
                     status={status}
                     viewAsPubKey={normalizedViewAs}
                     signedInHasFollows={signedInHasFollows}
+                    onSelectUser={onSelect}
                     onOpenSignIn={openSignInModal}
+                    onSwitchAccount={handleSignedIn}
                     onSignOut={handleSignOutPrompt}
                     onViewAsMe={handleViewAsMe}
                     onResetToDefault={resetToDefault}

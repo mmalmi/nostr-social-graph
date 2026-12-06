@@ -2650,92 +2650,15 @@ export class NetworkGraphRenderer {
 
   private rebuildParticles(): void {
     if (!this.data) return;
-    const E = this.data.edgeCount;
-    const edges = this.data.edges;
-
-    if (this.spotlightIndex >= 0 && this.spotlightEdges.length > 0) {
-      // Spotlight mode: dedicate directional flow particles exclusively to the clicked node's links!
-      const capEdges = Math.min(this.spotlightEdges.length, 450);
-      let total = 0;
-      for (let k = 0; k < capEdges; k++) {
-        const dir = this.spotlightEdgeDir[k];
-        total += dir === 1 ? 4 : 3;
-      }
-
-      this.particleCount = total;
-      this.partSrc = new Float32Array(total * 3);
-      this.partDst = new Float32Array(total * 3);
-      this.partPhase = new Float32Array(total);
-      this.partColors = new Float32Array(total * 3);
-      this.partEdgeIdx = new Int32Array(total);
-      this.partReverse = new Uint8Array(total);
-
-      let p = 0;
-      for (let k = 0; k < capEdges; k++) {
-        const e = this.spotlightEdges[k];
-        const dir = this.spotlightEdgeDir[k];
-        const rgb =
-          dir === 1 ? EDGE_MUTUAL_RGB : dir === 2 ? EDGE_OUTGOING_RGB : EDGE_INCOMING_RGB;
-        if (dir === 1) {
-          // Mutual: stream both directions cleanly
-          for (let j = 0; j < 2; j++) {
-            this.partEdgeIdx[p] = e;
-            this.partReverse[p] = 0;
-            this.partPhase[p] = (j * 0.5 + (k * 0.6180339) % 1) % 1;
-            this.partColors[p * 3] = rgb[0];
-            this.partColors[p * 3 + 1] = rgb[1];
-            this.partColors[p * 3 + 2] = rgb[2];
-            p++;
-
-            this.partEdgeIdx[p] = e;
-            this.partReverse[p] = 1;
-            this.partPhase[p] = (j * 0.5 + 0.25 + (k * 0.6180339) % 1) % 1;
-            this.partColors[p * 3] = rgb[0];
-            this.partColors[p * 3 + 1] = rgb[1];
-            this.partColors[p * 3 + 2] = rgb[2];
-            p++;
-          }
-        } else {
-          // Directed follow (u -> v): outgoing streams away from clicked node; incoming streams into it
-          for (let j = 0; j < 3; j++) {
-            this.partEdgeIdx[p] = e;
-            this.partReverse[p] = 0;
-            this.partPhase[p] = (j / 3 + (k * 0.6180339) % 1) % 1;
-            this.partColors[p * 3] = rgb[0];
-            this.partColors[p * 3 + 1] = rgb[1];
-            this.partColors[p * 3 + 2] = rgb[2];
-            p++;
-          }
-        }
-      }
-    } else {
-      // Ambient mode: keep synthetic background particles off so live Nostr mentions own the stage
-      this.particleCount = 0;
-      this.partSrc = new Float32Array(0);
-      this.partDst = new Float32Array(0);
-      this.partPhase = new Float32Array(0);
-      this.partColors = new Float32Array(0);
-      this.partEdgeIdx = new Int32Array(0);
-      this.partReverse = new Uint8Array(0);
-    }
-
-    // Populate initial src/dst coordinates immediately
-    if (this.positions.length === this.data.nodeCount * 3) {
-      for (let p = 0; p < this.particleCount; p++) {
-        const e = this.partEdgeIdx[p];
-        const rev = this.partReverse[p];
-        const u = edges[e * 2 + (rev ? 1 : 0)] * 3;
-        const v = edges[e * 2 + (rev ? 0 : 1)] * 3;
-        const po = p * 3;
-        this.partSrc[po] = this.positions[u];
-        this.partSrc[po + 1] = this.positions[u + 1];
-        this.partSrc[po + 2] = this.positions[u + 2];
-        this.partDst[po] = this.positions[v];
-        this.partDst[po + 1] = this.positions[v + 1];
-        this.partDst[po + 2] = this.positions[v + 2];
-      }
-    }
-
+    // Keep synthetic moving dots disabled (both ambient and connection spotlight)
+    // so crisp static directional lines & arrowheads show connections cleanly.
+    this.particleCount = 0;
+    this.partSrc = new Float32Array(0);
+    this.partDst = new Float32Array(0);
+    this.partPhase = new Float32Array(0);
+    this.partColors = new Float32Array(0);
+    this.partEdgeIdx = new Int32Array(0);
+    this.partReverse = new Uint8Array(0);
     this.particlesDirty = true;
   }
 
