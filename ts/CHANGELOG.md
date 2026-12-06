@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.2.8 - 2026-12-06
+
+- Optimize `SocialGraph.merge`:
+  - Cache cross-graph ID remapping with dense `Int32Array` (and `Map` fallback for sparse IDs) and canonical `UniqueIds` fast paths instead of repeating string lookups/normalization per edge.
+  - Iterate follow and mute lists directly per kind, skipping timestamp-only scans when none exist and short-circuiting rejected timestamps before revision key lookups.
+  - Diff existing lists in place with a dense stamp array to avoid allocations and reverse-index mutations on unchanged/add-only/majority-kept lists.
+  - Use a two-pass bucket-to-`Set` reverse-index rebuild for large cold merges and heavy churn while preserving materialized reverse maps.
+  - Skip full BFS when no follow edges change, apply exact incremental follow-distance updates for small follow diffs, add a dense `Int32Array` fast path to `stepFollowDistances`, and use time-budgeted cooperative yielding.
+
 ## 4.1.0 - 2026-11-10
 
 - Follow distances stay exact after every follow and unfollow. A newly followed
