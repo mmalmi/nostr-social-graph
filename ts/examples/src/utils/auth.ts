@@ -640,9 +640,13 @@ class GraphAuthStore {
   }
 
   createFreshAccount(name?: string): { account: GraphAccount; profileEvent: VerifiedEvent | null } {
+    const rawName = name?.trim() || "";
+    if (rawName && parseAccountInput(rawName).kind !== "invalid") {
+      throw new Error("That looks like a Nostr key. Sign in with it instead.");
+    }
     const sk = generateSecretKey();
     const pubkey = getPublicKey(sk).toLowerCase();
-    const trimmedName = name?.trim() || "";
+    const trimmedName = rawName.slice(0, 80);
     const account = this.upsertAndActivate({
       pubkey,
       npub: nip19.npubEncode(pubkey),

@@ -210,7 +210,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               <button
                 type="button"
                 data-testid="settings-sign-in"
-                onClick={() => onOpenSignIn("sign-in")}
+                onClick={() => onOpenSignIn("create-profile")}
                 className="px-3.5 py-1.5 rounded-full bg-violet-500/30 hover:bg-violet-500/40 border border-violet-400/60 text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
               >
                 Sign in

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import {
+  authStore,
   buildUpdatedContactsDraft,
   canWriteAccount,
   parseAccountInput,
@@ -66,6 +67,11 @@ describe("examples auth & safe follow-list builder", () => {
     expect(fromBunker.kind).toBe("bunker");
 
     expect(parseAccountInput("not-a-valid-key").kind).toBe("invalid");
+
+    // Defense-in-depth: createFreshAccount refuses key/bunker strings as display names
+    expect(() => authStore.createFreshAccount(nsec)).toThrow(/Nostr key/i);
+    expect(() => authStore.createFreshAccount(npub)).toThrow(/Nostr key/i);
+    expect(() => authStore.createFreshAccount(`bunker://${pub}?relay=wss%3A%2F%2Ftemp.iris.to`)).toThrow(/Nostr key/i);
   });
 
   it("preserves relay hints, petnames, non-p tags, content, and monotonic created_at on follow/unfollow", () => {

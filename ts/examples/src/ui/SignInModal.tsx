@@ -32,21 +32,14 @@ const SMALL_NEUTRAL_BTN =
 const FIELD_CLASS =
   "w-full rounded-full bg-slate-900/85 border border-slate-600/65 px-4 py-2.5 text-center text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400/75 transition-colors";
 
-const IrisEmblem: React.FC = () => (
-  <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-violet-500/20 border border-violet-400/40 text-violet-200 shadow-inner">
-    <svg viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6" aria-hidden="true">
-      <circle cx="12" cy="12" r="3.2" />
-      <circle cx="5.2" cy="8.2" r="2" opacity="0.85" />
-      <circle cx="18.8" cy="8.2" r="2" opacity="0.85" />
-      <circle cx="12" cy="19.2" r="2" opacity="0.85" />
-      <path
-        d="M7 9.2l3.2 1.8m6.8-1.8l-3.2 1.8M12 15.2v2.2"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  </div>
+const AppIcon: React.FC = () => (
+  <img
+    src={`${import.meta.env.BASE_URL}icon-192.png`}
+    alt=""
+    width={48}
+    height={48}
+    className="w-12 h-12 rounded-2xl shadow-lg"
+  />
 );
 
 export const SignInModal: React.FC<SignInModalProps> = ({
@@ -57,7 +50,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
   onSignedOut,
 }) => {
   const auth = useAuth();
-  const [mode, setMode] = useState<SignInModalMode>("sign-in");
+  const [mode, setMode] = useState<SignInModalMode>("create-profile");
   const [keyInput, setKeyInput] = useState("");
   const [bunkerOpen, setBunkerOpen] = useState(false);
   const [bunkerInput, setBunkerInput] = useState("");
@@ -90,7 +83,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     }
     authStore.syncExtensionAvailability();
     const resolved: SignInModalMode =
-      initialMode ?? (authStore.getSnapshot().activeAccount ? "account" : "sign-in");
+      initialMode ?? (authStore.getSnapshot().activeAccount ? "account" : "create-profile");
     setMode(resolved);
     setError(null);
   }, [open, initialMode]);
@@ -226,13 +219,31 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     }
   };
 
+  const handleProfileNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setError(null);
+    const parsed = parseAccountInput(val);
+    if (parsed.kind !== "invalid") {
+      setProfileName("");
+      void submitKeyValue(val);
+      return;
+    }
+    setProfileName(val);
+  };
+
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
+    if (parseAccountInput(profileName).kind !== "invalid") {
+      const keyVal = profileName;
+      setProfileName("");
+      await submitKeyValue(keyVal);
+      return;
+    }
     setBusy("create");
     setError(null);
     try {
-      const { account, profileEvent } = authStore.createFreshAccount(profileName);
+      const { account, profileEvent } = authStore.createFreshAccount(profileName.slice(0, 80));
       if (account.name) {
         void graphClient.upsertProfile({ pubKey: account.pubkey, name: account.name });
       }
@@ -293,7 +304,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
       aria-modal="true"
       aria-label={
         mode === "create-profile"
-          ? "Create profile"
+          ? "Join the fun"
           : mode === "account"
             ? "Account"
             : "Sign in"
@@ -320,7 +331,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
 
         {mode === "sign-in" && (
           <div className="flex flex-col items-center gap-3.5 pt-1">
-            <IrisEmblem />
+            <AppIcon />
             <h2 className="text-xl font-bold tracking-tight">Sign in</h2>
 
             {auth.extensionAvailable && (
@@ -471,29 +482,26 @@ export const SignInModal: React.FC<SignInModalProps> = ({
 
         {mode === "create-profile" && (
           <div className="flex flex-col items-center gap-4 pt-1">
-            <IrisEmblem />
-            <h2 className="text-xl font-bold tracking-tight">Create profile</h2>
+            <AppIcon />
+            <h2 className="text-xl font-bold tracking-tight">Join the fun</h2>
             <form
               onSubmit={(e) => void handleCreateProfile(e)}
               className="w-full flex flex-col gap-3"
             >
               <label htmlFor="graph-create-name" className="sr-only">
-                Display name (optional)
+                What&apos;s your name?
               </label>
               <input
                 id="graph-create-name"
                 ref={nameInputRef}
                 data-testid="create-profile-name"
                 type="text"
-                maxLength={80}
+                maxLength={1024}
                 value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
+                onChange={handleProfileNameChange}
                 placeholder="What's your name?"
                 className={FIELD_CLASS}
               />
-              <p className="text-center text-xs text-slate-400">
-                Creates a new Nostr keypair locally in this browser. You can back it up anytime.
-              </p>
               {error && (
                 <div
                   role="alert"
@@ -508,18 +516,32 @@ export const SignInModal: React.FC<SignInModalProps> = ({
                 disabled={busy !== null}
                 className={PRIMARY_BTN}
               >
-                {busy === "create" ? "Starting…" : "Go"}
+                {busy === "create"
+                  ? "Starting…"
+                  : busy === "key" || busy === "bunker"
+                    ? "Signing in…"
+                    : "Go"}
               </button>
             </form>
             <div className="mt-1 w-full flex flex-col items-center gap-2.5 border-t border-slate-800/90 pt-4">
               <span className="text-xs text-slate-400">Already have a profile?</span>
               <button
                 type="button"
+                data-testid="open-sign-in"
                 onClick={() => switchMode("sign-in")}
                 className={SMALL_NEUTRAL_BTN}
               >
                 Sign in
               </button>
+              {auth.accounts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => switchMode("account")}
+                  className="text-xs text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  Back to profiles
+                </button>
+              )}
             </div>
           </div>
         )}

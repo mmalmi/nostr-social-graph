@@ -654,7 +654,7 @@ const Main = () => {
         <button
           type="button"
           data-testid="topbar-sign-in"
-          onClick={() => openSignInModal("sign-in")}
+          onClick={() => openSignInModal("create-profile")}
           className="pointer-events-auto inline-flex items-center justify-center h-10 md:h-11 px-3.5 rounded-full text-xs font-semibold border border-violet-400/55 bg-violet-500/20 hover:bg-violet-500/30 text-violet-100 hover:text-white shadow-xl backdrop-blur-xl transition-colors cursor-pointer whitespace-nowrap"
         >
           Sign in
