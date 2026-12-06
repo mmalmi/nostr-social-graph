@@ -11,6 +11,14 @@ export const DEFAULT_GRAPH_RELAYS = [
   "wss://nos.lol",
 ] as const;
 
+export type GraphDisplayDirection = "outbound" | "mutual" | "all";
+export type GraphDisplayColorMode = "clusters" | "distance";
+
+export const VALID_GRAPH_DISTANCES = new Set([1, 2, 3, 4, 1000]);
+export const VALID_GRAPH_NODE_LIMITS = new Set([
+  1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000,
+]);
+
 export interface GraphAppSettings {
   relays: string[];
   disabledRelays: string[];
@@ -18,6 +26,15 @@ export interface GraphAppSettings {
   refreshProfiles: boolean;
   relayGraphUpdates: boolean;
   showMutes: boolean;
+  showOvermuted: boolean;
+  showAvatars: boolean;
+  showClusterLabels: boolean;
+  graphMaxDistance: number;
+  graphNodeLimit: number | null;
+  graphDirection: GraphDisplayDirection;
+  graphColorMode: GraphDisplayColorMode;
+  graphIs3D: boolean;
+  liveFeedOpen: boolean | null;
 }
 
 export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
@@ -27,6 +44,15 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   refreshProfiles: true,
   relayGraphUpdates: true,
   showMutes: false,
+  showOvermuted: false,
+  showAvatars: true,
+  showClusterLabels: true,
+  graphMaxDistance: 4,
+  graphNodeLimit: null,
+  graphDirection: "outbound",
+  graphColorMode: "clusters",
+  graphIs3D: false,
+  liveFeedOpen: null,
 };
 
 export function normalizeRelayUrl(value: unknown): string | null {
@@ -67,6 +93,23 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     obj.relays === undefined ? [...DEFAULT_GRAPH_RELAYS] : normalizeRelayList(obj.relays);
   const relaySet = new Set(relays);
   const disabledRelays = normalizeRelayList(obj.disabledRelays).filter((u) => relaySet.has(u));
+  const graphMaxDistance =
+    typeof obj.graphMaxDistance === "number" && VALID_GRAPH_DISTANCES.has(obj.graphMaxDistance)
+      ? obj.graphMaxDistance
+      : DEFAULT_APP_SETTINGS.graphMaxDistance;
+  const graphNodeLimit =
+    typeof obj.graphNodeLimit === "number" && VALID_GRAPH_NODE_LIMITS.has(obj.graphNodeLimit)
+      ? obj.graphNodeLimit
+      : null;
+  const graphDirection: GraphDisplayDirection =
+    obj.graphDirection === "mutual" || obj.graphDirection === "all" || obj.graphDirection === "outbound"
+      ? obj.graphDirection
+      : DEFAULT_APP_SETTINGS.graphDirection;
+  const graphColorMode: GraphDisplayColorMode =
+    obj.graphColorMode === "distance" || obj.graphColorMode === "clusters"
+      ? obj.graphColorMode
+      : DEFAULT_APP_SETTINGS.graphColorMode;
+  const liveFeedOpen = typeof obj.liveFeedOpen === "boolean" ? obj.liveFeedOpen : null;
   return {
     relays,
     disabledRelays,
@@ -74,6 +117,15 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     refreshProfiles: obj.refreshProfiles !== false,
     relayGraphUpdates: obj.relayGraphUpdates !== false,
     showMutes: obj.showMutes === true,
+    showOvermuted: obj.showOvermuted === true,
+    showAvatars: obj.showAvatars !== false,
+    showClusterLabels: obj.showClusterLabels !== false,
+    graphMaxDistance,
+    graphNodeLimit,
+    graphDirection,
+    graphColorMode,
+    graphIs3D: obj.graphIs3D === true,
+    liveFeedOpen,
   };
 }
 
@@ -85,6 +137,15 @@ function cloneSettings(s: GraphAppSettings): GraphAppSettings {
     refreshProfiles: s.refreshProfiles,
     relayGraphUpdates: s.relayGraphUpdates,
     showMutes: s.showMutes,
+    showOvermuted: s.showOvermuted,
+    showAvatars: s.showAvatars,
+    showClusterLabels: s.showClusterLabels,
+    graphMaxDistance: s.graphMaxDistance,
+    graphNodeLimit: s.graphNodeLimit,
+    graphDirection: s.graphDirection,
+    graphColorMode: s.graphColorMode,
+    graphIs3D: s.graphIs3D,
+    liveFeedOpen: s.liveFeedOpen,
   };
 }
 

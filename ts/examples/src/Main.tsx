@@ -28,7 +28,7 @@ import {
   fetchUserLiveFromRelays,
   publishSignedEvent,
 } from "./utils/liveNostr";
-import { settingsStore } from "./utils/settings";
+import { settingsStore, useAppSettings } from "./utils/settings";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
   LOCALSTORAGE_PUBLICKEY,
@@ -78,6 +78,7 @@ const Main = () => {
   const { selectedUser: paramSelectedUser } = useParams();
   const navigate = useNavigate();
   const auth = useAuth();
+  const appSettings = useAppSettings();
   const signedInAccount = auth.activeAccount;
   const signedInPubKey = signedInAccount?.pubkey ?? null;
   const canWrite = canWriteAccount(signedInAccount, auth.extensionPending);
@@ -117,9 +118,6 @@ const Main = () => {
 
   const [panelMode, setPanelMode] = useState<PanelMode>(() => (selectedUser ? "profile" : "none"));
   const [rootCardOpen, setRootCardOpen] = useState(false);
-  const [liveCardExpanded, setLiveCardExpanded] = useState<boolean>(
-    () => typeof window === "undefined" || window.innerWidth >= 768
-  );
   const [centerRequest, setCenterRequest] = useState<{ pubKey: string; seq: number } | null>(null);
   const centerSeqRef = useRef(0);
   const [menuPage, setMenuPage] = useState<MenuPage>("root");
@@ -157,6 +155,11 @@ const Main = () => {
       void graphClient.setRoot(normalizedViewAs);
     }
   }, [normalizedViewAs, status.ready, status.root]);
+
+  useEffect(() => {
+    if (!status.ready) return;
+    void graphClient.setIncludeOvermuted(appSettings.showOvermuted);
+  }, [status.ready, appSettings.showOvermuted]);
 
   // Auto-recover on initial page load if stale localStorage points to an unknown/0-follow pubkey
   useEffect(() => {
@@ -1121,7 +1124,6 @@ const Main = () => {
           onViewAsUser={handleViewAs}
           onResetToDefault={resetToDefault}
           onClickBackground={closePanel}
-          onLiveCardExpandedChange={setLiveCardExpanded}
         />
       </Suspense>
 
@@ -1149,13 +1151,9 @@ const Main = () => {
           } ${
             panelMode === "root"
               ? "md:hidden"
-              : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] ${
-                  liveCardExpanded
-                    ? signedInAccount && canWrite
-                      ? "md:max-h-[calc(100dvh-19.5rem)]"
-                      : "md:max-h-[calc(100dvh-17.25rem)]"
-                    : "md:max-h-[calc(100dvh-9.25rem)]"
-                } md:rounded-2xl md:border md:pb-0 md:!transform-none`
+              : panelMode === "profile"
+                ? "md:inset-x-auto md:bottom-11 md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:max-h-none md:rounded-2xl md:border md:pb-0 md:!transform-none"
+                : "md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:max-h-[calc(100dvh-7.25rem)] md:rounded-2xl md:border md:pb-0 md:!transform-none"
           }`}
         >
           {/* Mobile bottom-sheet grab handle (tap or drag up/down) */}
@@ -1180,24 +1178,23 @@ const Main = () => {
           </div>
 
           {panelMode === "profile" ? (
-            <div ref={sheetBodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-              <ProfileCard
-                pubKey={activeProfilePubKey}
-                currentUser={normalizedViewAs}
-                signedInPubKey={signedInPubKey}
-                canWrite={canWrite}
-                isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
-                followError={followError}
-                onToggleFollow={handleToggleFollow}
-                isDefaultRoot={isHomeRoot}
-                graphVersion={status.version}
-                ready={status.ready}
-                embedded={true}
-                onClose={closePanel}
-                viewAsSelectedUser={viewAsSelectedUser}
-                onResetToDefault={resetToDefault}
-              />
-            </div>
+            <ProfileCard
+              pubKey={activeProfilePubKey}
+              currentUser={normalizedViewAs}
+              signedInPubKey={signedInPubKey}
+              canWrite={canWrite}
+              isSignedInFollowing={viewerFollowedSet.has(activeProfilePubKey.toLowerCase())}
+              followError={followError}
+              onToggleFollow={handleToggleFollow}
+              isDefaultRoot={isHomeRoot}
+              graphVersion={status.version}
+              ready={status.ready}
+              embedded={true}
+              scrollBodyRef={sheetBodyRef}
+              onClose={closePanel}
+              viewAsSelectedUser={viewAsSelectedUser}
+              onResetToDefault={resetToDefault}
+            />
           ) : panelMode === "root" ? (
             renderViewingAsCardContent(closePanel)
           ) : (

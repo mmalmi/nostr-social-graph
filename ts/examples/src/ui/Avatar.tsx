@@ -56,7 +56,11 @@ export const Avatar: React.FC<{
       Boolean(effectivePicture) &&
       (loadedSrc === effectivePicture || loadedImgUrls.has(effectivePicture!));
     const isFailed = Boolean(effectivePicture) && failedSrc === effectivePicture;
-    const tooltip = showTooltip ? resolved.text : "";
+    const tooltip = showTooltip
+      ? distance !== undefined && distance < 1000
+        ? `${resolved.text} (${distance}°)`
+        : resolved.text
+      : "";
 
     useEffect(() => {
       if (!highlightInGraph) return;

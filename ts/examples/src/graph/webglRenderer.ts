@@ -1058,6 +1058,7 @@ export class NetworkGraphRenderer {
   private colorMode: GraphColorMode = "clusters";
   private showParticles = true;
   private showLabels = true;
+  private showClusterLabels = true;
   private showAvatars = true;
   private yaw = 0;
   private pitch = 0;
@@ -2391,6 +2392,12 @@ export class NetworkGraphRenderer {
     this.labelsDirty = true;
   }
 
+  setShowClusterLabels(show: boolean): void {
+    if (this.showClusterLabels === show) return;
+    this.showClusterLabels = show;
+    this.labelsDirty = true;
+  }
+
   setExternalHoverPubKey(pubKey: string | null): void {
     const norm = pubKey ? pubKey.trim().toLowerCase() : null;
     this.externalHoverPubKey = norm;
@@ -3009,11 +3016,13 @@ export class NetworkGraphRenderer {
       this.projectSingleNode(this.activeComets[i].srcIdx, hw, hh, nodeScale);
       this.projectSingleNode(this.activeComets[i].dstIdx, hw, hh, nodeScale);
     }
-    for (let i = 0; i < this.clusterRepIndices.length; i++) {
-      this.projectSingleNode(this.clusterRepIndices[i], hw, hh, nodeScale);
-    }
-    for (let i = 0; i < this.topLabelIndices.length; i++) {
-      this.projectSingleNode(this.topLabelIndices[i], hw, hh, nodeScale);
+    if (this.showClusterLabels) {
+      for (let i = 0; i < this.clusterRepIndices.length; i++) {
+        this.projectSingleNode(this.clusterRepIndices[i], hw, hh, nodeScale);
+      }
+      for (let i = 0; i < this.topLabelIndices.length; i++) {
+        this.projectSingleNode(this.topLabelIndices[i], hw, hh, nodeScale);
+      }
     }
     for (let i = 0; i < this.pictureNodeIndices.length; i++) {
       this.projectSingleNode(this.pictureNodeIndices[i], hw, hh, nodeScale);
@@ -4291,7 +4300,11 @@ export class NetworkGraphRenderer {
     } else if (this.selectedIndex >= 0) {
       tryDrawLabel(this.selectedIndex, true);
     }
-    if (data.rootIndex !== this.spotlightIndex && data.rootIndex !== this.selectedIndex) {
+    if (
+      this.showClusterLabels &&
+      data.rootIndex !== this.spotlightIndex &&
+      data.rootIndex !== this.selectedIndex
+    ) {
       tryDrawLabel(data.rootIndex, true);
     }
 
@@ -4306,24 +4319,27 @@ export class NetworkGraphRenderer {
         tryDrawLabel(idx, false);
       }
     } else {
-      // 1. Draw each cluster's representative user(s) first so every community is anchored by real people
-      const coreReps = this.width < 640 ? 8 : 14;
-      let repsPlaced = 0;
       let repCursor = 0;
-      for (; repCursor < this.clusterRepIndices.length && repsPlaced < coreReps; repCursor++) {
-        const idx = this.clusterRepIndices[repCursor];
-        if (idx === data.rootIndex) continue;
-        if (tryDrawLabel(idx, false)) repsPlaced++;
-      }
-
-      // Fill core landmarks from global hubs if clusters aren't ready yet
-      const coreHubs = this.width < 640 ? 6 : 10;
-      let hubsPlaced = repsPlaced;
       let hubCursor = 0;
-      for (; hubCursor < this.topLabelIndices.length && hubsPlaced < coreHubs; hubCursor++) {
-        const idx = this.topLabelIndices[hubCursor];
-        if (idx === data.rootIndex) continue;
-        if (tryDrawLabel(idx, false)) hubsPlaced++;
+
+      if (this.showClusterLabels) {
+        // 1. Draw each cluster's representative user(s) first so every community is anchored by real people
+        const coreReps = this.width < 640 ? 8 : 14;
+        let repsPlaced = 0;
+        for (; repCursor < this.clusterRepIndices.length && repsPlaced < coreReps; repCursor++) {
+          const idx = this.clusterRepIndices[repCursor];
+          if (idx === data.rootIndex) continue;
+          if (tryDrawLabel(idx, false)) repsPlaced++;
+        }
+
+        // Fill core landmarks from global hubs if clusters aren't ready yet
+        const coreHubs = this.width < 640 ? 6 : 10;
+        let hubsPlaced = repsPlaced;
+        for (; hubCursor < this.topLabelIndices.length && hubsPlaced < coreHubs; hubCursor++) {
+          const idx = this.topLabelIndices[hubCursor];
+          if (idx === data.rootIndex) continue;
+          if (tryDrawLabel(idx, false)) hubsPlaced++;
+        }
       }
 
       // 2. Draw live event pills (both targeted source/destination AND non-targeted twinklers), sticky in slots until faded
@@ -4360,15 +4376,17 @@ export class NetworkGraphRenderer {
       }
 
       // 3. Fill remaining open space with secondary cluster representatives then global hub labels
-      for (; repCursor < this.clusterRepIndices.length && placed.length < maxAmbient; repCursor++) {
-        const idx = this.clusterRepIndices[repCursor];
-        if (idx === data.rootIndex) continue;
-        tryDrawLabel(idx, false);
-      }
-      for (; hubCursor < this.topLabelIndices.length && placed.length < maxAmbient; hubCursor++) {
-        const idx = this.topLabelIndices[hubCursor];
-        if (idx === data.rootIndex) continue;
-        tryDrawLabel(idx, false);
+      if (this.showClusterLabels) {
+        for (; repCursor < this.clusterRepIndices.length && placed.length < maxAmbient; repCursor++) {
+          const idx = this.clusterRepIndices[repCursor];
+          if (idx === data.rootIndex) continue;
+          tryDrawLabel(idx, false);
+        }
+        for (; hubCursor < this.topLabelIndices.length && placed.length < maxAmbient; hubCursor++) {
+          const idx = this.topLabelIndices[hubCursor];
+          if (idx === data.rootIndex) continue;
+          tryDrawLabel(idx, false);
+        }
       }
     }
 

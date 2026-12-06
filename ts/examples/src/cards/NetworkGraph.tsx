@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import { graphClient } from "../worker/graphClient";
 import type { GraphDirection, VisualGraphPayload } from "../worker/protocol";
 import type { LayoutWorkerOut } from "../graph/layoutWorker";
@@ -14,6 +14,7 @@ import { UserName } from "../ui/UserName";
 import { hasRealDisplayName } from "../utils/coolName";
 import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
 import { requestMissingProfiles } from "../utils/liveNostr";
+import { settingsStore, useAppSettings } from "../utils/settings";
 import {
   EDGE_INCOMING_CSS,
   EDGE_MUTUAL_CSS,
@@ -258,16 +259,50 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const lastCenterSeqRef = useRef(0);
   const liveScrollRef = useRef<HTMLDivElement | null>(null);
   const liveStickToBottomRef = useRef(true);
+  const liveProgrammaticScrollUntilRef = useRef(0);
+  const pendingLiveRef = useRef<LiveWhisperItem[]>([]);
+  const liveOpenedAtRef = useRef<number>(Date.now());
 
-  const [showDistance, setShowDistance] = useState(4);
-  const [nodeLimit, setNodeLimit] = useState<number>(defaultNodeLimit);
-  const [direction, setDirection] = useState<GraphDirection>("outbound");
-  const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
-  const [showAvatars, setShowAvatars] = useState(true);
-  const [is3D, setIs3D] = useState(false);
-  const [liveFeedOpen, setLiveFeedOpen] = useState<boolean>(
-    () => typeof window === "undefined" || window.innerWidth >= 768
+  const settings = useAppSettings();
+  const showDistance = settings.graphMaxDistance;
+  const nodeLimit = settings.graphNodeLimit ?? defaultNodeLimit();
+  const direction = settings.graphDirection;
+  const colorMode = settings.graphColorMode;
+  const showAvatars = settings.showAvatars;
+  const showClusterLabels = settings.showClusterLabels;
+  const is3D = settings.graphIs3D;
+  const liveFeedOpen =
+    settings.liveFeedOpen ?? (typeof window === "undefined" || window.innerWidth >= 768);
+  const setShowDistance = useCallback(
+    (next: number) => settingsStore.update({ graphMaxDistance: next }),
+    []
   );
+  const setDirection = useCallback(
+    (next: GraphDirection) => settingsStore.update({ graphDirection: next }),
+    []
+  );
+  const setColorMode = useCallback(
+    (next: GraphColorMode) => settingsStore.update({ graphColorMode: next }),
+    []
+  );
+  const toggleIs3D = useCallback(
+    () => settingsStore.update({ graphIs3D: !settingsStore.getState().graphIs3D }),
+    []
+  );
+  const toggleClusterLabels = useCallback(
+    () =>
+      settingsStore.update({
+        showClusterLabels: !settingsStore.getState().showClusterLabels,
+      }),
+    []
+  );
+  const toggleLiveFeedOpen = useCallback(() => {
+    const cur =
+      settingsStore.getState().liveFeedOpen ??
+      (typeof window === "undefined" || window.innerWidth >= 768);
+    if (!cur) liveOpenedAtRef.current = Date.now();
+    settingsStore.update({ liveFeedOpen: !cur });
+  }, []);
   const [liveStats, setLiveStats] = useState<LiveActivityStats | null>(null);
   const [liveFeed, setLiveFeed] = useState<LiveWhisperItem[]>([]);
   const [livePinned, setLivePinned] = useState(true);
@@ -443,6 +478,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     rendererRef.current?.setShowAvatars(showAvatars);
   }, [showAvatars]);
 
+  useEffect(() => {
+    rendererRef.current?.setShowClusterLabels(showClusterLabels);
+  }, [showClusterLabels]);
+
   // Update graph canvas labels, avatars, and local subgraph cache in-place on live kind 0 updates
   useEffect(() => {
     return graphClient.subscribeProfiles((profile) => {
@@ -511,47 +550,43 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const dstMutual = hasDst ? (d.mutualFriendCounts[dstIdx!] ?? 0) : undefined;
       const now = Date.now();
       const id = ++liveFeedSeqRef.current;
-      const maxKeep = liveStickToBottomRef.current ? LIVE_WHISPER_MAX : LIVE_WHISPER_SCROLLED_MAX;
+      const nextItem: LiveWhisperItem = {
+        id,
+        ts: now,
+        category,
+        preview,
+        srcIdx,
+        srcPubKey,
+        srcName,
+        srcNip05,
+        srcPicture,
+        srcDistance,
+        srcMutual,
+        dstIdx: hasDst ? dstIdx : undefined,
+        dstPubKey,
+        dstName,
+        dstNip05,
+        dstPicture,
+        dstDistance,
+        dstMutual,
+      };
+      const dedupMatch = (item: LiveWhisperItem) =>
+        (preview?.irisUrl && item.preview?.irisUrl === preview.irisUrl) ||
+        (now - item.ts < LIVE_WHISPER_DEDUP_MS &&
+          item.srcPubKey === srcPubKey &&
+          item.dstPubKey === dstPubKey &&
+          item.category === category);
 
       if (!liveStickToBottomRef.current) {
-        setLiveUnreadCount((c) => c + 1);
+        pendingLiveRef.current = [
+          ...pendingLiveRef.current.filter((item) => !dedupMatch(item)),
+          nextItem,
+        ].slice(-LIVE_WHISPER_SCROLLED_MAX);
+        setLiveUnreadCount(pendingLiveRef.current.length);
+        return;
       }
 
-      setLiveFeed((prev) => {
-        const filtered = prev.filter(
-          (item) =>
-            !(
-              (preview?.irisUrl && item.preview?.irisUrl === preview.irisUrl) ||
-              (now - item.ts < LIVE_WHISPER_DEDUP_MS &&
-                item.srcPubKey === srcPubKey &&
-                item.dstPubKey === dstPubKey &&
-                item.category === category)
-            )
-        );
-        return [
-          ...filtered,
-          {
-            id,
-            ts: now,
-            category,
-            preview,
-            srcIdx,
-            srcPubKey,
-            srcName,
-            srcNip05,
-            srcPicture,
-            srcDistance,
-            srcMutual,
-            dstIdx: hasDst ? dstIdx : undefined,
-            dstPubKey,
-            dstName,
-            dstNip05,
-            dstPicture,
-            dstDistance,
-            dstMutual,
-          },
-        ].slice(-maxKeep);
-      });
+      setLiveFeed((prev) => [...prev.filter((item) => !dedupMatch(item)), nextItem].slice(-LIVE_WHISPER_MAX));
     };
 
     import("../utils/liveActivityStream")
@@ -613,19 +648,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   // Only reset live event history when the root perspective itself changes (never on user selection)
   useEffect(() => {
     setLiveFeed([]);
+    pendingLiveRef.current = [];
+    liveOpenedAtRef.current = Date.now();
     liveStickToBottomRef.current = true;
     setLivePinned(true);
     setLiveUnreadCount(0);
   }, [rootPubKey]);
-
-  // Keep upward-rolling live feed pinned to the newest bottom row unless the user scrolled up
-  useLayoutEffect(() => {
-    const el = liveScrollRef.current;
-    if (!el || !liveFeedOpen) return;
-    if (liveStickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [liveFeed, liveFeedOpen]);
 
   // Extract visual subgraph from graphWorker and either incrementally patch ONLY added/removed
   // nodes & links (keeping existing stars + camera rock-steady) or start a fresh layout on root/scale changes.
@@ -751,7 +779,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   }, [ready, rootPubKey, layoutVersion, showDistance, nodeLimit, direction]);
 
   const handleNodeLimitChange = useCallback((nextLimit: number) => {
-    setNodeLimit(nextLimit);
+    settingsStore.update({ graphNodeLimit: nextLimit });
   }, []);
 
   const liveActive = liveFeedOpen;
@@ -778,18 +806,33 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     []
   );
 
+  const flushPendingLive = useCallback(() => {
+    const queued = pendingLiveRef.current;
+    if (queued.length === 0) return;
+    pendingLiveRef.current = [];
+    setLiveUnreadCount(0);
+    // Only animate the latest flushed item so flushing a backlog doesn't replay 20 animations at once.
+    const cutoff = Date.now();
+    liveOpenedAtRef.current = cutoff;
+    const stamped = queued.map((item, idx) =>
+      idx === queued.length - 1 ? { ...item, ts: cutoff + 1 } : { ...item, ts: cutoff - 1 }
+    );
+    setLiveFeed((prev) => [...prev, ...stamped].slice(-LIVE_WHISPER_MAX));
+  }, []);
+
   const scrollLiveToBottom = useCallback(() => {
     const el = liveScrollRef.current;
+    if (el && Math.abs(el.scrollTop) > 1) {
+      liveProgrammaticScrollUntilRef.current = Date.now() + 800;
+    }
     liveStickToBottomRef.current = true;
     setLivePinned(true);
     setLiveUnreadCount(0);
-    setLiveFeed((prev) =>
-      prev.length > LIVE_WHISPER_MAX ? prev.slice(-LIVE_WHISPER_MAX) : prev
-    );
+    flushPendingLive();
     if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      el.scrollTo({ top: 0, behavior: "smooth" });
     }
-  }, []);
+  }, [flushPendingLive]);
 
   const handleSubmitLiveNote = useCallback(
     (e: React.FormEvent) => {
@@ -818,12 +861,20 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
       const id = ++liveFeedSeqRef.current;
       const now = Date.now();
+      const scrollEl = liveScrollRef.current;
+      if (scrollEl && Math.abs(scrollEl.scrollTop) > 1) {
+        liveProgrammaticScrollUntilRef.current = now + 800;
+      }
       liveStickToBottomRef.current = true;
       setLivePinned(true);
       setLiveUnreadCount(0);
+      const queued = pendingLiveRef.current;
+      pendingLiveRef.current = [];
+      const stampedQueued = queued.map((item) => ({ ...item, ts: Math.min(item.ts, liveOpenedAtRef.current - 1) }));
       setLiveFeed((prev) =>
         [
           ...prev,
+          ...stampedQueued,
           {
             id,
             ts: now,
@@ -839,6 +890,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           },
         ].slice(-LIVE_WHISPER_MAX)
       );
+      liveScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
 
       void onPostLiveNote(text)
         .then((res) => {
@@ -940,7 +992,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       <GlassCheckboxChip
         label="3D"
         checked={is3D}
-        onToggle={() => setIs3D((v) => !v)}
+        onToggle={toggleIs3D}
         title={
           is3D
             ? "Switch to 2D map view (pan & zoom to cursor)"
@@ -949,10 +1001,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       />
 
       <GlassCheckboxChip
-        label="Avatars"
-        checked={showAvatars}
-        onToggle={() => setShowAvatars((v) => !v)}
-        title="Cross-fade stars into round avatars when zooming in"
+        label="Labels"
+        checked={showClusterLabels}
+        onToggle={toggleClusterLabels}
+        title="Always display representative user labels on clusters"
       />
 
       <button
@@ -1032,10 +1084,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       )}
 
-      {/* Collapsible bottom-left Live activity card (aligned to left border; heading toggles open/closed) */}
+      {/* Collapsible bottom-left Live activity card (shifts beside left panel when open so profile card fills full left column) */}
       {!spotlight && !isEmptyGraph && (
         <div
-          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 md:left-4 z-20 flex-col items-start text-left ${
+          className={`${hideOnMobileSheet} pointer-events-auto absolute bottom-11 left-3 ${
+            leftPanelOpen ? "md:left-[348px] xl:left-[376px]" : "md:left-4"
+          } transition-[left] duration-200 z-20 flex-col items-start text-left ${
             liveActive && liveFeedOpen
               ? "w-[calc(100vw-5.25rem)] md:w-[320px] xl:w-[348px]"
               : "w-auto"
@@ -1049,7 +1103,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             {/* Card heading / collapse toggle (closing pauses live subscriptions) */}
             <button
               type="button"
-              onClick={() => setLiveFeedOpen((v) => !v)}
+              onClick={toggleLiveFeedOpen}
               className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
               aria-expanded={liveFeedOpen}
               title={
@@ -1086,36 +1140,67 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
               </svg>
             </button>
 
-            {/* Fixed-size scrollable live event preview list (slides in from bottom, pinned unless scrolled up) */}
+            {/* Fixed-size scrollable live event preview list (column-reverse anchored to bottom, rows smoothly expand & slide in from below) */}
             {liveActive && liveFeedOpen && (
               <div className="relative border-t border-slate-700/50">
                 <div
                   ref={liveScrollRef}
                   data-testid="live-feed-scroll"
+                  onWheel={() => {
+                    liveProgrammaticScrollUntilRef.current = 0;
+                  }}
+                  onPointerDown={() => {
+                    liveProgrammaticScrollUntilRef.current = 0;
+                  }}
                   onScroll={() => {
                     const el = liveScrollRef.current;
                     if (!el) return;
-                    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 20;
+                    const atBottom = Math.abs(el.scrollTop) <= 18;
+                    if (atBottom) {
+                      liveProgrammaticScrollUntilRef.current = 0;
+                    } else if (Date.now() < liveProgrammaticScrollUntilRef.current) {
+                      return;
+                    }
                     liveStickToBottomRef.current = atBottom;
                     setLivePinned(atBottom);
-                    if (atBottom) setLiveUnreadCount(0);
+                    if (atBottom) {
+                      if (pendingLiveRef.current.length > 0) {
+                        flushPendingLive();
+                      } else {
+                        setLiveUnreadCount(0);
+                      }
+                    }
                   }}
-                  className="px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col items-stretch text-left"
+                  className="px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col-reverse items-stretch gap-0.5 text-left"
                 >
                   {liveFeed.length === 0 ? (
-                    <div className="mt-auto px-1 py-0.5 text-[11px] text-slate-400">
+                    <div className="px-1 py-0.5 text-[11px] text-slate-400">
                       {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
                     </div>
                   ) : (
-                    <div className="mt-auto flex flex-col items-stretch gap-0.5">
-                      {liveFeed.map((item, idx) => {
-                        const rowOpacity = idx >= liveFeed.length - 3 ? "opacity-100" : "opacity-85";
+                    liveFeed
+                      .slice()
+                      .reverse()
+                      .map((item, revIdx) => {
+                        const rowOpacity = revIdx < 3 ? "opacity-100" : "opacity-85";
+                        const shouldAnimate = item.ts >= liveOpenedAtRef.current;
                         return (
                           <div
                             key={item.id}
-                            className={`live-whisper-enter shrink-0 flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
-                            title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
+                            data-testid="live-whisper-row"
+                            className={
+                              shouldAnimate
+                                ? "live-whisper-slot live-whisper-slot-enter"
+                                : "live-whisper-slot"
+                            }
                           >
+                            <div className="min-h-0 overflow-hidden">
+                              <div
+                                className={`${
+                                  shouldAnimate ? "live-whisper-enter " : ""
+                                }flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
+                                title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
+                              >
                           {item.preview?.irisUrl ? (
                             <a
                               href={item.preview.irisUrl}
@@ -1215,10 +1300,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                               aria-label="Open post on social.iris.to"
                             />
                           ) : null}
-                        </div>
-                      );
-                      })}
-                    </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })
                   )}
                 </div>
                 {!livePinned && (
@@ -1259,7 +1345,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                   <input
                     type="text"
                     data-testid="live-note-input"
-                    aria-label="Post a live Nostr note"
+                    aria-label="What's up?"
                     value={liveNoteDraft}
                     onChange={(e) => {
                       setLiveNoteDraft(e.target.value);
@@ -1271,7 +1357,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                         (e.currentTarget as HTMLInputElement).blur();
                       }
                     }}
-                    placeholder="Post a note…"
+                    placeholder="What's up?"
                     maxLength={500}
                     className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none select-text px-1.5 py-0.5"
                   />
@@ -1302,7 +1388,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       {/* Click-spotlight directed connection summary pill */}
       {spotlight && !isEmptyGraph && (
         <div
-          className={`${hideOnMobileSheet} absolute bottom-11 left-3 md:left-4 z-20 flex-wrap items-center gap-2.5 rounded-2xl border glass-panel px-3 py-2 text-xs max-w-[calc(100%-5rem)]`}
+          className={`${hideOnMobileSheet} absolute bottom-11 left-3 ${
+            leftPanelOpen ? "md:left-[348px] xl:left-[376px]" : "md:left-4"
+          } transition-[left] duration-200 z-20 flex-wrap items-center gap-2.5 rounded-2xl border glass-panel px-3 py-2 text-xs max-w-[calc(100%-5rem)]`}
         >
           <Avatar
             width={26}

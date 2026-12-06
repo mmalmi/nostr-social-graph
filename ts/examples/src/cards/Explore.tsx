@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import * as nip19 from "nostr-tools/nip19";
 import { Avatar } from "../ui/Avatar";
-import { UserName } from "../ui/UserName";
+import { AvatarStripHoverPreview } from "../ui/FollowAvatarStrip";
 import { resolveDisplayName } from "../utils/coolName";
 import { graphClient } from "../worker/graphClient";
 import type { ExploreBucket, RelationUserItem } from "../worker/protocol";
@@ -173,7 +173,7 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
 
     return (
       <div className="flex flex-col gap-1 py-2.5">
-        <div className="flex items-center justify-between gap-2 min-h-[22px]">
+        <div className="flex items-center justify-between gap-2 min-h-[22px] w-full overflow-hidden">
           <div className="flex items-center gap-2 shrink-0">
             <span
               className="inline-flex items-center justify-center min-w-[24px] h-6 px-1 rounded-full text-xs font-bold text-white shrink-0"
@@ -188,16 +188,7 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
               {count.toLocaleString()}
             </span>
           </div>
-          {hovered && (
-            <div className="flex items-center gap-1.5 min-w-0 text-[11px] justify-end">
-              <UserName
-                pubKey={hovered.pubKey}
-                name={hovered.name}
-                nip05={hovered.nip05}
-                className="truncate max-w-[130px]"
-              />
-            </div>
-          )}
+          {hovered && <AvatarStripHoverPreview user={hovered} />}
         </div>
 
         <div
@@ -215,7 +206,9 @@ const DistanceAvatarRow: React.FC<DistanceAvatarRowProps> = React.memo(
               <Link
                 key={user.pubKey}
                 to={`/${nip19.npubEncode(user.pubKey)}`}
-                title={resolved.text}
+                title={
+                  user.distance < 1000 ? `${resolved.text} (${user.distance}°)` : resolved.text
+                }
                 onMouseEnter={() => setHovered(user)}
                 onFocus={() => setHovered(user)}
                 className={`relative shrink-0 cursor-pointer rounded-full transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${

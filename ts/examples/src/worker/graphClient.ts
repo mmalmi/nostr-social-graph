@@ -2,6 +2,7 @@
 import mobileGraphUrl from "../../../data/socialGraph.bin?url";
 import profileDataUrl from "../../../data/profileData.json?url";
 import expandedMeta from "../utils/expandedGraphMeta.json";
+import { settingsStore } from "../utils/settings";
 import type {
   ExploreBucket,
   GraphStatusSnapshot,
@@ -159,12 +160,17 @@ class GraphWorkerClient {
         profileDataUrl: resolvedProfiles,
         hashtreeIndexRef,
         blossomServersRaw,
+        includeOvermuted: settingsStore.getState().showOvermuted,
       },
     });
   }
 
   setRoot(root: string): Promise<GraphStatusSnapshot> {
     return this.call({ type: "setRoot", root });
+  }
+
+  setIncludeOvermuted(includeOvermuted: boolean): Promise<GraphStatusSnapshot> {
+    return this.call({ type: "setIncludeOvermuted", includeOvermuted });
   }
 
   async getProfileSummary(pubKey: string): Promise<ProfileSummary> {

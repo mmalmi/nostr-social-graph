@@ -209,9 +209,9 @@ export class FastProfileStore {
 
       if (lex <= 0) continue;
 
-      // Hide overmuted/muted users altogether from search results.
+      // Hide overmuted/muted users from search results unless explicitly shown in settings.
       const gid = graph.idOf(this.pubKeys[i]);
-      if (gid !== -1 && graph.isOvermutedById(gid)) continue;
+      if (gid !== -1 && !graph.getIncludeOvermuted() && graph.isOvermutedById(gid)) continue;
 
       // Fast social boost for tie-breaking among lexical candidates.
       let social = 0;

@@ -533,6 +533,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
             <span className="min-w-0">
               <span className="block text-xs font-medium text-slate-100">
+                Show avatars on graph
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">
+                Cross-fade stars into profile avatars when zooming in.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-show-avatars-toggle"
+              checked={settings.showAvatars}
+              onChange={(e) => settingsStore.update({ showAvatars: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-100">
                 Show mute lists &amp; muted by
               </span>
               <span className="block mt-0.5 text-[11px] text-slate-400">
@@ -544,6 +562,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               data-testid="settings-show-mutes-toggle"
               checked={settings.showMutes}
               onChange={(e) => settingsStore.update({ showMutes: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-100">
+                Show overmuted users
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">
+                Include heavily muted accounts in the graph, search, and lists.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-show-overmuted-toggle"
+              checked={settings.showOvermuted}
+              onChange={(e) => settingsStore.update({ showOvermuted: e.target.checked })}
               className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
             />
           </label>

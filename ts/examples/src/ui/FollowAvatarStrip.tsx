@@ -28,6 +28,43 @@ function distanceSummaryLabel(distance: number, followedByFriendsCount: number):
   return "Outside graph";
 }
 
+export const AvatarStripHoverPreview: React.FC<{
+  user: Pick<RelationUserItem, "pubKey" | "name" | "nip05" | "distance">;
+  showDegree?: boolean;
+}> = ({ user, showDegree = true }) => (
+  <div
+    data-testid="avatar-strip-hover-preview"
+    className="flex flex-1 items-center justify-end gap-1.5 min-w-0 text-[11px] overflow-hidden"
+  >
+    <UserName
+      pubKey={user.pubKey}
+      name={user.name}
+      nip05={user.nip05}
+      className="min-w-0 truncate"
+    />
+    {showDegree && (
+      <span
+        data-testid="avatar-strip-hover-degree"
+        className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200 tabular-nums"
+      >
+        {user.distance < 1000 ? (
+          <>
+            <span
+              className="inline-block w-1.5 h-1.5 rounded-full"
+              style={{
+                backgroundColor: DISTANCE_PALETTE_CSS[Math.min(user.distance, 5)],
+              }}
+            />
+            {user.distance}°
+          </>
+        ) : (
+          <span className="text-slate-400">∞</span>
+        )}
+      </span>
+    )}
+  </div>
+);
+
 interface FollowAvatarStripProps {
   pubKey: string;
   relation: RelationKind;
@@ -35,6 +72,7 @@ interface FollowAvatarStripProps {
   totalCount: number;
   graphVersion: number;
   ready: boolean;
+  testId?: string;
 }
 
 export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
@@ -44,6 +82,7 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
   totalCount,
   graphVersion,
   ready,
+  testId,
 }) => {
   const initialCached = graphClient.getCachedFirstRelationsPage(pubKey, relation);
   const [items, setItems] = useState<RelationUserItem[]>(() => initialCached?.items ?? []);
@@ -168,37 +207,15 @@ export const FollowAvatarStrip: React.FC<FollowAvatarStripProps> = ({
   }, [loadMore]);
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2 min-h-[18px]">
+    <div data-testid={testId} className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-2 min-h-[18px] w-full overflow-hidden">
         <div className="flex items-center gap-1.5 text-xs shrink-0">
           <span className="text-slate-400 font-medium">{label}</span>
           <span className="font-semibold text-slate-100 tabular-nums">
             {totalCount.toLocaleString()}
           </span>
         </div>
-        {hovered && (
-          <div className="flex items-center gap-1.5 min-w-0 text-[11px] justify-end">
-            <UserName
-              pubKey={hovered.pubKey}
-              name={hovered.name}
-              nip05={hovered.nip05}
-              className="truncate max-w-[140px]"
-            />
-            {hovered.distance < 1000 && (
-              <span
-                className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-800/80 border border-slate-700/70 text-[10px] font-medium text-slate-200"
-              >
-                <span
-                  className="inline-block w-1.5 h-1.5 rounded-full"
-                  style={{
-                    backgroundColor: DISTANCE_PALETTE_CSS[Math.min(hovered.distance, 5)],
-                  }}
-                />
-                {hovered.distance}°
-              </span>
-            )}
-          </div>
-        )}
+        {hovered && <AvatarStripHoverPreview user={hovered} />}
       </div>
 
       {totalCount > 0 && (

@@ -212,9 +212,52 @@ describe("examples settings store", () => {
     settingsStore.resetAll();
     expect(settingsStore.getActiveRelays()).toEqual([...DEFAULT_GRAPH_RELAYS]);
     expect(settingsStore.getState().showMutes).toBe(false);
+    expect(settingsStore.getState().showOvermuted).toBe(false);
+    expect(settingsStore.getState().showAvatars).toBe(true);
+    expect(settingsStore.getState().showClusterLabels).toBe(true);
+    expect(settingsStore.getState().graphMaxDistance).toBe(4);
+    expect(settingsStore.getState().graphNodeLimit).toBeNull();
+    expect(settingsStore.getState().graphDirection).toBe("outbound");
+    expect(settingsStore.getState().graphColorMode).toBe("clusters");
+    expect(settingsStore.getState().graphIs3D).toBe(false);
+    expect(settingsStore.getState().liveFeedOpen).toBeNull();
 
-    settingsStore.update({ showMutes: true });
-    expect(settingsStore.getState().showMutes).toBe(true);
+    settingsStore.update({
+      showMutes: true,
+      showOvermuted: true,
+      showAvatars: false,
+      showClusterLabels: false,
+      graphMaxDistance: 2,
+      graphNodeLimit: 10000,
+      graphDirection: "mutual",
+      graphColorMode: "distance",
+      graphIs3D: true,
+      liveFeedOpen: false,
+    });
+    expect(settingsStore.getState()).toMatchObject({
+      showMutes: true,
+      showOvermuted: true,
+      showAvatars: false,
+      showClusterLabels: false,
+      graphMaxDistance: 2,
+      graphNodeLimit: 10000,
+      graphDirection: "mutual",
+      graphColorMode: "distance",
+      graphIs3D: true,
+      liveFeedOpen: false,
+    });
+
+    // Invalid display values fall back safely during normalization
+    const fallbackNorm = normalizeAppSettings({
+      graphMaxDistance: 99,
+      graphNodeLimit: 777,
+      graphDirection: "invalid" as unknown as "outbound",
+      graphColorMode: "invalid" as unknown as "clusters",
+    });
+    expect(fallbackNorm.graphMaxDistance).toBe(4);
+    expect(fallbackNorm.graphNodeLimit).toBeNull();
+    expect(fallbackNorm.graphDirection).toBe("outbound");
+    expect(fallbackNorm.graphColorMode).toBe("clusters");
 
     settingsStore.addRelay("relay.custom.test");
     expect(settingsStore.getActiveRelays()).toContain("wss://relay.custom.test");
@@ -282,6 +325,31 @@ describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () =
     expect(topMuted).toEqual([{ pk: pk(9), count: 1 }]);
     expect(Array.from(g.getSortedRelationIds(pk(8), "muted")).map((id) => g.strOf(id))).toEqual([pk(9)]);
     expect(Array.from(g.getSortedRelationIds(pk(9), "mutedBy")).map((id) => g.strOf(id))).toEqual([pk(8)]);
+
+    // Overmuted toggle hides overmuted users by default and reveals them when enabled
+    g.applyEvent({ kind: 3, pubkey: pk(2), created_at: ts + 1, tags: [["p", pk(3)], ["p", pk(10)]] });
+    g.applyEvent({ kind: 10000, pubkey: pk(1), created_at: ts + 1, tags: [["p", pk(10)]] });
+    expect(g.isOvermuted(pk(10))).toBe(true);
+    expect(g.getIncludeOvermuted()).toBe(false);
+    expect(Array.from(g.getSortedRelationIds(pk(2), "following")).map((id) => g.strOf(id))).not.toContain(pk(10));
+    expect(
+      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50, direction: "outbound" }).pubKeys
+    ).not.toContain(pk(10));
+
+    expect(g.setIncludeOvermuted(true)).toBe(true);
+    expect(Array.from(g.getSortedRelationIds(pk(2), "following")).map((id) => g.strOf(id))).toContain(pk(10));
+    expect(
+      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50, direction: "outbound" }).pubKeys
+    ).toContain(pk(10));
+    expect(
+      g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 50, direction: "outbound" }).overmutedPubKeys
+    ).toEqual([]);
+
+    // Unreachable users (distance -1 internally) sort AFTER reachable users in getSortedRelationIds
+    g.applyEvent({ kind: 3, pubkey: pk(9), created_at: ts + 2, tags: [["p", pk(2)]] });
+    const followersOf2 = Array.from(g.getSortedRelationIds(pk(2), "followers")).map((id) => g.strOf(id));
+    expect(followersOf2[0]).toBe(pk(1)); // distance 0 first
+    expect(followersOf2[followersOf2.length - 1]).toBe(pk(9)); // unreachable last
   });
 });
 

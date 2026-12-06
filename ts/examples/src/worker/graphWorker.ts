@@ -30,6 +30,7 @@ interface CachedGraphMeta {
 }
 
 let graph: CompactSocialGraph = CompactSocialGraph.empty(expandedMeta.root);
+let includeOvermutedPref = false;
 const profiles = new FastProfileStore();
 let initConfig: InitConfig | null = null;
 let rawCurrentBytes: Uint8Array | null = null;
@@ -213,6 +214,7 @@ function loadGraphBytes(
   emitStatus({ loading: true, progressStage: "Indexing graph…", error: null });
   const t0 = performance.now();
   const next = CompactSocialGraph.fromBinary(root, bytes);
+  next.setIncludeOvermuted(includeOvermutedPref);
   const decodeMs = +(performance.now() - t0).toFixed(1);
   graph = next;
   rawCurrentBytes = bytes;
@@ -275,7 +277,7 @@ async function getHashtreeSearch(): Promise<((q: string, limit: number) => Promi
           for (const r of results) {
             const pk = r.id.toLowerCase();
             const gid = graph.idOf(pk);
-            if (gid !== -1 && graph.isOvermutedById(gid)) continue;
+            if (gid !== -1 && !graph.getIncludeOvermuted() && graph.isOvermutedById(gid)) continue;
             const p = profiles.getProfile(pk);
             filtered.push({
               pubKey: pk,
@@ -643,6 +645,8 @@ async function handleLoadPreset(tier: "expanded" | "mobile"): Promise<void> {
 
 async function handleInit(config: InitConfig): Promise<GraphStatusSnapshot> {
   initConfig = config;
+  includeOvermutedPref = config.includeOvermuted === true;
+  graph.setIncludeOvermuted(includeOvermutedPref);
   profileInitPromise = initProfiles(config.profileDataUrl);
   const profileTask = profileInitPromise;
 
@@ -711,6 +715,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         layoutVersionCounter++;
         cachedExplore = null;
         emitStatus({ stats: graph.visibleSize() });
+        self.postMessage({ id: req.id, ok: true, result: status });
+        break;
+      }
+      case "setIncludeOvermuted": {
+        includeOvermutedPref = Boolean(req.includeOvermuted);
+        const changed = graph.setIncludeOvermuted(includeOvermutedPref);
+        if (changed) {
+          versionCounter++;
+          layoutVersionCounter++;
+          cachedExplore = null;
+          relationCache.clear();
+          distancePageCache.clear();
+          emitStatus({ stats: graph.visibleSize() });
+        }
         self.postMessage({ id: req.id, ok: true, result: status });
         break;
       }

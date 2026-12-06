@@ -23,6 +23,7 @@ interface ProfileCardProps {
   graphVersion: number;
   ready: boolean;
   embedded?: boolean;
+  scrollBodyRef?: React.RefObject<HTMLDivElement | null>;
   onClose?: () => void;
   viewAsSelectedUser: () => void;
   onResetToDefault: () => void;
@@ -40,6 +41,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   graphVersion,
   ready,
   embedded = false,
+  scrollBodyRef,
   onClose,
   viewAsSelectedUser,
   onResetToDefault,
@@ -52,6 +54,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [aboutExpanded, setAboutExpanded] = useState(false);
   const [aboutOverflows, setAboutOverflows] = useState(false);
   const aboutRef = useRef<HTMLDivElement | null>(null);
+  const internalScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeScrollRef = scrollBodyRef ?? internalScrollRef;
 
   // Use synchronous cached summary when switching between users so the card never flashes empty
   // or triggers redundant missing-profile lookups during the ~2ms worker round-trip.
@@ -75,7 +79,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   useEffect(() => {
     setCopied(false);
     setAboutExpanded(false);
-  }, [normalizedPubKey]);
+    activeScrollRef.current?.scrollTo({ top: 0 });
+  }, [normalizedPubKey, activeScrollRef]);
 
   const resolvedTitleName = resolveDisplayName(
     displaySummary?.profile.name,
@@ -320,11 +325,19 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
     <div
       className={
         embedded
-          ? "flex flex-col gap-3 p-4"
+          ? "flex-1 min-h-0 flex flex-col"
           : "flex flex-col gap-4 p-5 rounded-2xl border glass-panel"
       }
     >
-      <div className="flex flex-row gap-2.5 justify-between items-start min-h-[48px]">
+      <div
+        data-testid="profile-sticky-header"
+        data-sheet-handle={embedded ? "true" : undefined}
+        className={
+          embedded
+            ? "shrink-0 flex flex-row gap-2.5 justify-between items-center px-4 pt-1.5 md:pt-3.5 pb-3 border-b border-slate-700/55"
+            : "flex flex-row gap-2.5 justify-between items-start min-h-[48px]"
+        }
+      >
         <div className="flex flex-row gap-3 items-center min-w-0">
           <Avatar
             width={48}
@@ -394,6 +407,15 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         </div>
       </div>
 
+      <div
+        ref={activeScrollRef}
+        data-testid="profile-scroll-body"
+        className={
+          embedded
+            ? "flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 flex flex-col gap-3"
+            : "flex flex-col gap-4"
+        }
+      >
       {/* Primary actions row when signed in with write access: Follow/Unfollow + View as */}
       {showFollowButton && (
         <div className="flex flex-col gap-1.5">
@@ -569,6 +591,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           {/* Infinite horizontal-scrollable Following & Known followers strips (with counts preserved) */}
           <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-800/75">
             <FollowAvatarStrip
+              testId="profile-following-strip"
               pubKey={displaySummary.pubKey}
               relation="following"
               label="Following"
@@ -577,6 +600,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
               ready={ready}
             />
             <FollowAvatarStrip
+              testId="profile-followers-strip"
               pubKey={displaySummary.pubKey}
               relation="followers"
               label="Known followers"
@@ -586,26 +610,24 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
             />
             {settings.showMutes && (
               <>
-                <div data-testid="profile-mute-list-strip">
-                  <FollowAvatarStrip
-                    pubKey={displaySummary.pubKey}
-                    relation="muted"
-                    label="Mute list"
-                    totalCount={displaySummary.mutedCount}
-                    graphVersion={graphVersion}
-                    ready={ready}
-                  />
-                </div>
-                <div data-testid="profile-muted-by-strip">
-                  <FollowAvatarStrip
-                    pubKey={displaySummary.pubKey}
-                    relation="mutedBy"
-                    label="Muted by"
-                    totalCount={displaySummary.mutedByCount}
-                    graphVersion={graphVersion}
-                    ready={ready}
-                  />
-                </div>
+                <FollowAvatarStrip
+                  testId="profile-mute-list-strip"
+                  pubKey={displaySummary.pubKey}
+                  relation="muted"
+                  label="Mute list"
+                  totalCount={displaySummary.mutedCount}
+                  graphVersion={graphVersion}
+                  ready={ready}
+                />
+                <FollowAvatarStrip
+                  testId="profile-muted-by-strip"
+                  pubKey={displaySummary.pubKey}
+                  relation="mutedBy"
+                  label="Muted by"
+                  totalCount={displaySummary.mutedByCount}
+                  graphVersion={graphVersion}
+                  ready={ready}
+                />
               </>
             )}
           </div>
@@ -731,6 +753,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
       </div>
 
       <UserPostsFeed pubKey={cardPubKey} />
+      </div>
 
       {shareMenuOpen &&
         canNativeShare &&

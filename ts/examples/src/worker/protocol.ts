@@ -91,11 +91,13 @@ export interface InitConfig {
   profileDataUrl: string;
   hashtreeIndexRef: string | null;
   blossomServersRaw: string | null;
+  includeOvermuted?: boolean;
 }
 
 export type WorkerRequest =
   | { id: number; type: "init"; config: InitConfig }
   | { id: number; type: "setRoot"; root: string }
+  | { id: number; type: "setIncludeOvermuted"; includeOvermuted: boolean }
   | { id: number; type: "getProfileSummary"; pubKey: string }
   | {
       id: number;
