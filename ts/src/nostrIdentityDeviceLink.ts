@@ -1,5 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, type Event, type Filter } from 'nostr-tools';
+import type { Filter } from 'nostr-tools/filter';
+import * as nip19 from 'nostr-tools/nip19';
+import * as nip44 from 'nostr-tools/nip44';
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
 import { FACT_OP_KIND } from './factEvents.js';
 import {
   buildIdentityLinkRequestEvent,

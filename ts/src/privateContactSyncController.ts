@@ -1,4 +1,4 @@
-import type { Event } from 'nostr-tools';
+import type { Event } from 'nostr-tools/pure';
 import {
   acknowledgePrivateContactEvent, editPrivateContact, mergePrivateContactDocument,
   openPrivateContactEvent, pendingPrivateContacts, preparePrivateContactEvent,

@@ -1,7 +1,7 @@
 /** Standard Nostr events without signatures. Admit only through authenticated private transport. */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { getEventHash, type UnsignedEvent } from 'nostr-tools';
+import { getEventHash, type UnsignedEvent } from 'nostr-tools/pure';
 import { buildFactOpDraft, type FactEventDraft } from './factEvents.js';
 import { validatePrivateContactDocument, mergePrivateContactFields,
   restorePrivateContactSync, migratePrivateContactSync, privateContactDocuments, type PrivateContactSyncState, type PrivateContactDocument, type PrivateContactField, type PrivateContactRegister } from './privateContactSyncV2.js';

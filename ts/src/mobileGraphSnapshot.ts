@@ -1,5 +1,5 @@
 import { sha256, toHex } from '@hashtree/core';
-import { nip19 } from 'nostr-tools';
+import * as nip19 from 'nostr-tools/nip19';
 import { SocialGraph } from './SocialGraph.js';
 import { fromBinary } from './SocialGraphBinary.js';
 import { checkMobileGraphCoverage, MOBILE_GRAPH_MAX_BYTES, mobileGraphFile, openGraphSnapshot, type GraphSnapshot, type GraphSnapshotOptions } from './hashtreeSnapshot.js';

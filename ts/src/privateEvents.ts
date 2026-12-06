@@ -1,6 +1,6 @@
 import { buildFactOpDraft } from './factEvents.js';
 import { verifyEvent } from 'nostr-pubsub/verify';
-import { getEventHash, type Event, type UnsignedEvent } from 'nostr-tools';
+import { getEventHash, type Event, type UnsignedEvent } from 'nostr-tools/pure';
 
 /** An ordinary Nostr event without a signature. Transport must authenticate admission. */
 export type PrivateEvent = UnsignedEvent & { id: string };

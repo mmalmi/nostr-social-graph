@@ -1,5 +1,5 @@
 import { verifyEvent } from 'nostr-pubsub/verify';
-import type { Event } from 'nostr-tools';
+import type { Event } from 'nostr-tools/pure';
 
 export function requireKind(event: Event, expected: number): void {
   if (event.kind !== expected) {

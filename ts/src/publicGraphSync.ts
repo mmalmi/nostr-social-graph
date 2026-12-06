@@ -1,5 +1,5 @@
 import { verifyEvent, warmupVerifier } from 'nostr-pubsub/verify';
-import type { Event } from 'nostr-tools';
+import type { Event } from 'nostr-tools/pure';
 import { SocialGraph } from './SocialGraph.js';
 import { fromBinary } from './SocialGraphBinary.js';
 import { checkMobileGraphCoverage, openGraphSnapshot, mobileGraphFile, MOBILE_GRAPH_MAX_BYTES, type GraphSnapshotOptions } from './hashtreeSnapshot.js';

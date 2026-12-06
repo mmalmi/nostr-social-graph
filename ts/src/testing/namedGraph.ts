@@ -1,5 +1,6 @@
 import { HashTree, LinkType, MemoryStore, fromHex, sha256, toHex } from '@hashtree/core';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import * as nip19 from 'nostr-tools/nip19';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SocialGraph } from '../SocialGraph.js';
 import { toBinary } from '../SocialGraphBinary.js';
 

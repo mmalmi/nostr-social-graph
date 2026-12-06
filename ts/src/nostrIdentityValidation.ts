@@ -1,4 +1,4 @@
-import type { Event } from 'nostr-tools';
+import type { Event } from 'nostr-tools/pure';
 import type { SignedNostrIdentityRosterOp } from './nostrIdentity.js';
 import { stableStringify } from './nostrIdentityJson.js';
 import { parseNostrIdentityRosterOpEvent } from './nostrIdentityEvents.js';

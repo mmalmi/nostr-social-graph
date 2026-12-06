@@ -10,7 +10,8 @@ import {
 } from './factEvents.js';
 import type { NostrEvent } from './utils.js';
 import { verifyEvent } from 'nostr-pubsub/verify';
-import { finalizeEvent, getPublicKey, nip44, type Event } from 'nostr-tools';
+import * as nip44 from 'nostr-tools/nip44';
+import { finalizeEvent, getPublicKey, type Event } from 'nostr-tools/pure';
 
 export const IDENTITY_GRAPH_ROSTER_SCHEMA = 1;
 export const IDENTITY_GRAPH_KEY_ACCEPTANCE_SCHEMA = 1;

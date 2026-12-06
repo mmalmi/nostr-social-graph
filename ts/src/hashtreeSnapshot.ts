@@ -1,7 +1,8 @@
 import { BLOB_MAX_BYTES, HashTree, LinkType, sha256, toHex, type CID, type Store } from '@hashtree/core';
 import { parseHashtreeRootEvent, HASHTREE_ROOT_KIND } from '@hashtree/nostr';
 import { verifyEvent, warmupVerifier } from 'nostr-pubsub/verify';
-import { nip19, type Event } from 'nostr-tools';
+import * as nip19 from 'nostr-tools/nip19';
+import type { Event } from 'nostr-tools/pure';
 
 /** Signing identity of the named directory, independent of the scoring root in its manifest. */
 export const DEFAULT_GRAPH_SNAPSHOT = {

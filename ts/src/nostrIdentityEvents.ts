@@ -1,4 +1,4 @@
-import { finalizeEvent, getPublicKey, type Event } from 'nostr-tools';
+import { finalizeEvent, getPublicKey, type Event } from 'nostr-tools/pure';
 import {
   IDENTITY_CAPABILITY_ADMIN,
   IDENTITY_CAPABILITY_DECRYPT_SECRET_EPOCHS,

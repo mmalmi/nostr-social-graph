@@ -1,5 +1,5 @@
 import { verifyEvent } from 'nostr-pubsub/verify';
-import type { Event, EventTemplate } from 'nostr-tools';
+import type { Event, EventTemplate } from 'nostr-tools/pure';
 
 export const PRIVATE_CONTACT_SYNC_KIND = 30078;
 export const PRIVATE_CONTACT_SYNC_NAMESPACE = 'nostr-social-memory/v1';
