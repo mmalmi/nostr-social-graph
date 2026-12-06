@@ -31,7 +31,7 @@ export interface RequestProfilesOptions {
   force?: boolean;
 }
 
-const MAX_REMEMBERED_KEYS = 4_000;
+const MAX_REMEMBERED_KEYS = 12_000;
 
 function rememberBounded(set: Set<string>, key: string): void {
   if (!set.has(key) && set.size >= MAX_REMEMBERED_KEYS) {

@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import QRCode from "qrcode";
 import type { NostrEvent } from "nostr-pubsub";
 import { useAuth } from "../utils/auth";
 import {
+  CURRENCY_LABELS,
+  FIAT_CURRENCIES,
   convertFiatToSats,
   convertSats,
   formatSatsAmount,
@@ -70,16 +73,28 @@ function formatFiatChip(value: number, currency: FiatExchangeRateCurrency): stri
   }
 }
 
+type ZapCurrencyOption = FiatExchangeRateCurrency | "SAT";
+const ZAP_CURRENCY_OPTIONS: readonly ZapCurrencyOption[] = [...FIAT_CURRENCIES, "SAT"];
+
 export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPaid }) => {
   const titleId = useId();
   const settings = useAppSettings();
   const auth = useAuth();
   const currency = settings.primaryCurrency;
-  const exchangeRates = useExchangeRates(currency);
+  // Fetch BTC exchange rates whenever modal is open so any fiat option in the dropdown is live
+  const exchangeRates = useExchangeRates(open ? (isFiatCurrency(currency) ? currency : "USD") : currency);
   const canUseFiat = isFiatCurrency(currency) && Boolean(exchangeRates?.rates[currency]);
 
   const [inputUnit, setInputUnit] = useState<"fiat" | "sats">(() =>
     canUseFiat ? "fiat" : "sats"
+  );
+  const [currencyMenuOpen, setCurrencyMenuOpen] = useState(false);
+  const [currencyMenuPos, setCurrencyMenuPos] = useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0,
+  });
+  const [lastFiatCurrency, setLastFiatCurrency] = useState<FiatExchangeRateCurrency>(() =>
+    isFiatCurrency(currency) ? currency : "USD"
   );
   const [amountInput, setAmountInput] = useState<string>(() => {
     if (settings.defaultZapSats > 0) return String(settings.defaultZapSats);
@@ -93,11 +108,21 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
   const [error, setError] = useState<string | null>(null);
   const [activeInvoice, setActiveInvoice] = useState<ActiveInvoiceState | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrRetrySeq, setQrRetrySeq] = useState(0);
   const [invoiceCopied, setInvoiceCopied] = useState(false);
 
   const userEditedRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const currencyTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const currencyMenuRef = useRef<HTMLDivElement | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (isFiatCurrency(currency)) {
+      setLastFiatCurrency(currency);
+    }
+  }, [currency]);
 
   const recipientPubKey = target?.recipientPubKey?.toLowerCase() ?? "";
 
@@ -106,20 +131,24 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
     if (!open || !recipientPubKey) {
       setActiveInvoice(null);
       setQrDataUrl(null);
+      setQrError(null);
       setError(null);
       setPending(false);
       setInvoiceCopied(false);
       setSaveDefault(false);
+      setCurrencyMenuOpen(false);
       return;
     }
 
     userEditedRef.current = false;
     setActiveInvoice(null);
     setQrDataUrl(null);
+    setQrError(null);
     setError(null);
     setPending(false);
     setInvoiceCopied(false);
     setSaveDefault(false);
+    setCurrencyMenuOpen(false);
 
     const curSettings = settingsStore.getState();
     setComment(curSettings.defaultZapComment);
@@ -208,18 +237,67 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (currencyMenuOpen) {
+          setCurrencyMenuOpen(false);
+          currencyTriggerRef.current?.focus();
+          return;
+        }
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       if (prevFocused?.isConnected) {
         prevFocused.focus({ preventScroll: true });
       }
     };
-  }, [open, onClose]);
+  }, [open, onClose, currencyMenuOpen]);
+
+  // Position & dismiss the floating currency dropdown portal
+  useLayoutEffect(() => {
+    if (!currencyMenuOpen) return;
+    const updatePos = () => {
+      const trigger = currencyTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuW = 152;
+      const menuH = 276;
+      const left = Math.max(8, Math.min(Math.round(rect.right - menuW), window.innerWidth - menuW - 8));
+      const below = Math.round(rect.bottom + 6);
+      const top =
+        below + menuH < window.innerHeight
+          ? below
+          : Math.max(8, Math.round(rect.top - menuH - 6));
+      setCurrencyMenuPos({ top, left });
+    };
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    return () => {
+      window.removeEventListener("resize", updatePos);
+      window.removeEventListener("scroll", updatePos, true);
+    };
+  }, [currencyMenuOpen]);
+
+  useEffect(() => {
+    if (!currencyMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const node = e.target as Node | null;
+      if (
+        (currencyTriggerRef.current && currencyTriggerRef.current.contains(node)) ||
+        (currencyMenuRef.current && currencyMenuRef.current.contains(node))
+      ) {
+        return;
+      }
+      setCurrencyMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [currencyMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -227,33 +305,82 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
     };
   }, []);
 
-  // Lazy-generate QR code only when an invoice is shown
+  // Generate QR code whenever an invoice is shown (with L-level & SVG fallbacks + visible error state)
   useEffect(() => {
-    if (!activeInvoice?.invoice) {
+    const rawInvoice = activeInvoice?.invoice?.trim();
+    if (!rawInvoice) {
       setQrDataUrl(null);
+      setQrError(null);
       return;
     }
     let cancelled = false;
     setQrDataUrl(null);
-    void import("qrcode")
-      .then((QRCode) =>
-        QRCode.toDataURL(activeInvoice.invoice.toUpperCase(), {
-          width: 240,
-          margin: 2,
-          errorCorrectionLevel: "M",
-          color: { dark: "#0f172a", light: "#ffffff" },
-        })
-      )
-      .then((url) => {
-        if (!cancelled) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setQrDataUrl(null);
+    setQrError(null);
+
+    const payload = rawInvoice.toUpperCase();
+    const renderQr = async (): Promise<string> => {
+      const qrApi = (QRCode as unknown as {
+        toDataURL?: typeof QRCode.toDataURL;
+        toString?: typeof QRCode.toString;
+        default?: { toDataURL?: typeof QRCode.toDataURL; toString?: typeof QRCode.toString };
       });
+      const toDataURL = qrApi.toDataURL ?? qrApi.default?.toDataURL;
+      const toString = qrApi.toString ?? qrApi.default?.toString;
+
+      let lastErr: unknown = null;
+      if (typeof toDataURL === "function") {
+        for (const level of ["M", "L"] as const) {
+          try {
+            const url = await toDataURL(payload, {
+              width: 240,
+              margin: 2,
+              errorCorrectionLevel: level,
+              color: { dark: "#0f172a", light: "#ffffff" },
+            });
+            if (url) return url;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+      }
+      if (typeof toString === "function") {
+        try {
+          const svg = await toString(payload, {
+            type: "svg",
+            margin: 2,
+            errorCorrectionLevel: "L",
+            color: { dark: "#0f172a", light: "#ffffff" },
+          });
+          if (svg) {
+            return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error
+        ? lastErr
+        : new Error(typeof lastErr === "string" && lastErr ? lastErr : "Failed to generate QR code.");
+    };
+
+    void renderQr()
+      .then((url) => {
+        if (!cancelled) {
+          setQrDataUrl(url);
+          setQrError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setQrDataUrl(null);
+          setQrError(err instanceof Error ? err.message : "Could not render QR code.");
+        }
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [activeInvoice?.invoice]);
+  }, [activeInvoice?.invoice, qrRetrySeq]);
 
   const parsedInputNumber = useMemo(() => {
     const clean = amountInput.trim().replace(",", ".");
@@ -277,35 +404,51 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
     if (inputUnit === "fiat") {
       return `≈ ${resolvedSats.toLocaleString()} sats`;
     }
-    if (isFiatCurrency(currency) && exchangeRates) {
-      const formatted = formatSatsAmount(resolvedSats, currency, exchangeRates);
+    const hintFiat = isFiatCurrency(currency) ? currency : lastFiatCurrency;
+    if (exchangeRates?.rates[hintFiat]) {
+      const formatted = formatSatsAmount(resolvedSats, hintFiat, exchangeRates);
       return formatted !== "—" ? `≈ ${formatted}` : "";
     }
     return "";
-  }, [resolvedSats, inputUnit, currency, exchangeRates]);
+  }, [resolvedSats, inputUnit, currency, lastFiatCurrency, exchangeRates]);
 
   const endpointUrl = useMemo(() => getZapEndpointUrl(lightningInfo), [lightningInfo]);
   const hasAddress = Boolean(endpointUrl);
 
-  const toggleUnit = useCallback(() => {
-    if (!canUseFiat || !isFiatCurrency(currency)) return;
-    userEditedRef.current = true;
-    if (inputUnit === "fiat") {
-      const sats = resolvedSats ?? DEFAULT_ZAP_SATS;
-      setInputUnit("sats");
-      setAmountInput(String(sats));
-    } else {
-      const sats = resolvedSats ?? DEFAULT_ZAP_SATS;
-      const fiatVal = convertSats(sats, currency, exchangeRates);
-      setInputUnit("fiat");
-      if (fiatVal !== null && fiatVal > 0) {
-        const decimals = currency === "JPY" ? 0 : 2;
-        setAmountInput(fiatVal.toFixed(decimals).replace(/\.00$/, ""));
-      } else {
-        setAmountInput(currency === "JPY" ? "100" : "1");
+  const activeCurrencyOption: ZapCurrencyOption =
+    inputUnit === "fiat" && isFiatCurrency(currency) ? currency : "SAT";
+
+  const handleSelectCurrency = useCallback(
+    (next: ZapCurrencyOption) => {
+      setCurrencyMenuOpen(false);
+      setError(null);
+      if (next === activeCurrencyOption) return;
+      userEditedRef.current = true;
+      const currentSats = resolvedSats ?? DEFAULT_ZAP_SATS;
+      settingsStore.update({ primaryCurrency: next });
+
+      if (next === "SAT") {
+        setInputUnit("sats");
+        setAmountInput(String(currentSats));
+        return;
       }
-    }
-  }, [canUseFiat, currency, exchangeRates, inputUnit, resolvedSats]);
+
+      if (exchangeRates?.rates[next]) {
+        setInputUnit("fiat");
+        const converted = convertSats(currentSats, next, exchangeRates);
+        if (converted !== null && converted > 0) {
+          const decimals = next === "JPY" ? 0 : 2;
+          setAmountInput(converted.toFixed(decimals).replace(/\.00$/, ""));
+        } else {
+          setAmountInput(next === "JPY" ? "100" : "1");
+        }
+      } else {
+        setInputUnit("sats");
+        setAmountInput(String(currentSats));
+      }
+    },
+    [activeCurrencyOption, resolvedSats, exchangeRates]
+  );
 
   const handleCopyInvoice = useCallback(async () => {
     if (!activeInvoice?.invoice) return;
@@ -461,7 +604,11 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
                 {activeInvoice.fallbackReason}
               </p>
             )}
-            <div className="w-[228px] h-[228px] rounded-2xl bg-white p-2.5 flex items-center justify-center shadow-lg">
+            <div
+              className={`w-[228px] h-[228px] rounded-2xl p-2.5 flex items-center justify-center shadow-lg ${
+                qrError ? "bg-slate-900/90 border border-rose-400/40" : "bg-white"
+              }`}
+            >
               {qrDataUrl ? (
                 <img
                   src={qrDataUrl}
@@ -471,6 +618,24 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
                   height={208}
                   className="w-full h-full object-contain block"
                 />
+              ) : qrError ? (
+                <div
+                  role="alert"
+                  data-testid="zap-modal-qr-error"
+                  className="flex flex-col items-center justify-center gap-2 text-center px-3"
+                >
+                  <div className="text-xs font-semibold text-rose-200">QR unavailable</div>
+                  <div className="text-[11px] text-rose-300/90 break-words leading-snug">
+                    {qrError}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQrRetrySeq((n) => n + 1)}
+                    className="px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
               ) : (
                 <div className="w-full h-full rounded-xl bg-slate-200 animate-pulse" />
               )}
@@ -608,19 +773,32 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
                     {secondaryConversionHint}
                   </span>
                 )}
-                {canUseFiat && isFiatCurrency(currency) ? (
-                  <button
-                    type="button"
-                    data-testid="zap-modal-unit-toggle"
-                    onClick={toggleUnit}
-                    title={`Switch to ${inputUnit === "fiat" ? "sats" : currency}`}
-                    className="px-2 py-0.5 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-600/70 text-[11px] font-semibold text-slate-200 transition-colors cursor-pointer"
+                <button
+                  ref={currencyTriggerRef}
+                  type="button"
+                  data-testid="zap-modal-currency-trigger"
+                  aria-haspopup="listbox"
+                  aria-expanded={currencyMenuOpen}
+                  aria-label="Select tip currency"
+                  onClick={() => setCurrencyMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-600/70 text-[11px] font-semibold text-slate-100 transition-colors cursor-pointer"
+                >
+                  <span>{activeCurrencyOption === "SAT" ? "sats" : activeCurrencyOption}</span>
+                  <svg
+                    viewBox="0 0 20 20"
+                    fill="currentColor"
+                    className={`w-3 h-3 text-slate-400 transition-transform ${
+                      currencyMenuOpen ? "rotate-180" : ""
+                    }`}
+                    aria-hidden="true"
                   >
-                    {inputUnit === "fiat" ? currency : "sats"}
-                  </button>
-                ) : (
-                  <span className="text-xs text-slate-400 pr-1 pointer-events-none">sats</span>
-                )}
+                    <path
+                      fillRule="evenodd"
+                      d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                </button>
               </div>
             </div>
 
@@ -691,6 +869,58 @@ export const ZapModal: React.FC<ZapModalProps> = ({ open, target, onClose, onPai
           </form>
         )}
       </div>
+
+      {currencyMenuOpen &&
+        createPortal(
+          <div
+            ref={currencyMenuRef}
+            role="listbox"
+            aria-label="Tip currency"
+            data-testid="zap-modal-currency-menu"
+            style={{ top: currencyMenuPos.top, left: currencyMenuPos.left, width: 152 }}
+            className="fixed z-[60] rounded-2xl border glass-popover p-1.5 flex flex-col gap-0.5 text-slate-100 select-none"
+          >
+            {ZAP_CURRENCY_OPTIONS.map((code) => {
+              const selected = code === activeCurrencyOption;
+              const disabled = code !== "SAT" && !exchangeRates?.rates[code];
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  disabled={disabled}
+                  data-testid={`zap-modal-currency-${code}`}
+                  onClick={() => handleSelectCurrency(code)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs font-medium text-left transition-colors ${
+                    selected
+                      ? "bg-violet-500/25 text-white"
+                      : disabled
+                        ? "text-slate-500 cursor-not-allowed"
+                        : "text-slate-200 hover:bg-slate-800/80 hover:text-white cursor-pointer"
+                  }`}
+                >
+                  <span>{code === "SAT" ? "sats (SAT)" : CURRENCY_LABELS[code]}</span>
+                  {selected && (
+                    <svg
+                      viewBox="0 0 20 20"
+                      fill="currentColor"
+                      className="w-3.5 h-3.5 text-violet-300 shrink-0"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fillRule="evenodd"
+                        d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
+                        clipRule="evenodd"
+                      />
+                    </svg>
+                  )}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
     </div>,
     document.body
   );

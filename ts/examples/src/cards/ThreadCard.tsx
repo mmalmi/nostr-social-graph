@@ -44,6 +44,12 @@ import {
   summarizeNoteEngagements,
   type NoteEngagementSummary,
 } from "../utils/noteParser";
+import {
+  planThreadViewportAnchor,
+  presentThreadReplies,
+  shouldRenderThreadContextEmbeds,
+  type ThreadReplyPresentation,
+} from "../utils/threadStability";
 import { settingsStore } from "../utils/settings";
 import { graphClient } from "../worker/graphClient";
 
@@ -55,6 +61,65 @@ interface ThreadAuthorMeta {
   picture?: string;
   distance?: number;
   mutualCount?: number;
+}
+
+function seedKnownAncestors(event: NostrEvent | null): NostrEvent[] {
+  if (!event) return [];
+  const chain: NostrEvent[] = [];
+  const visited = new Set<string>([event.id.toLowerCase()]);
+  let cur: NostrEvent = event;
+  for (let hop = 0; hop < MAX_ANCESTOR_HOPS; hop++) {
+    const directParent = getDirectReplyTargetId(cur.tags);
+    const rootFallback = hop === 0 ? getThreadRootEventId(cur.tags) : null;
+    const targetId =
+      directParent && !visited.has(directParent)
+        ? directParent
+        : rootFallback && !visited.has(rootFallback)
+          ? rootFallback
+          : null;
+    if (!targetId) break;
+    visited.add(targetId);
+    const known = getKnownEvent(targetId);
+    if (!known) break;
+    chain.unshift(known);
+    cur = known;
+  }
+  return chain;
+}
+
+function seedCachedAuthors(pubKeys: readonly (string | null | undefined)[]): {
+  authors: Record<string, ThreadAuthorMeta>;
+  fullKeys: Set<string>;
+} {
+  const authors: Record<string, ThreadAuthorMeta> = {};
+  const fullKeys = new Set<string>();
+  for (let i = 0; i < pubKeys.length; i++) {
+    const raw = pubKeys[i];
+    if (!raw) continue;
+    const pk = raw.toLowerCase();
+    if (authors[pk]) continue;
+    const summary = graphClient.getCachedProfileSummary(pk);
+    if (summary) {
+      fullKeys.add(pk);
+      authors[pk] = {
+        name: summary.profile.name,
+        nip05: summary.profile.nip05,
+        picture: summary.profile.picture,
+        distance: summary.distance,
+        mutualCount: summary.followedByFriendsCount,
+      };
+    } else {
+      const profile = graphClient.getCachedProfile(pk);
+      if (profile) {
+        authors[pk] = {
+          name: profile.name,
+          nip05: profile.nip05,
+          picture: profile.picture,
+        };
+      }
+    }
+  }
+  return { authors, fullKeys };
 }
 
 export interface ThreadCardProps {
@@ -88,6 +153,7 @@ interface ThreadNoteCardProps {
   variant: "ancestor" | "main" | "reply";
   engagement?: NoteEngagementSummary;
   showConnectorBelow?: boolean;
+  showEmbeds?: boolean;
   onOpenThread?: (event: NostrEvent) => void;
   onReplyClick: (event: NostrEvent) => void;
   onLike: (event: NostrEvent, content?: string, emojiTag?: string[]) => void;
@@ -117,6 +183,7 @@ const ThreadNoteCard: React.FC<ThreadNoteCardProps> = React.memo(
     variant,
     engagement = EMPTY_NOTE_ENGAGEMENT,
     showConnectorBelow = false,
+    showEmbeds = true,
     onOpenThread,
     onReplyClick,
     onLike,
@@ -363,7 +430,7 @@ const ThreadNoteCard: React.FC<ThreadNoteCardProps> = React.memo(
           )}
 
           {/* Media */}
-          {media.length > 0 && (
+          {showEmbeds && media.length > 0 && (
             <div className={`grid gap-1.5 ${media.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
               {media.map((item, idx) =>
                 item.kind === "image" ? (
@@ -478,20 +545,39 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
   const normalizedEventId = eventId.toLowerCase();
   const normalizedViewer = signedInPubKey?.toLowerCase() ?? null;
   const localScrollRef = useRef<HTMLDivElement | null>(null);
+  const innerContentRef = useRef<HTMLDivElement | null>(null);
   const mainNoteWrapRef = useRef<HTMLDivElement | null>(null);
+  const replyListRef = useRef<HTMLDivElement | null>(null);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
+  const prevEventIdRef = useRef(normalizedEventId);
+  const anchorBottomReserveRef = useRef(0);
 
-  const [mainEvent, setMainEvent] = useState<NostrEvent | null>(() =>
-    getKnownEvent(normalizedEventId)
+  const initialSeed = useMemo(() => {
+    const known = getKnownEvent(normalizedEventId);
+    const knownAncestors = seedKnownAncestors(known);
+    const cachedEng = getCachedNoteEngagement(normalizedEventId);
+    const initialPks: (string | null | undefined)[] = [
+      authorHint,
+      known?.pubkey,
+      ...knownAncestors.map((ev) => ev.pubkey),
+      ...(cachedEng?.replyEvents.map((ev) => ev.pubkey) ?? []),
+    ];
+    const seededAuthors = seedCachedAuthors(initialPks);
+    return { known, knownAncestors, cachedEng, seededAuthors };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [mainEvent, setMainEvent] = useState<NostrEvent | null>(() => initialSeed.known);
+  const [loadingMain, setLoadingMain] = useState<boolean>(() => !initialSeed.known);
+  const [ancestors, setAncestors] = useState<NostrEvent[]>(() => initialSeed.knownAncestors);
+  const [engagements, setEngagements] = useState<Record<string, NoteEngagementSummary>>(() =>
+    initialSeed.cachedEng ? { [normalizedEventId]: initialSeed.cachedEng } : {}
   );
-  const [loadingMain, setLoadingMain] = useState<boolean>(() => !getKnownEvent(normalizedEventId));
-  const [ancestors, setAncestors] = useState<NostrEvent[]>([]);
-  const [engagements, setEngagements] = useState<Record<string, NoteEngagementSummary>>(() => {
-    const cached = getCachedNoteEngagement(normalizedEventId);
-    return cached ? { [normalizedEventId]: cached } : {};
-  });
   const [loadingReplies, setLoadingReplies] = useState(true);
-  const [resolvedAuthors, setResolvedAuthors] = useState<Record<string, ThreadAuthorMeta>>({});
+  const [showLoadingRepliesIndicator, setShowLoadingRepliesIndicator] = useState(false);
+  const [resolvedAuthors, setResolvedAuthors] = useState<Record<string, ThreadAuthorMeta>>(
+    () => initialSeed.seededAuthors.authors
+  );
   const [replyDraft, setReplyDraft] = useState("");
   const [replySubmitting, setReplySubmitting] = useState(false);
   const [mediaModal, setMediaModal] = useState<{ items: MediaModalItem[]; index: number } | null>(
@@ -499,10 +585,16 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
   );
   const [zapTarget, setZapTarget] = useState<ZapModalTarget | null>(null);
 
-  const resolvedAuthorKeysRef = useRef<Set<string>>(new Set());
+  const resolvedAuthorKeysRef = useRef<Set<string>>(new Set(initialSeed.seededAuthors.fullKeys));
   const requestedAuthorPksRef = useRef<Set<string>>(new Set());
   const replyOrderRef = useRef<Map<string, number>>(new Map());
-  const ancestorAnchorRef = useRef<{ prevCount: number; mainTopBefore: number } | null>(null);
+  const ancestorAnchorRef = useRef<{ mainTopBefore: number } | null>(null);
+  const replyPresentationRef = useRef<ThreadReplyPresentation>({ shown: [], held: new Set() });
+  const [replyPresentation, setReplyPresentation] = useState<ThreadReplyPresentation>(() => ({
+    shown: initialSeed.cachedEng?.replyEvents ?? [],
+    held: new Set(),
+  }));
+  replyPresentationRef.current = replyPresentation;
 
   const setCombinedScrollRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -523,21 +615,123 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
     return Array.from(new Set([...relaysHint, ...activeRelays])).slice(0, 8);
   }, [relaysHint]);
 
-  // Reset per-thread state if eventId prop changes
+  // Reset per-thread state ONLY if eventId prop changes on a reused instance (never on initial mount)
   useEffect(() => {
+    if (prevEventIdRef.current === normalizedEventId) return;
+    prevEventIdRef.current = normalizedEventId;
     const known = getKnownEvent(normalizedEventId);
+    const knownAncestors = seedKnownAncestors(known);
     const cachedEng = getCachedNoteEngagement(normalizedEventId);
+    const seeded = seedCachedAuthors([
+      authorHint,
+      known?.pubkey,
+      ...knownAncestors.map((ev) => ev.pubkey),
+      ...(cachedEng?.replyEvents.map((ev) => ev.pubkey) ?? []),
+    ]);
+    resolvedAuthorKeysRef.current = new Set(seeded.fullKeys);
+    requestedAuthorPksRef.current.clear();
+    anchorBottomReserveRef.current = 0;
+    if (innerContentRef.current) {
+      innerContentRef.current.style.paddingBottom = "";
+    }
     setMainEvent(known);
     setLoadingMain(!known);
-    setAncestors([]);
+    setAncestors(knownAncestors);
     setEngagements(cachedEng ? { [normalizedEventId]: cachedEng } : {});
+    setResolvedAuthors(seeded.authors);
     setLoadingReplies(true);
+    setShowLoadingRepliesIndicator(false);
     setReplyDraft("");
     setMediaModal(null);
     setZapTarget(null);
     replyOrderRef.current = new Map();
     ancestorAnchorRef.current = null;
-  }, [normalizedEventId]);
+    const resetPres: ThreadReplyPresentation = {
+      shown: cachedEng?.replyEvents ?? [],
+      held: new Set(),
+    };
+    replyPresentationRef.current = resetPres;
+    setReplyPresentation(resetPres);
+  }, [normalizedEventId, authorHint]);
+
+  // Avoid flashing "Loading replies…" on fast cached/local threads
+  useEffect(() => {
+    if (!loadingReplies) {
+      setShowLoadingRepliesIndicator(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoadingRepliesIndicator(true), 240);
+    return () => clearTimeout(timer);
+  }, [loadingReplies]);
+
+  // Helper: resolve author summaries from the local graph worker BEFORE committing new cards
+  const hydrateAuthorSummaries = useCallback(
+    async (rawPubKeys: readonly (string | null | undefined)[]): Promise<Record<string, ThreadAuthorMeta>> => {
+      const syncHits: Record<string, ThreadAuthorMeta> = {};
+      const missing: string[] = [];
+      for (let i = 0; i < rawPubKeys.length; i++) {
+        const raw = rawPubKeys[i];
+        if (!raw) continue;
+        const pk = raw.toLowerCase();
+        if (resolvedAuthorKeysRef.current.has(pk) || requestedAuthorPksRef.current.has(pk)) continue;
+        const cached = graphClient.getCachedProfileSummary(pk);
+        if (cached) {
+          resolvedAuthorKeysRef.current.add(pk);
+          syncHits[pk] = {
+            name: cached.profile.name,
+            nip05: cached.profile.nip05,
+            picture: cached.profile.picture,
+            distance: cached.distance,
+            mutualCount: cached.followedByFriendsCount,
+          };
+        } else {
+          requestedAuthorPksRef.current.add(pk);
+          missing.push(pk);
+        }
+      }
+
+      if (missing.length === 0) return syncHits;
+
+      const entries = await Promise.all(
+        missing.map(async (pk) => {
+          try {
+            const summary = await graphClient.getProfileSummary(pk);
+            return [
+              pk,
+              {
+                name: summary.profile.name,
+                nip05: summary.profile.nip05,
+                picture: summary.profile.picture,
+                distance: summary.distance,
+                mutualCount: summary.followedByFriendsCount,
+              } satisfies ThreadAuthorMeta,
+            ] as const;
+          } catch {
+            requestedAuthorPksRef.current.delete(pk);
+            return null;
+          }
+        })
+      );
+
+      const updates: Record<string, ThreadAuthorMeta> = { ...syncHits };
+      const needRelayKind0: string[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry) continue;
+        const [pk, meta] = entry;
+        resolvedAuthorKeysRef.current.add(pk);
+        updates[pk] = meta;
+        if (!meta.name || !meta.picture) needRelayKind0.push(pk);
+      }
+      if (needRelayKind0.length > 0) {
+        requestMissingProfiles(needRelayKind0, (profile) => {
+          void graphClient.upsertProfile(profile);
+        });
+      }
+      return updates;
+    },
+    []
+  );
 
   // Notify Main of author pubkey so the graph star stays selected
   const resolvedMainAuthor = mainEvent?.pubkey?.toLowerCase() ?? authorHint?.toLowerCase() ?? null;
@@ -587,18 +781,17 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
     };
   }, [normalizedEventId, effectiveRelays]);
 
-  // Walk parent / ancestor chain upward from mainEvent
+  // Walk parent / ancestor chain upward from mainEvent, hydrating authors & committing cleanly with viewport anchor
   useEffect(() => {
     if (!mainEvent) return;
     let cancelled = false;
     const activeCancels: (() => void)[] = [];
 
-    const captureAnchor = (nextCount: number) => {
+    const captureMainNoteAnchor = () => {
       const scroller = localScrollRef.current;
       const mainEl = mainNoteWrapRef.current;
-      if (scroller && mainEl && scroller.scrollTop > 4) {
+      if (active && scroller && mainEl) {
         ancestorAnchorRef.current = {
-          prevCount: nextCount,
           mainTopBefore: mainEl.getBoundingClientRect().top,
         };
       }
@@ -612,8 +805,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
       for (let hop = 0; hop < MAX_ANCESTOR_HOPS; hop++) {
         if (cancelled) return;
         const directParent = getDirectReplyTargetId(cur.tags);
-        const rootFallback =
-          hop === 0 ? getThreadRootEventId(cur.tags) : null;
+        const rootFallback = hop === 0 ? getThreadRootEventId(cur.tags) : null;
         const targetId =
           directParent && !visited.has(directParent)
             ? directParent
@@ -636,7 +828,6 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
         }
 
         if (!parentEv) {
-          // If intermediate parent wasn't found, still try jumping straight to root once
           if (rootFallback && rootFallback !== targetId && !visited.has(rootFallback)) {
             visited.add(rootFallback);
             let rootEv = getKnownEvent(rootFallback);
@@ -652,17 +843,33 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
             }
             if (rootEv) {
               chain.unshift(rootEv);
-              captureAnchor(chain.length);
-              setAncestors([...chain]);
             }
           }
           break;
         }
 
         chain.unshift(parentEv);
-        captureAnchor(chain.length);
-        setAncestors([...chain]);
         cur = parentEv;
+      }
+
+      if (cancelled || chain.length === 0) return;
+
+      // Resolve all ancestor author metadata BEFORE committing so ancestors paint without placeholder flicker
+      const authorUpdates = await hydrateAuthorSummaries(chain.map((ev) => ev.pubkey));
+      if (cancelled) return;
+
+      setAncestors((prev) => {
+        if (
+          prev.length === chain.length &&
+          prev.every((ev, idx) => ev.id.toLowerCase() === chain[idx].id.toLowerCase())
+        ) {
+          return prev;
+        }
+        captureMainNoteAnchor();
+        return chain;
+      });
+      if (Object.keys(authorUpdates).length > 0) {
+        setResolvedAuthors((prev) => ({ ...prev, ...authorUpdates }));
       }
     };
 
@@ -671,21 +878,57 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
       cancelled = true;
       for (const cancel of activeCancels) cancel();
     };
-  }, [mainEvent, effectiveRelays]);
+  }, [mainEvent, effectiveRelays, active, hydrateAuthorSummaries]);
 
-  // Preserve main note position when late ancestors prepend above it while scrolled
+  // Keep the focused main note at the EXACT same viewport pixel when late ancestors prepend above it
+  // (ported from iris-social's `planThreadViewportAnchor` — works even at scrollTop === 0 on short threads!)
   useLayoutEffect(() => {
     const anchor = ancestorAnchorRef.current;
     if (!anchor) return;
     ancestorAnchorRef.current = null;
     const scroller = localScrollRef.current;
     const mainEl = mainNoteWrapRef.current;
-    if (!scroller || !mainEl) return;
-    const delta = mainEl.getBoundingClientRect().top - anchor.mainTopBefore;
-    if (Math.abs(delta) > 1) {
-      scroller.scrollTop += delta;
+    if (!scroller || !mainEl || !active) return;
+
+    const inner = innerContentRef.current;
+    // Measure actual unclamped content height (scroller.scrollHeight is clamped >= clientHeight on short threads)
+    const verticalPad =
+      (parseFloat(getComputedStyle(scroller).paddingTop) || 0) +
+      (parseFloat(getComputedStyle(scroller).paddingBottom) || 0);
+    const actualContentHeight = inner ? inner.offsetHeight + verticalPad : scroller.scrollHeight;
+
+    const plan = planThreadViewportAnchor({
+      anchorTopBefore: anchor.mainTopBefore,
+      anchorTopAfter: mainEl.getBoundingClientRect().top,
+      clientHeight: scroller.clientHeight,
+      currentOffset: scroller.scrollTop,
+      scrollHeight: actualContentHeight,
+    });
+    if (!plan) return;
+
+    if (plan.bottomReservePx > 0) {
+      anchorBottomReserveRef.current += plan.bottomReservePx;
+      if (inner) {
+        inner.style.paddingBottom = `${Math.ceil(anchorBottomReserveRef.current)}px`;
+      }
+      scroller.setAttribute(
+        "data-thread-anchor-reserve",
+        String(Math.round(anchorBottomReserveRef.current))
+      );
     }
-  }, [ancestors.length]);
+    scroller.scrollTop = plan.targetOffset;
+    // Second safety check in case subpixel rounding left any shortfall
+    const shortfall = plan.targetOffset - scroller.scrollTop;
+    if (shortfall > 1 && inner) {
+      anchorBottomReserveRef.current += shortfall;
+      inner.style.paddingBottom = `${Math.ceil(anchorBottomReserveRef.current)}px`;
+      scroller.setAttribute(
+        "data-thread-anchor-reserve",
+        String(Math.round(anchorBottomReserveRef.current))
+      );
+      scroller.scrollTop = plan.targetOffset;
+    }
+  }, [ancestors, active]);
 
   // Fetch main note engagements (replies, reactions, reposts, zaps) filtered by social graph
   useEffect(() => {
@@ -713,7 +956,18 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
       if (summary.replyEvents.length > 0) {
         primeKnownEvents(summary.replyEvents);
       }
+
+      // Hydrate reply authors BEFORE committing replies so every row paints with real name/distance immediately
+      const replyAuthorUpdates =
+        summary.replyEvents.length > 0
+          ? await hydrateAuthorSummaries(summary.replyEvents.map((ev) => ev.pubkey))
+          : {};
+      if (cancelled) return;
+
       const merged = updateSharedNoteEngagement(normalizedEventId, summary);
+      if (Object.keys(replyAuthorUpdates).length > 0) {
+        setResolvedAuthors((prev) => ({ ...prev, ...replyAuthorUpdates }));
+      }
       setEngagements((prev) => ({
         ...prev,
         [normalizedEventId]: mergeNoteEngagement(prev[normalizedEventId], merged),
@@ -737,7 +991,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
       cancelled = true;
       req.cancel();
     };
-  }, [normalizedEventId, normalizedViewer, ready, currentUser, graphVersion]);
+  }, [normalizedEventId, normalizedViewer, ready, currentUser, graphVersion, hydrateAuthorSummaries]);
 
   const mainEngagement = engagements[normalizedEventId] ?? EMPTY_NOTE_ENGAGEMENT;
 
@@ -800,85 +1054,23 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
     };
   }, [ancestors, mainEngagement.replyEvents, normalizedEventId, normalizedViewer, ready]);
 
-  // Batch-resolve author metadata & distances for main note, ancestors, and replies
+  // Batch-resolve any remaining author metadata (e.g., main note if not already cached)
   useEffect(() => {
-    const syncHits: Record<string, ThreadAuthorMeta> = {};
-    const missing: string[] = [];
-
-    const collect = (rawPk?: string | null) => {
-      if (!rawPk) return;
-      const pk = rawPk.toLowerCase();
-      if (resolvedAuthorKeysRef.current.has(pk) || requestedAuthorPksRef.current.has(pk)) return;
-      const cached = graphClient.getCachedProfileSummary(pk);
-      if (cached) {
-        resolvedAuthorKeysRef.current.add(pk);
-        syncHits[pk] = {
-          name: cached.profile.name,
-          nip05: cached.profile.nip05,
-          picture: cached.profile.picture,
-          distance: cached.distance,
-          mutualCount: cached.followedByFriendsCount,
-        };
-      } else {
-        requestedAuthorPksRef.current.add(pk);
-        missing.push(pk);
-      }
-    };
-
-    collect(authorHint);
-    collect(mainEvent?.pubkey);
-    for (const ev of ancestors) collect(ev.pubkey);
-    for (const ev of mainEngagement.replyEvents) collect(ev.pubkey);
-
-    if (Object.keys(syncHits).length > 0) {
-      setResolvedAuthors((prev) => ({ ...prev, ...syncHits }));
-    }
-    if (missing.length === 0) return;
-
     let cancelled = false;
-    void Promise.all(
-      missing.map(async (pk) => {
-        try {
-          const summary = await graphClient.getProfileSummary(pk);
-          return [
-            pk,
-            {
-              name: summary.profile.name,
-              nip05: summary.profile.nip05,
-              picture: summary.profile.picture,
-              distance: summary.distance,
-              mutualCount: summary.followedByFriendsCount,
-            } satisfies ThreadAuthorMeta,
-          ] as const;
-        } catch {
-          return null;
-        }
-      })
-    ).then((entries) => {
-      if (cancelled) return;
-      const updates: Record<string, ThreadAuthorMeta> = {};
-      const needRelayKind0: string[] = [];
-      for (const entry of entries) {
-        if (!entry) continue;
-        const [pk, meta] = entry;
-        resolvedAuthorKeysRef.current.add(pk);
-        updates[pk] = meta;
-        if (!meta.name && !meta.picture) needRelayKind0.push(pk);
-      }
-      if (Object.keys(updates).length > 0) {
+    void hydrateAuthorSummaries([
+      authorHint,
+      mainEvent?.pubkey,
+      ...ancestors.map((ev) => ev.pubkey),
+      ...mainEngagement.replyEvents.map((ev) => ev.pubkey),
+    ]).then((updates) => {
+      if (!cancelled && Object.keys(updates).length > 0) {
         setResolvedAuthors((prev) => ({ ...prev, ...updates }));
       }
-      if (needRelayKind0.length > 0) {
-        requestMissingProfiles(needRelayKind0, (profile) => {
-          void graphClient.upsertProfile(profile);
-        });
-      }
     });
-
     return () => {
       cancelled = true;
     };
-  }, [authorHint, mainEvent, ancestors, mainEngagement.replyEvents, graphVersion]);
+  }, [authorHint, mainEvent, ancestors, mainEngagement.replyEvents, graphVersion, hydrateAuthorSummaries]);
 
   // Live kind-0 author profile updates
   useEffect(() => {
@@ -901,7 +1093,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
   }, []);
 
   // Stable social-graph closeness sorting for replies (closest friends first, latched per reply)
-  const sortedReplies = useMemo(() => {
+  const rankedReplies = useMemo(() => {
     const list = mainEngagement.replyEvents;
     if (list.length <= 1) return list;
     const rankOf = (ev: NostrEvent): number => {
@@ -924,6 +1116,58 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
       return b.created_at !== a.created_at ? b.created_at - a.created_at : a.id.localeCompare(b.id);
     });
   }, [mainEngagement.replyEvents, resolvedAuthors, normalizedViewer]);
+
+  // Lock already-painted visible replies in place (iris-social's `presentThreadReplies`)
+  // so streaming relay updates never reshuffle rows under the reader.
+  useLayoutEffect(() => {
+    const listEl = replyListRef.current;
+    const scroller = localScrollRef.current;
+    let protectedCount = replyPresentationRef.current.shown.length;
+    if (active && listEl && listEl.children.length > 0) {
+      const bottom = Math.min(
+        window.innerHeight,
+        scroller?.getBoundingClientRect().bottom ?? Infinity
+      );
+      let first = 0;
+      let end = listEl.children.length;
+      while (first < end) {
+        const mid = Math.floor((first + end) / 2);
+        if (listEl.children[mid].getBoundingClientRect().top < bottom) {
+          first = mid + 1;
+        } else {
+          end = mid;
+        }
+      }
+      protectedCount = first;
+    }
+
+    const next = presentThreadReplies(
+      replyPresentationRef.current,
+      rankedReplies,
+      protectedCount,
+      normalizedViewer
+    );
+    const prev = replyPresentationRef.current;
+    const sameShown =
+      prev.shown.length === next.shown.length &&
+      prev.shown.every((ev, idx) => ev.id === next.shown[idx].id);
+    const sameHeld =
+      prev.held.size === next.held.size &&
+      Array.from(next.held).every((id) => prev.held.has(id));
+    if (!sameShown || !sameHeld) {
+      replyPresentationRef.current = next;
+      setReplyPresentation(next);
+    }
+  }, [rankedReplies, normalizedViewer, active]);
+
+  const handleShowHeldReplies = useCallback(() => {
+    const next: ThreadReplyPresentation = { shown: rankedReplies.slice(), held: new Set() };
+    replyPresentationRef.current = next;
+    setReplyPresentation(next);
+  }, [rankedReplies]);
+
+  const sortedReplies = replyPresentation.shown;
+  const heldReplyCount = replyPresentation.held.size;
 
   const handleLike = useCallback(
     (targetEvent: NostrEvent, content = "+", emojiTag?: string[]) => {
@@ -1078,7 +1322,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Sticky Thread Header */}
+      {/* Sticky Thread Header (constant single-row height so reply count never shifts layout) */}
       <div
         data-testid="thread-sticky-header"
         data-sheet-handle="true"
@@ -1087,7 +1331,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
           localScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         }}
         title="Scroll to top"
-        className="shrink-0 flex items-center justify-between gap-2 px-3 pt-1.5 md:pt-3 pb-2.5 border-b border-slate-700/55 cursor-pointer select-none"
+        className="shrink-0 h-[50px] flex items-center justify-between gap-2 px-3 border-b border-slate-700/55 cursor-pointer select-none"
       >
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -1106,12 +1350,12 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
               />
             </svg>
           </button>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-white leading-tight">Thread</div>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="text-sm font-semibold text-white leading-tight">Thread</span>
             {replyCount > 0 && (
-              <div className="text-[11px] text-slate-400 leading-tight">
-                {replyCount} {replyCount === 1 ? "reply" : "replies"}
-              </div>
+              <span className="text-[11px] text-slate-400 leading-tight tabular-nums truncate">
+                · {replyCount} {replyCount === 1 ? "reply" : "replies"}
+              </span>
             )}
           </div>
         </div>
@@ -1153,8 +1397,9 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
       <div
         ref={setCombinedScrollRef}
         data-testid="thread-scroll-body"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:auto] px-3.5 py-3 flex flex-col gap-2.5"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:auto] px-3.5 py-3"
       >
+        <div ref={innerContentRef} className="flex flex-col gap-2.5">
         {loadingMain && !mainEvent ? (
           <div className="rounded-xl glass-card p-3.5 flex flex-col gap-2.5">
             <div className="flex items-center gap-2">
@@ -1191,7 +1436,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
             {/* Ancestors */}
             {ancestors.length > 0 && (
               <div data-testid="thread-ancestors" className="flex flex-col">
-                {ancestors.map((ancestor) => {
+                {ancestors.map((ancestor, ancestorIdx) => {
                   const id = ancestor.id.toLowerCase();
                   const pk = ancestor.pubkey.toLowerCase();
                   return (
@@ -1202,6 +1447,7 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
                       variant="ancestor"
                       engagement={engagements[id]}
                       showConnectorBelow={true}
+                      showEmbeds={shouldRenderThreadContextEmbeds(ancestorIdx, ancestors.length)}
                       onOpenThread={onOpenThread}
                       onReplyClick={handleReplyButtonClick}
                       onLike={handleLike}
@@ -1271,7 +1517,17 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
             </div>
 
             {/* Replies */}
-            <div data-testid="thread-replies" className="flex flex-col gap-2">
+            {heldReplyCount > 0 && (
+              <button
+                type="button"
+                data-testid="thread-show-held-replies"
+                onClick={handleShowHeldReplies}
+                className="self-center px-3 py-1 rounded-full glass-btn-primary text-[11px] font-medium cursor-pointer select-none"
+              >
+                Show {heldReplyCount} more {heldReplyCount === 1 ? "reply" : "replies"}
+              </button>
+            )}
+            <div ref={replyListRef} data-testid="thread-replies" className="flex flex-col gap-2">
               {sortedReplies.length > 0 ? (
                 sortedReplies.map((reply) => {
                   const id = reply.id.toLowerCase();
@@ -1293,13 +1549,18 @@ export const ThreadCard: React.FC<ThreadCardProps> = ({
                   );
                 })
               ) : loadingReplies ? (
-                <div className="text-[11px] text-slate-400 py-1 select-none">Loading replies…</div>
+                <div className="min-h-[20px] text-[11px] text-slate-400 py-1 select-none">
+                  {showLoadingRepliesIndicator ? "Loading replies…" : ""}
+                </div>
               ) : (
-                <div className="text-[11px] text-slate-500 py-1 select-none">No replies from your social graph yet.</div>
+                <div className="min-h-[20px] text-[11px] text-slate-500 py-1 select-none">
+                  No replies from your social graph yet.
+                </div>
               )}
             </div>
           </>
         )}
+        </div>
       </div>
 
       <MediaModal

@@ -89,6 +89,8 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
@@ -97,10 +99,10 @@ export const SignInModal: React.FC<SignInModalProps> = ({
         setSecretCopied(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [open, onClose]);

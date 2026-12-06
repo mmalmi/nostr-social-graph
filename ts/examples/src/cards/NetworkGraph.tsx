@@ -418,6 +418,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   onClickBackgroundRef.current = onClickBackground;
   const hasOpenPanelRef = useRef(hasOpenPanel);
   hasOpenPanelRef.current = hasOpenPanel;
+  const pubKeyIndexMapRef = useRef<Map<string, number>>(new Map());
 
   // Mount WebGL renderer & layout worker once
   useEffect(() => {
@@ -430,7 +431,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (index < 0) return;
         const d = graphDataRef.current;
         if (!d || !d.pubKeys[index]) return;
-        if (!hasRealDisplayName(d.names[index], d.nip05s[index])) {
+        if (!hasRealDisplayName(d.names[index], d.nip05s[index]) || !d.pictures[index]) {
           requestMissingProfiles([d.pubKeys[index]], (profile) => {
             void graphClient.upsertProfile(profile);
           });
@@ -468,6 +469,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         setPointerLocked(locked);
       },
       canLockPointerOnEmptyClick: () => !hasOpenPanelRef.current,
+      onRequestVisibleProfiles: (pubKeys) => {
+        if (pubKeys.length === 0) return;
+        requestMissingProfiles(pubKeys, (profile) => {
+          void graphClient.upsertProfile(profile);
+        });
+      },
       onFps: (val) => setFps(val),
     });
     renderer.set3DFlyMode(settingsStore.getState().graph3DFlyMode);
@@ -605,13 +612,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       const pk = profile.pubKey.toLowerCase();
       const d = graphDataRef.current;
       if (d) {
-        for (let i = 0; i < d.pubKeys.length; i++) {
-          if (d.pubKeys[i] === pk) {
-            if (profile.name) d.names[i] = profile.name;
-            if (profile.nip05) d.nip05s[i] = profile.nip05;
-            if (profile.picture) d.pictures[i] = profile.picture;
-            break;
-          }
+        const idx = pubKeyIndexMapRef.current.get(pk);
+        if (idx !== undefined && d.pubKeys[idx] === pk) {
+          if (profile.name) d.names[idx] = profile.name;
+          if (profile.nip05) d.nip05s[idx] = profile.nip05;
+          if (profile.picture) d.pictures[idx] = profile.picture;
         }
       }
     });
@@ -970,6 +975,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (cancelled || myRunId !== runIdRef.current) return;
         const extractMs = +(performance.now() - t0).toFixed(1);
         graphDataRef.current = payload;
+        const pkMap = new Map<string, number>();
+        for (let i = 0; i < payload.pubKeys.length; i++) {
+          pkMap.set(payload.pubKeys[i], i);
+        }
+        pubKeyIndexMapRef.current = pkMap;
         liveStreamRef.current?.setGraphIndex(payload.pubKeys, payload.overmutedPubKeys);
         setMeta({
           nodeCount: payload.nodeCount,

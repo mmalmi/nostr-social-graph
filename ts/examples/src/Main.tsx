@@ -34,6 +34,7 @@ import {
   decodeCardRoute,
   encodeProfileRoutePath,
   encodeThreadRoutePath,
+  getKnownEvent,
   primeKnownEvent,
   syncCardRouteStack,
   type CardRoute,
@@ -150,7 +151,12 @@ const Main = () => {
   const activeGraphSelectedPubKey = useMemo(() => {
     if (selectedUser) return selectedUser;
     if (activeCardRoute?.kind === "thread") {
-      return threadAuthorsById[activeCardRoute.eventId] ?? activeCardRoute.authorHint ?? null;
+      return (
+        threadAuthorsById[activeCardRoute.eventId] ??
+        activeCardRoute.authorHint ??
+        getKnownEvent(activeCardRoute.eventId)?.pubkey?.toLowerCase() ??
+        null
+      );
     }
     return null;
   }, [selectedUser, activeCardRoute, threadAuthorsById]);
