@@ -13,6 +13,11 @@
     type GraphAccount,
   } from "../utils/auth";
   import {
+    getSharedLoginBackupUrl,
+    getSharedLoginOrigin,
+    isSharedLoginEnabled,
+  } from "../utils/sharedLogin";
+  import {
     CURRENCY_LABELS,
     EXCHANGE_RATE_CURRENCIES,
     type ExchangeRateCurrency,
@@ -250,6 +255,18 @@
               {#if secretError}
                 <div class="text-[11px] text-rose-300">{secretError}</div>
               {/if}
+            </div>
+          {:else if activeAccount.method === "shared" && isSharedLoginEnabled()}
+            <div class="px-3 py-2.5 flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-slate-200">Iris Login key</span>
+              <a
+                href={getSharedLoginBackupUrl(activeAccount.npub, getSharedLoginOrigin())}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-btn text-[11px] font-medium cursor-pointer"
+              >
+                Backup
+              </a>
             </div>
           {/if}
 

@@ -11,6 +11,11 @@
     parseAccountInput,
     type GraphAccount,
   } from "../utils/auth";
+  import {
+    getSharedLoginBackupUrl,
+    getSharedLoginOrigin,
+    isSharedLoginEnabled,
+  } from "../utils/sharedLogin";
   import { portal } from "../utils/infiniteScroll";
   import { publishSignedEvent } from "../utils/liveNostr";
   import { authState } from "../utils/stores";
@@ -231,7 +236,7 @@
     busy = "create";
     error = null;
     try {
-      const { account, profileEvent } = authStore.createFreshAccount(profileName.slice(0, 80));
+      const { account, profileEvent } = await authStore.createAccount(profileName.slice(0, 80));
       if (account.name) {
         void graphClient.upsertProfile({ pubKey: account.pubkey, name: account.name });
       }
@@ -614,6 +619,20 @@
                   Download
                 </button>
               </div>
+            </div>
+          {:else if activeAccount?.method === "shared" && isSharedLoginEnabled()}
+            <div
+              class="rounded-2xl bg-slate-900/75 border border-slate-700/70 p-3 flex items-center justify-between gap-2"
+            >
+              <span class="text-xs font-semibold text-slate-200">Iris Login key</span>
+              <a
+                href={getSharedLoginBackupUrl(activeAccount.npub, getSharedLoginOrigin())}
+                target="_blank"
+                rel="noopener noreferrer"
+                class={SMALL_NEUTRAL_BTN}
+              >
+                Backup
+              </a>
             </div>
           {/if}
 
