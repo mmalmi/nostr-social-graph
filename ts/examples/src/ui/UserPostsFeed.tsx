@@ -9,8 +9,14 @@ import type { MediaModalItem } from "./MediaModal";
 import { NoteEngagementBar } from "./NoteEngagementBar";
 import ProxyImg from "./ProxyImg";
 import { UserName } from "./UserName";
+import type { ZapModalTarget } from "./ZapModal";
 import { useHorizontalWheelScroll, useInfiniteScrollSentinel } from "../hooks/useInfiniteScroll";
 import { blurhashToDataUrl } from "../utils/blurhash";
+import {
+  groupStableFeedPages,
+  mergeFeedEventsWithoutViewportShift,
+  resolveStableMediaAspectRatio,
+} from "../utils/feedStability";
 import { clearHoveredGraphUser, setHoveredGraphUser } from "../utils/hoverHighlight";
 import {
   fetchEventById,
@@ -53,6 +59,8 @@ const MAX_QUERIED_ENGAGEMENTS = 600;
 const ENGAGEMENT_BATCH_SIZE = 20;
 const INITIAL_VISIBLE_REPLIES = 5;
 const MAX_CONSECUTIVE_EMPTY_FILTER_PAGES = 3;
+const FEED_PAGE_CHUNK_SIZE = 16;
+const INITIAL_FEED_COALESCE_MS = 140;
 
 const NOTES_KINDS = [1, 20, 21, 22] as const;
 const REPOST_KINDS = [6, 16] as const;
@@ -100,6 +108,7 @@ export interface PostAuthorMeta {
 
 interface StreamBucket {
   events: NostrEvent[];
+  deferredNewer: NostrEvent[];
   oldestTs: number | null;
   hasMore: boolean;
   loaded: boolean;
@@ -110,7 +119,7 @@ type ProfileBuckets = Record<FeedStreamKey, StreamBucket> & {
 };
 
 function createEmptyBucket(): StreamBucket {
-  return { events: [], oldestTs: null, hasMore: true, loaded: false };
+  return { events: [], deferredNewer: [], oldestTs: null, hasMore: true, loaded: false };
 }
 
 function createEmptyProfileBuckets(): ProfileBuckets {
@@ -366,7 +375,14 @@ const ReplyMiniItem: React.FC<{
                   data-testid="reply-media-image"
                   aria-label="Open image"
                   onClick={() => onOpenMedia(replyMedia, idx)}
-                  className="block w-full overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-zoom-in p-0 text-left"
+                  style={{
+                    aspectRatio: resolveStableMediaAspectRatio({
+                      width: item.width,
+                      height: item.height,
+                      isGrid: replyMedia.length > 1,
+                    }),
+                  }}
+                  className="block w-full max-h-36 overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-zoom-in p-0 text-left"
                 >
                   <ProxyImg
                     src={item.url}
@@ -376,7 +392,7 @@ const ReplyMiniItem: React.FC<{
                     mediaWidth={item.width}
                     mediaHeight={item.height}
                     alt={item.alt ?? ""}
-                    className="w-full max-h-36 object-cover block"
+                    className="w-full h-full object-cover block"
                   />
                 </button>
               ) : (
@@ -385,7 +401,14 @@ const ReplyMiniItem: React.FC<{
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
+                  style={{
+                    aspectRatio: resolveStableMediaAspectRatio({
+                      width: item.width,
+                      height: item.height,
+                      isGrid: replyMedia.length > 1,
+                    }),
+                  }}
+                  className="block w-full max-h-36 overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
                 >
                   <ProxyImg
                     src={item.url}
@@ -395,12 +418,12 @@ const ReplyMiniItem: React.FC<{
                     mediaWidth={item.width}
                     mediaHeight={item.height}
                     alt={item.alt ?? ""}
-                    className="w-full max-h-36 object-cover block"
+                    className="w-full h-full object-cover block"
                   />
                 </a>
               )
             ) : (
-              <div key={item.url} className="relative">
+              <div key={item.url} className="relative aspect-video max-h-36 w-full overflow-hidden rounded-lg bg-black/50 border border-slate-700/50">
                 <video
                   src={item.url}
                   poster={
@@ -411,7 +434,7 @@ const ReplyMiniItem: React.FC<{
                   controls
                   playsInline
                   preload="metadata"
-                  className="w-full max-h-36 rounded-lg bg-black/50 border border-slate-700/50"
+                  className="w-full h-full object-cover"
                 />
                 {onOpenMedia && (
                   <button
@@ -462,6 +485,7 @@ interface UserPostItemProps {
   onToggleReplies: (event: NostrEvent) => void;
   onLike: (event: NostrEvent, content?: string, emojiTag?: string[]) => void;
   onRepost: (event: NostrEvent) => void;
+  onZap: (event: NostrEvent, author?: PostAuthorMeta) => void;
   onSubmitReply: (event: NostrEvent, content: string) => Promise<void>;
   onOpenMedia?: (items: MediaModalItem[], index: number) => void;
   onRequireSignIn?: () => void;
@@ -482,6 +506,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
     onToggleReplies,
     onLike,
     onRepost,
+    onZap,
     onSubmitReply,
     onOpenMedia,
     onRequireSignIn,
@@ -518,6 +543,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
       [onLike, event]
     );
     const handleRepost = useCallback(() => onRepost(event), [onRepost, event]);
+    const handleZap = useCallback(() => onZap(event, author), [onZap, event, author]);
 
     const handleReplyFormSubmit = useCallback(
       (e: React.FormEvent) => {
@@ -573,12 +599,8 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
         data-testid="profile-post-item"
         data-post-id={event.id.toLowerCase()}
         data-focused={highlighted ? "true" : undefined}
-        className={`rounded-xl glass-card p-3 flex flex-col gap-2 text-xs transition-all duration-300 ${
-          highlighted
-            ? "ring-2 ring-violet-400/80 bg-violet-500/15"
-            : repliesOpen
-              ? ""
-              : "[content-visibility:auto] [contain-intrinsic-size:auto_164px]"
+        className={`rounded-xl glass-card p-3 flex flex-col gap-2 text-xs transition-colors duration-200 [contain:layout_style] ${
+          highlighted ? "ring-2 ring-violet-400/80 bg-violet-500/15" : ""
         }`}
       >
         {contextBadge && (
@@ -819,7 +841,14 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     data-testid="post-media-image"
                     aria-label="Open image"
                     onClick={() => onOpenMedia(media, idx)}
-                    className="block w-full overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-zoom-in p-0 text-left hover:border-slate-500/70 transition-colors"
+                    style={{
+                      aspectRatio: resolveStableMediaAspectRatio({
+                        width: item.width,
+                        height: item.height,
+                        isGrid: media.length > 1,
+                      }),
+                    }}
+                    className="block w-full max-h-52 overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-zoom-in p-0 text-left hover:border-slate-500/70 transition-colors"
                   >
                     <ProxyImg
                       src={item.url}
@@ -829,7 +858,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                       mediaWidth={item.width}
                       mediaHeight={item.height}
                       alt={item.alt ?? ""}
-                      className="w-full max-h-52 object-cover block"
+                      className="w-full h-full object-cover block"
                     />
                   </button>
                 ) : (
@@ -838,7 +867,14 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     href={item.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="block overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
+                    style={{
+                      aspectRatio: resolveStableMediaAspectRatio({
+                        width: item.width,
+                        height: item.height,
+                        isGrid: media.length > 1,
+                      }),
+                    }}
+                    className="block w-full max-h-52 overflow-hidden rounded-lg bg-slate-900/60 border border-slate-700/50"
                   >
                     <ProxyImg
                       src={item.url}
@@ -848,12 +884,12 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                       mediaWidth={item.width}
                       mediaHeight={item.height}
                       alt={item.alt ?? ""}
-                      className="w-full max-h-52 object-cover block"
+                      className="w-full h-full object-cover block"
                     />
                   </a>
                 )
               ) : (
-                <div key={item.url} className="relative">
+                <div key={item.url} className="relative aspect-video max-h-52 w-full overflow-hidden rounded-lg bg-black/50 border border-slate-700/50">
                   <video
                     src={item.url}
                     poster={
@@ -864,7 +900,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
                     controls
                     playsInline
                     preload="metadata"
-                    className="w-full max-h-52 rounded-lg bg-black/50 border border-slate-700/50"
+                    className="w-full h-full object-cover"
                   />
                   {onOpenMedia && (
                     <button
@@ -897,6 +933,7 @@ const UserPostItem: React.FC<UserPostItemProps> = React.memo(
           onToggleReplies={handleToggleReplies}
           onRepost={handleRepost}
           onLike={handleLike}
+          onZap={handleZap}
         />
 
         {repliesOpen && (
@@ -988,6 +1025,105 @@ interface FeedDisplayItem {
   contextBadge?: PostContextBadge;
 }
 
+/**
+ * Measured-height offscreen page container (mirrors iris-social's ProfileFeedPage).
+ * Keeps long scrolled profile feeds lightweight by unmounting offscreen 16-card pages
+ * while preserving their exact measured height so scrolling back never jumps.
+ */
+const FeedPageChunk: React.FC<{
+  complete: boolean;
+  itemKeysSignature: string;
+  children: React.ReactNode;
+}> = React.memo(({ complete, itemKeysSignature, children }) => {
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const [parkedHeight, setParkedHeight] = useState<number | null>(null);
+  const parkedRef = useRef(false);
+  const measuredWidthRef = useRef(0);
+  const measuredSigRef = useRef(itemKeysSignature);
+  const completeRef = useRef(complete);
+  completeRef.current = complete;
+
+  // If items inside a parked page changed or page is no longer complete, unpark to remeasure cleanly
+  useEffect(() => {
+    if (
+      parkedRef.current &&
+      (!complete || itemKeysSignature !== measuredSigRef.current)
+    ) {
+      parkedRef.current = false;
+      setParkedHeight(null);
+    }
+  }, [complete, itemKeysSignature]);
+
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const scrollRoot = el.closest(".overflow-y-auto");
+
+    const hasActiveInnerState = () => {
+      if (el.contains(document.activeElement)) return true;
+      if (el.querySelector('[aria-expanded="true"], [data-focused="true"]')) return true;
+      const mediaEls = el.querySelectorAll<HTMLMediaElement>("audio, video");
+      for (let i = 0; i < mediaEls.length; i++) {
+        if (!mediaEls[i].paused || mediaEls[i].currentTime > 0) return true;
+      }
+      return false;
+    };
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry || !entry.boundingClientRect.width) return;
+        if (entry.isIntersecting) {
+          if (parkedRef.current) {
+            parkedRef.current = false;
+            setParkedHeight(null);
+          }
+        } else if (
+          completeRef.current &&
+          !parkedRef.current &&
+          entry.boundingClientRect.height > 0 &&
+          !hasActiveInnerState()
+        ) {
+          measuredWidthRef.current = entry.boundingClientRect.width;
+          measuredSigRef.current = itemKeysSignature;
+          parkedRef.current = true;
+          setParkedHeight(entry.boundingClientRect.height);
+        }
+      },
+      { root: scrollRoot instanceof Element ? scrollRoot : null, rootMargin: "1200px 0px" }
+    );
+    observer.observe(el);
+
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect.width ?? 0;
+            if (parkedRef.current && w > 0 && Math.abs(w - measuredWidthRef.current) > 1) {
+              parkedRef.current = false;
+              setParkedHeight(null);
+            }
+          })
+        : null;
+    ro?.observe(el);
+
+    return () => {
+      observer.disconnect();
+      ro?.disconnect();
+    };
+  }, [itemKeysSignature]);
+
+  return (
+    <div
+      ref={pageRef}
+      data-feed-page-chunk="true"
+      data-parked={parkedHeight !== null ? "true" : "false"}
+      className="flex min-w-0 flex-col gap-2"
+      style={parkedHeight !== null ? { height: `${parkedHeight}px` } : undefined}
+    >
+      {parkedHeight === null ? children : null}
+    </div>
+  );
+});
+
 interface UserPostsFeedProps {
   pubKey: string;
   author?: PostAuthorMeta;
@@ -1003,6 +1139,8 @@ interface UserPostsFeedProps {
   onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
   onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
   onOpenMedia?: (items: MediaModalItem[], index: number) => void;
+  onOpenZap?: (target: ZapModalTarget) => void;
+  lastPaidZap?: { noteId: string; amountSats: number; seq: number } | null;
   onRequireSignIn?: () => void;
 }
 
@@ -1017,6 +1155,8 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   onRepostPost,
   onReplyPost,
   onOpenMedia,
+  onOpenZap,
+  lastPaidZap = null,
   onRequireSignIn,
 }) => {
   const normalizedPubKey = pubKey.toLowerCase();
@@ -1100,6 +1240,29 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
   focusedPostRef.current = focusedPost;
   const activeTabRef = useRef<ProfileFeedTab>(activeTab);
   activeTabRef.current = activeTab;
+  const initialCoalesceTimersRef = useRef<Partial<Record<FeedStreamKey, ReturnType<typeof setTimeout>>>>({});
+  const initialPendingBatchesRef = useRef<Partial<Record<FeedStreamKey, NostrEvent[]>>>({});
+  const fullPageStartsRef = useRef<Set<string>>(new Set());
+
+  const getScrollContainer = useCallback((): HTMLElement | null => {
+    const el = sectionRef.current;
+    if (!el) return null;
+    return (el.closest(".overflow-y-auto") as HTMLElement | null) ?? null;
+  }, []);
+
+  const isFeedViewportFrozen = useCallback(
+    (stream: FeedStreamKey): boolean => {
+      const store = getOrCreateProfileBuckets(normalizedPubKey);
+      if (store[stream].events.length === 0) return false;
+      const scroller = getScrollContainer();
+      if (!scroller) return store[stream].loaded;
+      // Once the user has scrolled down into the feed OR the feed has painted cards above/at viewport,
+      // never splice newly arriving items above what they are reading.
+      const sectionTop = sectionRef.current?.offsetTop ?? 0;
+      return scroller.scrollTop > Math.max(20, sectionTop - 24) || store[stream].loaded;
+    },
+    [normalizedPubKey, getScrollContainer]
+  );
 
   useHorizontalWheelScroll(tabsScrollRef, true);
 
@@ -1110,7 +1273,14 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       activeFetchesRef.current[key]?.cancel();
       activeFetchesRef.current[key] = undefined;
       inFlightStreamsRef.current[key] = false;
+      const coalesceTimer = initialCoalesceTimersRef.current[key];
+      if (coalesceTimer) {
+        clearTimeout(coalesceTimer);
+        initialCoalesceTimersRef.current[key] = undefined;
+      }
+      initialPendingBatchesRef.current[key] = undefined;
     }
+    fullPageStartsRef.current = new Set();
     targetFetchRef.current?.cancel();
     targetFetchRef.current = null;
     for (const req of engagementFetchesRef.current) req.cancel();
@@ -1156,6 +1326,12 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         activeFetchesRef.current[key]?.cancel();
         activeFetchesRef.current[key] = undefined;
         inFlightStreamsRef.current[key] = false;
+        const coalesceTimer = initialCoalesceTimersRef.current[key];
+        if (coalesceTimer) {
+          clearTimeout(coalesceTimer);
+          initialCoalesceTimersRef.current[key] = undefined;
+        }
+        initialPendingBatchesRef.current[key] = undefined;
       }
       targetFetchRef.current?.cancel();
       targetFetchRef.current = null;
@@ -1232,6 +1408,53 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
             ? INITIAL_INTERACTION_PAGE_SIZE
             : NEXT_INTERACTION_PAGE_SIZE;
 
+      const applyIncomingBatch = (batch: NostrEvent[], forceImmediate: boolean) => {
+        if (myGen !== profileGenRef.current || batch.length === 0) return;
+
+        // Coalesce multi-relay trickle during initial cold paint so cards don't jump 4x in the first 200ms
+        if (initial && store[stream].events.length === 0 && !forceImmediate) {
+          const pending = initialPendingBatchesRef.current[stream] ?? [];
+          pending.push(...batch);
+          initialPendingBatchesRef.current[stream] = pending;
+          if (pending.length >= 6) {
+            const t = initialCoalesceTimersRef.current[stream];
+            if (t) {
+              clearTimeout(t);
+              initialCoalesceTimersRef.current[stream] = undefined;
+            }
+            initialPendingBatchesRef.current[stream] = undefined;
+            applyIncomingBatch(pending, true);
+            return;
+          }
+          if (!initialCoalesceTimersRef.current[stream]) {
+            initialCoalesceTimersRef.current[stream] = setTimeout(() => {
+              initialCoalesceTimersRef.current[stream] = undefined;
+              const buffered = initialPendingBatchesRef.current[stream];
+              initialPendingBatchesRef.current[stream] = undefined;
+              if (buffered && buffered.length > 0) {
+                applyIncomingBatch(buffered, true);
+              }
+            }, INITIAL_FEED_COALESCE_MS);
+          }
+          return;
+        }
+
+        const merged = mergeFeedEventsWithoutViewportShift({
+          existing: store[stream].events,
+          existingDeferred: store[stream].deferredNewer,
+          incoming: batch,
+          mode: initial ? "initial" : "older",
+          viewportFrozen: initial ? isFeedViewportFrozen(stream) || store[stream].events.length > 0 : true,
+        });
+        if (!merged.changed) return;
+        store[stream].events = merged.events;
+        store[stream].deferredNewer = merged.deferredNewer;
+        setBuckets((prev) => ({
+          ...prev,
+          [stream]: { ...store[stream] },
+        }));
+      };
+
       const req =
         stream === "you"
           ? youPubKey && youPubKey !== normalizedPubKey
@@ -1239,14 +1462,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
                 until,
                 limit,
                 timeoutMs: 3_500,
-                onUpdate: (batch) => {
-                  if (myGen !== profileGenRef.current) return;
-                  store[stream].events = mergeSortedEvents(store[stream].events, batch);
-                  setBuckets((prev) => ({
-                    ...prev,
-                    [stream]: { ...store[stream] },
-                  }));
-                },
+                onUpdate: (batch) => applyIncomingBatch(batch, false),
               })
             : { promise: Promise.resolve<NostrEvent[]>([]), cancel: () => {} }
           : fetchUserPostsPage(normalizedPubKey, {
@@ -1254,22 +1470,24 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
               until,
               limit,
               timeoutMs: 3_500,
-              onUpdate: (batch) => {
-                if (myGen !== profileGenRef.current) return;
-                store[stream].events = mergeSortedEvents(store[stream].events, batch);
-                setBuckets((prev) => ({
-                  ...prev,
-                  [stream]: { ...store[stream] },
-                }));
-              },
+              onUpdate: (batch) => applyIncomingBatch(batch, false),
             });
       activeFetchesRef.current[stream] = req;
 
       void req.promise.then((pageEvents) => {
         if (myGen !== profileGenRef.current) return;
+        const t = initialCoalesceTimersRef.current[stream];
+        if (t) {
+          clearTimeout(t);
+          initialCoalesceTimersRef.current[stream] = undefined;
+        }
+        const buffered = initialPendingBatchesRef.current[stream] ?? [];
+        initialPendingBatchesRef.current[stream] = undefined;
+        const combined = buffered.length > 0 ? [...buffered, ...pageEvents] : pageEvents;
+
         let newCount = 0;
         let oldest = store[stream].oldestTs;
-        for (const ev of pageEvents) {
+        for (const ev of combined) {
           const eid = ev.id.toLowerCase();
           if (!beforeIds.has(eid)) {
             beforeIds.add(eid);
@@ -1279,10 +1497,18 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
             oldest = ev.created_at;
           }
         }
-        store[stream].events = mergeSortedEvents(store[stream].events, pageEvents);
+        const merged = mergeFeedEventsWithoutViewportShift({
+          existing: store[stream].events,
+          existingDeferred: store[stream].deferredNewer,
+          incoming: combined,
+          mode: initial ? "initial" : "older",
+          viewportFrozen: initial ? isFeedViewportFrozen(stream) || store[stream].events.length > 0 : true,
+        });
+        store[stream].events = merged.events;
+        store[stream].deferredNewer = merged.deferredNewer;
         store[stream].oldestTs = oldest;
         store[stream].loaded = true;
-        store[stream].hasMore = newCount > 0 && pageEvents.length >= Math.min(3, limit);
+        store[stream].hasMore = newCount > 0 && combined.length >= Math.min(3, limit);
 
         if (tabToStream(activeTabRef.current) === stream) {
           const afterTabCount = countTabMatches(activeTabRef.current, store[stream].events);
@@ -1305,7 +1531,7 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         }));
       });
     },
-    [normalizedPubKey, youPubKey, countTabMatches]
+    [normalizedPubKey, youPubKey, countTabMatches, isFeedViewportFrozen]
   );
 
   // Trigger initial lazy load for the currently selected tab's backing stream
@@ -1321,18 +1547,32 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     }
   }, [normalizedPubKey, activeStream, activeTab, loadStreamPage]);
 
-  // Prepend optimistic local notes posted by this user immediately
+  // Prepend optimistic local notes posted by this user immediately when at top, or defer if scrolled
   useEffect(() => {
     return subscribeLocalPostedNotes((event) => {
       if (event.kind !== 1 || event.pubkey.toLowerCase() !== normalizedPubKey) return;
       const store = getOrCreateProfileBuckets(normalizedPubKey);
-      store.notes.events = mergeSortedEvents(store.notes.events, [event]);
+      const scroller = getScrollContainer();
+      const atTop = !scroller || scroller.scrollTop <= 24;
+      if (atTop) {
+        store.notes.events = mergeSortedEvents(store.notes.events, [event]);
+      } else {
+        const merged = mergeFeedEventsWithoutViewportShift({
+          existing: store.notes.events,
+          existingDeferred: store.notes.deferredNewer,
+          incoming: [event],
+          mode: "live",
+          viewportFrozen: true,
+        });
+        store.notes.events = merged.events;
+        store.notes.deferredNewer = merged.deferredNewer;
+      }
       setBuckets((prev) => ({
         ...prev,
         notes: { ...store.notes },
       }));
     });
-  }, [normalizedPubKey]);
+  }, [normalizedPubKey, getScrollContainer]);
 
   // Inject and focus a specific live post clicked from the Live widget
   useEffect(() => {
@@ -1876,6 +2116,36 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
     [canWrite, onRepostPost, normalizedViewer, onRequireSignIn]
   );
 
+  const handleZapAction = useCallback(
+    (targetEvent: NostrEvent, itemAuthor?: PostAuthorMeta) => {
+      onOpenZap?.({
+        recipientPubKey: targetEvent.pubkey.toLowerCase(),
+        recipientName: itemAuthor?.name,
+        recipientNip05: itemAuthor?.nip05,
+        recipientPicture: itemAuthor?.picture,
+        recipientDistance: itemAuthor?.distance,
+        recipientMutualCount: itemAuthor?.mutualCount,
+        targetEvent,
+      });
+    },
+    [onOpenZap]
+  );
+
+  const lastAppliedZapSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!lastPaidZap || lastPaidZap.seq === lastAppliedZapSeqRef.current) return;
+    lastAppliedZapSeqRef.current = lastPaidZap.seq;
+    const noteId = lastPaidZap.noteId.toLowerCase();
+    const prev = engagementCache.get(noteId) ?? EMPTY_NOTE_ENGAGEMENT;
+    upsertCachedEngagement(noteId, {
+      ...EMPTY_NOTE_ENGAGEMENT,
+      zapCount: prev.zapCount + 1,
+      zapSats: prev.zapSats + lastPaidZap.amountSats,
+      viewerZapped: true,
+    });
+    setEngagementVersion((v) => v + 1);
+  }, [lastPaidZap]);
+
   const handleSubmitReply = useCallback(
     async (targetEvent: NostrEvent, content: string) => {
       if (!canWrite || !onReplyPost) {
@@ -1900,6 +2170,45 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
       pk === normalizedPubKey ? author : resolvedAuthors[pk],
     [normalizedPubKey, author, resolvedAuthors]
   );
+
+  const deferredNewCount = useMemo(
+    () => countTabMatches(activeTab, currentBucket.deferredNewer),
+    [activeTab, currentBucket.deferredNewer, countTabMatches]
+  );
+
+  const handleFlushDeferredNewer = useCallback(() => {
+    const store = getOrCreateProfileBuckets(normalizedPubKey);
+    const bucket = store[activeStream];
+    if (bucket.deferredNewer.length === 0) return;
+    bucket.events = mergeSortedEvents(bucket.events, bucket.deferredNewer);
+    bucket.deferredNewer = [];
+    setBuckets((prev) => ({
+      ...prev,
+      [activeStream]: { ...bucket },
+    }));
+    const scroller = getScrollContainer();
+    if (scroller && sectionRef.current) {
+      const targetTop = Math.max(0, sectionRef.current.offsetTop - 8);
+      if (scroller.scrollTop > targetTop) {
+        scroller.scrollTo({ top: targetTop, behavior: "smooth" });
+      }
+    }
+  }, [normalizedPubKey, activeStream, getScrollContainer]);
+
+  // Reset preserved page starts when switching tabs
+  useEffect(() => {
+    fullPageStartsRef.current = new Set();
+  }, [activeTab]);
+
+  const feedPages = useMemo(() => {
+    const grouped = groupStableFeedPages(
+      visibleItems,
+      FEED_PAGE_CHUNK_SIZE,
+      fullPageStartsRef.current
+    );
+    fullPageStartsRef.current = grouped.nextFullPageStarts;
+    return grouped.pages;
+  }, [visibleItems]);
 
   const isStreamLoading = loadingStreams[activeStream];
   const initialLoading =
@@ -2006,35 +2315,57 @@ export const UserPostsFeed: React.FC<UserPostsFeedProps> = ({
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          {visibleItems.map((item) => {
-            void engagementVersion;
-            const pk = item.event.pubkey.toLowerCase();
-            const noteId = item.event.id.toLowerCase();
-            const itemAuthor = pk === normalizedPubKey ? author : resolvedAuthors[pk];
-            const itemEngagement = resolveViewerEngagement(
-              engagementCache.get(noteId),
-              normalizedViewer
-            );
+          {deferredNewCount > 0 && (
+            <button
+              type="button"
+              data-testid="feed-new-posts-pill"
+              onClick={handleFlushDeferredNewer}
+              className="self-center px-3 py-1 rounded-full bg-violet-500/25 hover:bg-violet-500/35 border border-violet-400/50 text-[11px] font-semibold text-violet-100 transition-colors cursor-pointer"
+            >
+              ↑ Show {deferredNewCount} newer {deferredNewCount === 1 ? "post" : "posts"}
+            </button>
+          )}
+          {feedPages.map((pageItems, pageIndex) => {
+            const pageKey = pageItems[0]?.key ?? `page-${pageIndex}`;
+            const sig = pageItems.map((it) => it.key).join("|");
+            const complete =
+              pageIndex < feedPages.length - 1 || pageItems.length === FEED_PAGE_CHUNK_SIZE;
             return (
-              <UserPostItem
-                key={item.key}
-                event={item.event}
-                author={itemAuthor}
-                contextBadge={item.contextBadge}
-                engagement={itemEngagement}
-                repliesOpen={openReplyIds.has(noteId)}
-                repliesLoading={loadingReplyIds.has(noteId)}
-                canWrite={canWrite}
-                viewerPubKey={normalizedViewer}
-                resolveReplyAuthor={resolveReplyAuthor}
-                onToggleReplies={handleToggleReplies}
-                onLike={handleLikeAction}
-                onRepost={handleRepostAction}
-                onSubmitReply={handleSubmitReply}
-                onOpenMedia={onOpenMedia}
-                onRequireSignIn={onRequireSignIn}
-                highlighted={highlightedId !== null && noteId === highlightedId}
-              />
+              <FeedPageChunk key={pageKey} complete={complete} itemKeysSignature={sig}>
+                {pageItems.map((item) => {
+                  void engagementVersion;
+                  const pk = item.event.pubkey.toLowerCase();
+                  const noteId = item.event.id.toLowerCase();
+                  const itemAuthor = pk === normalizedPubKey ? author : resolvedAuthors[pk];
+                  const itemEngagement = resolveViewerEngagement(
+                    engagementCache.get(noteId),
+                    normalizedViewer
+                  );
+                  const repliesOpen = openReplyIds.has(noteId);
+                  return (
+                    <UserPostItem
+                      key={item.key}
+                      event={item.event}
+                      author={itemAuthor}
+                      contextBadge={item.contextBadge}
+                      engagement={itemEngagement}
+                      repliesOpen={repliesOpen}
+                      repliesLoading={loadingReplyIds.has(noteId)}
+                      canWrite={canWrite}
+                      viewerPubKey={normalizedViewer}
+                      resolveReplyAuthor={repliesOpen ? resolveReplyAuthor : undefined}
+                      onToggleReplies={handleToggleReplies}
+                      onLike={handleLikeAction}
+                      onRepost={handleRepostAction}
+                      onZap={handleZapAction}
+                      onSubmitReply={handleSubmitReply}
+                      onOpenMedia={onOpenMedia}
+                      onRequireSignIn={onRequireSignIn}
+                      highlighted={highlightedId !== null && noteId === highlightedId}
+                    />
+                  );
+                })}
+              </FeedPageChunk>
             );
           })}
           {currentBucket.hasMore && (

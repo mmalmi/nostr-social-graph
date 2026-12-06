@@ -35,6 +35,21 @@ export {
 
 export type GraphColorMode = "clusters" | "distance";
 
+export type LiveSparkleIconKind =
+  | "reaction"
+  | "reply"
+  | "zap"
+  | "repost"
+  | "follow"
+  | "mute"
+  | "note";
+
+export interface LiveSparkleIcon {
+  kind: LiveSparkleIconKind;
+  emoji?: string;
+  emojiUrl?: string;
+}
+
 export interface SpotlightSummary {
   index: number;
   pubKey: string;
@@ -656,9 +671,31 @@ varying vec3 vColor;
 varying float vBrilliance;
 varying float vHighlight;
 varying float vDepthFade;
+varying float vPointSize;
 
 void main() {
   vec4 clip = uMVP * vec4(aPos, 1.0);
+  if (uIs3D > 0.5 && clip.w <= 0.5) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vColor = aColor.rgb;
+    vBrilliance = 0.0;
+    vHighlight = 0.0;
+    vDepthFade = 0.0;
+    vPointSize = 0.0;
+    return;
+  }
+  float clipBound = uIs3D > 0.5 ? clip.w * 1.12 : 1.12;
+  if (abs(clip.x) > clipBound || abs(clip.y) > clipBound) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vColor = aColor.rgb;
+    vBrilliance = 0.0;
+    vHighlight = 0.0;
+    vDepthFade = 0.0;
+    vPointSize = 0.0;
+    return;
+  }
   gl_Position = clip;
   float invW = uIs3D > 0.5 ? (1.0 / max(clip.w, 12.0)) : 1.0;
   float ps = uIs3D > 0.5
@@ -666,7 +703,9 @@ void main() {
     : aSize * uPointScale * uPixelRatio;
   if (aHighlight > 1.5) ps *= 1.48;
   else if (aHighlight > 0.5) ps *= 1.24;
-  gl_PointSize = clamp(ps, uMinPointSize * uPixelRatio, 38.0 * uPixelRatio);
+  float clampedPs = clamp(ps, uMinPointSize * uPixelRatio, 38.0 * uPixelRatio);
+  gl_PointSize = clampedPs;
+  vPointSize = clampedPs;
   vColor = aColor.rgb;
   vBrilliance = aColor.a;
   vHighlight = aHighlight;
@@ -680,11 +719,26 @@ varying vec3 vColor;
 varying float vBrilliance;
 varying float vHighlight;
 varying float vDepthFade;
+varying float vPointSize;
 
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(p, p);
   if (r2 > 1.0) discard;
+
+  // Fast polynomial glow path for tiny distant background stars (skips sqrt/exp on 90%+ of 100k stars)
+  if (vPointSize <= 4.2 && vHighlight < 0.5) {
+    float bright = vBrilliance;
+    float falloff = 1.0 - r2;
+    vec3 starCol = mix(vColor, vec3(1.0, 0.99, 1.0), falloff * falloff * mix(0.10, 0.72, bright));
+    float alpha = falloff * 0.92 * bright * vDepthFade;
+    if (vHighlight < -0.5) {
+      starCol *= 0.30;
+      alpha *= 0.22;
+    }
+    gl_FragColor = vec4(starCol, alpha);
+    return;
+  }
 
   float r = sqrt(r2);
   // Crisp luminous ring for spotlighted / root / selected stars
@@ -1080,6 +1134,64 @@ export class NetworkGraphRenderer {
   private cometTailColorBuf: WebGLBuffer | null = null;
   private cometTailAlphaBuf: WebGLBuffer | null = null;
 
+  // Cached WebGL uniform & attribute locations (eliminates 40+ driver lookups per frame)
+  private haloLocs: {
+    uMVP: WebGLUniformLocation | null;
+    uProjX: WebGLUniformLocation | null;
+    uProjY: WebGLUniformLocation | null;
+    uIs3D: WebGLUniformLocation | null;
+    aCenter: number;
+    aCorner: number;
+    aRadius: number;
+    aColor: number;
+    aAlpha: number;
+  } | null = null;
+  private edgeLocs: {
+    uMVP: WebGLUniformLocation | null;
+    aPos: number;
+    aColor: number;
+    aAlpha: number;
+  } | null = null;
+  private partLocs: {
+    uMVP: WebGLUniformLocation | null;
+    uTime: WebGLUniformLocation | null;
+    uPixelRatio: WebGLUniformLocation | null;
+    uIs3D: WebGLUniformLocation | null;
+    uPointScale: WebGLUniformLocation | null;
+    uAlphaScale: WebGLUniformLocation | null;
+    uSpeed: WebGLUniformLocation | null;
+    aSrc: number;
+    aDst: number;
+    aPhase: number;
+    aColor: number;
+  } | null = null;
+  private nodeLocs: {
+    uMVP: WebGLUniformLocation | null;
+    uPixelRatio: WebGLUniformLocation | null;
+    uPointScale: WebGLUniformLocation | null;
+    uIs3D: WebGLUniformLocation | null;
+    uMinPointSize: WebGLUniformLocation | null;
+    aPos: number;
+    aColor: number;
+    aSize: number;
+    aHighlight: number;
+  } | null = null;
+  private cometLocs: {
+    uMVP: WebGLUniformLocation | null;
+    uPixelRatio: WebGLUniformLocation | null;
+    aPos: number;
+    aColor: number;
+    aAlpha: number;
+  } | null = null;
+  private twinkleLocs: {
+    uMVP: WebGLUniformLocation | null;
+    uPixelRatio: WebGLUniformLocation | null;
+    aPos: number;
+    aColor: number;
+    aAge: number;
+    aScale: number;
+  } | null = null;
+
   // Data
   private data: VisualGraphPayload | null = null;
   private positions: Float32Array = new Float32Array(0);
@@ -1138,6 +1250,7 @@ export class NetworkGraphRenderer {
     b: number;
     bowSign: number;
     glyph: string;
+    icon?: LiveSparkleIcon;
   }[] = [];
   private activeLivePillIds = new Set<number>();
   private removedGhosts: {
@@ -1158,6 +1271,7 @@ export class NetworkGraphRenderer {
   private cometHeadPos = new Float32Array(MAX_LIVE_COMETS * 3);
   private cometHeadColors = new Float32Array(MAX_LIVE_COMETS * 3);
   private cometHeadAlphas = new Float32Array(MAX_LIVE_COMETS);
+  private cometHeadIcons: (LiveSparkleIcon | undefined)[] = new Array(MAX_LIVE_COMETS);
   private cometTailVertCount = 0;
   private cometTailPos = new Float32Array(MAX_LIVE_COMETS * COMET_TAIL_SEGMENTS * 2 * 3);
   private cometTailColors = new Float32Array(MAX_LIVE_COMETS * COMET_TAIL_SEGMENTS * 2 * 3);
@@ -1180,8 +1294,30 @@ export class NetworkGraphRenderer {
   private clusterRepIndices: number[] = [];
   private topAvatarIndices: number[] = [];
   private pictureNodeIndices: Uint32Array = new Uint32Array(0);
+  private maxNodeSize = 8;
   private fullProjectionDirty = true;
   private lastHoverPickMs = 0;
+
+  // Lazy flat CSR spatial grid for O(1)-cell hit picking & zoomed-in avatar queries on 100k graphs
+  private spatialDirty = true;
+  private spatialIs3D = false;
+  private spatialDim = 32;
+  private spatialMinX = -500;
+  private spatialMinY = -500;
+  private spatialMinZ = -500;
+  private spatialCellW = 32;
+  private spatialCellH = 32;
+  private spatialCellD = 32;
+  private spatialInvW = 1 / 32;
+  private spatialInvH = 1 / 32;
+  private spatialInvD = 1 / 32;
+  private spatialCellRadius = 24;
+  private spatialOffsets: Int32Array = new Int32Array(0);
+  private spatialNodes: Uint32Array = new Uint32Array(0);
+  private spatialNonEmptyCells: Int32Array = new Int32Array(0);
+  private spatialPicOffsets: Int32Array = new Int32Array(0);
+  private spatialPicNodes: Uint32Array = new Uint32Array(0);
+  private spatialPicNonEmptyCells: Int32Array = new Int32Array(0);
 
   // Visual modes & camera state (2D ortho map by default; 3D orbit camera or optional 3D FPS fly mode)
   private is3D = false;
@@ -1273,6 +1409,7 @@ export class NetworkGraphRenderer {
   private width = 640;
   private height = 420;
   private dpr = 1;
+  private glDpr = 1;
   private projMat = new Float32Array(16);
   private viewMat = new Float32Array(16);
   private mvpMat = new Float32Array(16);
@@ -1282,12 +1419,15 @@ export class NetworkGraphRenderer {
   private fpsFrames = 0;
   private fpsLastCheck = performance.now();
   private destroyed = false;
+  private webglDirty = true;
   private gpuBuffersDirty = false;
   private staticColorsDirty = false;
   private highlightDirty = false;
   private particlesDirty = false;
   private halosDirty = false;
   private labelsDirty = true;
+  private lastInteractionMs = 0;
+  private edgeLodReduced = false;
   private labelWidthCache = new Map<string, number>();
   private avatarAnim = new Map<number, { r: number; alpha: number; img: HTMLImageElement }>();
   private animatingAvatars = false;
@@ -1339,6 +1479,63 @@ export class NetworkGraphRenderer {
       this.twinkleProg = linkProgram(gl, TWINKLE_VERT, TWINKLE_FRAG);
       this.cometProg = linkProgram(gl, COMET_VERT, COMET_FRAG);
 
+      this.haloLocs = {
+        uMVP: gl.getUniformLocation(this.haloProg, "uMVP"),
+        uProjX: gl.getUniformLocation(this.haloProg, "uProjX"),
+        uProjY: gl.getUniformLocation(this.haloProg, "uProjY"),
+        uIs3D: gl.getUniformLocation(this.haloProg, "uIs3D"),
+        aCenter: gl.getAttribLocation(this.haloProg, "aCenter"),
+        aCorner: gl.getAttribLocation(this.haloProg, "aCorner"),
+        aRadius: gl.getAttribLocation(this.haloProg, "aRadius"),
+        aColor: gl.getAttribLocation(this.haloProg, "aColor"),
+        aAlpha: gl.getAttribLocation(this.haloProg, "aAlpha"),
+      };
+      this.edgeLocs = {
+        uMVP: gl.getUniformLocation(this.edgeProg, "uMVP"),
+        aPos: gl.getAttribLocation(this.edgeProg, "aPos"),
+        aColor: gl.getAttribLocation(this.edgeProg, "aColor"),
+        aAlpha: gl.getAttribLocation(this.edgeProg, "aAlpha"),
+      };
+      this.partLocs = {
+        uMVP: gl.getUniformLocation(this.particleProg, "uMVP"),
+        uTime: gl.getUniformLocation(this.particleProg, "uTime"),
+        uPixelRatio: gl.getUniformLocation(this.particleProg, "uPixelRatio"),
+        uIs3D: gl.getUniformLocation(this.particleProg, "uIs3D"),
+        uPointScale: gl.getUniformLocation(this.particleProg, "uPointScale"),
+        uAlphaScale: gl.getUniformLocation(this.particleProg, "uAlphaScale"),
+        uSpeed: gl.getUniformLocation(this.particleProg, "uSpeed"),
+        aSrc: gl.getAttribLocation(this.particleProg, "aSrc"),
+        aDst: gl.getAttribLocation(this.particleProg, "aDst"),
+        aPhase: gl.getAttribLocation(this.particleProg, "aPhase"),
+        aColor: gl.getAttribLocation(this.particleProg, "aColor"),
+      };
+      this.nodeLocs = {
+        uMVP: gl.getUniformLocation(this.nodeProg, "uMVP"),
+        uPixelRatio: gl.getUniformLocation(this.nodeProg, "uPixelRatio"),
+        uPointScale: gl.getUniformLocation(this.nodeProg, "uPointScale"),
+        uIs3D: gl.getUniformLocation(this.nodeProg, "uIs3D"),
+        uMinPointSize: gl.getUniformLocation(this.nodeProg, "uMinPointSize"),
+        aPos: gl.getAttribLocation(this.nodeProg, "aPos"),
+        aColor: gl.getAttribLocation(this.nodeProg, "aColor"),
+        aSize: gl.getAttribLocation(this.nodeProg, "aSize"),
+        aHighlight: gl.getAttribLocation(this.nodeProg, "aHighlight"),
+      };
+      this.cometLocs = {
+        uMVP: gl.getUniformLocation(this.cometProg, "uMVP"),
+        uPixelRatio: gl.getUniformLocation(this.cometProg, "uPixelRatio"),
+        aPos: gl.getAttribLocation(this.cometProg, "aPos"),
+        aColor: gl.getAttribLocation(this.cometProg, "aColor"),
+        aAlpha: gl.getAttribLocation(this.cometProg, "aAlpha"),
+      };
+      this.twinkleLocs = {
+        uMVP: gl.getUniformLocation(this.twinkleProg, "uMVP"),
+        uPixelRatio: gl.getUniformLocation(this.twinkleProg, "uPixelRatio"),
+        aPos: gl.getAttribLocation(this.twinkleProg, "aPos"),
+        aColor: gl.getAttribLocation(this.twinkleProg, "aColor"),
+        aAge: gl.getAttribLocation(this.twinkleProg, "aAge"),
+        aScale: gl.getAttribLocation(this.twinkleProg, "aScale"),
+      };
+
       this.haloCenterBuf = gl.createBuffer();
       this.haloCornerBuf = gl.createBuffer();
       this.haloRadiusBuf = gl.createBuffer();
@@ -1383,17 +1580,23 @@ export class NetworkGraphRenderer {
     const nextWidth = Math.max(200, Math.floor(rect?.width ?? 640));
     const nextHeight = Math.max(200, Math.floor(rect?.height ?? 420));
     const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
-    const nextPixelW = Math.floor(nextWidth * nextDpr);
-    const nextPixelH = Math.floor(nextHeight * nextDpr);
+    // Keep text/avatar 2D overlay at full crisp DPR while capping WebGL fill-rate on 40k+ graphs
+    const nextGlDpr =
+      (this.data?.nodeCount ?? 0) > 40_000 ? Math.min(nextDpr, 1.5) : nextDpr;
+    const nextGlW = Math.floor(nextWidth * nextGlDpr);
+    const nextGlH = Math.floor(nextHeight * nextGlDpr);
+    const nextLabelW = Math.floor(nextWidth * nextDpr);
+    const nextLabelH = Math.floor(nextHeight * nextDpr);
 
     if (
       this.width === nextWidth &&
       this.height === nextHeight &&
       this.dpr === nextDpr &&
-      this.glCanvas.width === nextPixelW &&
-      this.glCanvas.height === nextPixelH &&
-      this.labelCanvas.width === nextPixelW &&
-      this.labelCanvas.height === nextPixelH
+      this.glDpr === nextGlDpr &&
+      this.glCanvas.width === nextGlW &&
+      this.glCanvas.height === nextGlH &&
+      this.labelCanvas.width === nextLabelW &&
+      this.labelCanvas.height === nextLabelH
     ) {
       return;
     }
@@ -1401,14 +1604,15 @@ export class NetworkGraphRenderer {
     this.width = nextWidth;
     this.height = nextHeight;
     this.dpr = nextDpr;
+    this.glDpr = nextGlDpr;
 
-    this.glCanvas.width = nextPixelW;
-    this.glCanvas.height = nextPixelH;
+    this.glCanvas.width = nextGlW;
+    this.glCanvas.height = nextGlH;
     this.glCanvas.style.width = `${this.width}px`;
     this.glCanvas.style.height = `${this.height}px`;
 
-    this.labelCanvas.width = nextPixelW;
-    this.labelCanvas.height = nextPixelH;
+    this.labelCanvas.width = nextLabelW;
+    this.labelCanvas.height = nextLabelH;
     this.labelCanvas.style.width = `${this.width}px`;
     this.labelCanvas.style.height = `${this.height}px`;
 
@@ -1427,13 +1631,15 @@ export class NetworkGraphRenderer {
       }
       const now = performance.now();
       if (this.gl) {
-        this.renderWebGL((now - this.startTime) * 0.001);
+        this.renderWebGL((now - this.startTime) * 0.001, false);
         this.renderOverlay(0, now);
       } else {
         this.renderCanvas2DFallback();
       }
+      this.webglDirty = false;
       this.labelsDirty = false;
     } else {
+      this.webglDirty = true;
       this.labelsDirty = true;
     }
   }
@@ -1525,9 +1731,67 @@ export class NetworkGraphRenderer {
     for (let i = 0; i < N; i++) {
       if (data.followerCounts[i] > maxFollowers) maxFollowers = data.followerCounts[i];
     }
+    let maxNodeSize = 1;
     for (let i = 0; i < N; i++) {
       const isRoot = i === data.rootIndex || data.distances[i] === 0;
-      this.nodeSizes[i] = computeFollowerStarSize(data.followerCounts[i], isRoot, maxFollowers);
+      const sz = computeFollowerStarSize(data.followerCounts[i], isRoot, maxFollowers);
+      this.nodeSizes[i] = sz;
+      if (sz > maxNodeSize) maxNodeSize = sz;
+    }
+    this.maxNodeSize = maxNodeSize;
+
+    // Linear O(E) importance ordering for huge graphs so adaptive interactive edge LOD
+    // always renders mutual, close-hop, and hub links first without extra indirection.
+    if (E > 45_000) {
+      const bucketCount = 8;
+      const counts = new Uint32Array(bucketCount);
+      const edgeScores = new Uint8Array(E);
+      const edges = data.edges;
+      const flags = data.edgeFlags;
+      const dists = data.distances;
+      for (let e = 0; e < E; e++) {
+        const u = edges[e * 2];
+        const v = edges[e * 2 + 1];
+        const minD = dists[u] < dists[v] ? dists[u] : dists[v];
+        const isMutual = (flags[e] & 1) !== 0 ? 1 : 0;
+        // Bucket 0 = highest importance (root/1° mutual), bucket 7 = faintest 4° non-mutual
+        const bucket =
+          minD === 0
+            ? 0
+            : minD === 1
+              ? isMutual
+                ? 0
+                : 1
+              : minD === 2
+                ? isMutual
+                  ? 2
+                  : 3
+                : minD === 3
+                  ? isMutual
+                    ? 4
+                    : 5
+                  : isMutual
+                    ? 6
+                    : 7;
+        edgeScores[e] = bucket;
+        counts[bucket]++;
+      }
+      const offsets = new Uint32Array(bucketCount);
+      let acc = 0;
+      for (let b = 0; b < bucketCount; b++) {
+        offsets[b] = acc;
+        acc += counts[b];
+      }
+      const sortedEdges = new Uint32Array(E * 2);
+      const sortedFlags = new Uint8Array(E);
+      for (let e = 0; e < E; e++) {
+        const dst = offsets[edgeScores[e]]++;
+        sortedEdges[dst * 2] = edges[e * 2];
+        sortedEdges[dst * 2 + 1] = edges[e * 2 + 1];
+        sortedFlags[dst] = flags[e];
+      }
+      data.edges.set(sortedEdges);
+      data.edgeFlags.set(sortedFlags);
     }
 
     // Painter's draw order: farthest follow hops first, closest (1° & root) + largest follower hubs last (on top)
@@ -1614,8 +1878,11 @@ export class NetworkGraphRenderer {
     this.rebuildPaletteColors();
     this.rebuildHighlights();
     this.rebuildParticles();
+    this.spatialDirty = true;
     this.gpuBuffersDirty = true;
+    this.webglDirty = true;
     this.labelsDirty = true;
+    this.resize();
   }
 
   /**
@@ -1667,10 +1934,16 @@ export class NetworkGraphRenderer {
     for (let i = 0; i < N; i++) {
       if (nextData.followerCounts[i] > maxFollowers) maxFollowers = nextData.followerCounts[i];
     }
+    let maxNodeSize = 1;
     for (let i = 0; i < N; i++) {
       const isRoot = i === nextData.rootIndex || nextData.distances[i] === 0;
-      this.nodeSizes[i] = computeFollowerStarSize(nextData.followerCounts[i], isRoot, maxFollowers);
+      const sz = computeFollowerStarSize(nextData.followerCounts[i], isRoot, maxFollowers);
+      this.nodeSizes[i] = sz;
+      if (sz > maxNodeSize) maxNodeSize = sz;
     }
+    this.maxNodeSize = maxNodeSize;
+    this.spatialDirty = true;
+    this.webglDirty = true;
 
     const order = new Uint32Array(N);
     for (let i = 0; i < N; i++) order[i] = i;
@@ -1775,7 +2048,7 @@ export class NetworkGraphRenderer {
     }
     if (plan.addedEdges.length > 0 && plan.addedEdges.length <= 16) {
       for (const [u, v] of plan.addedEdges) {
-        this.triggerMention(u, v, [0.22, 0.95, 0.65], "+");
+        this.triggerMention(u, v, [0.22, 0.95, 0.65], "+", { kind: "follow" });
       }
     }
     if (plan.removedEdges.length > 0 && plan.removedEdges.length <= 16) {
@@ -1975,6 +2248,7 @@ export class NetworkGraphRenderer {
         nextPics.set(this.pictureNodeIndices);
         nextPics[this.pictureNodeIndices.length] = idx;
         this.pictureNodeIndices = nextPics;
+        this.spatialDirty = true;
         if (this.topAvatarIndices.length < 140 && !this.topAvatarIndices.includes(idx)) {
           this.topAvatarIndices.push(idx);
         }
@@ -2114,7 +2388,9 @@ export class NetworkGraphRenderer {
     this.recomputeGraphBounds();
     this.syncEdgeGeometry();
     this.rebuildHaloGeometry();
+    this.spatialDirty = true;
     this.gpuBuffersDirty = true;
+    this.webglDirty = true;
     this.labelsDirty = true;
   }
 
@@ -2184,6 +2460,8 @@ export class NetworkGraphRenderer {
       this.goalCamZ = this.camZ;
     }
     this.rebuildHaloGeometry();
+    this.spatialDirty = true;
+    this.webglDirty = true;
     this.labelsDirty = true;
   }
 
@@ -2392,6 +2670,7 @@ export class NetworkGraphRenderer {
     this.rebuildHighlights();
     this.rebuildParticles();
     this.rebuildHaloGeometry();
+    this.webglDirty = true;
     this.labelsDirty = true;
   }
 
@@ -2457,7 +2736,8 @@ export class NetworkGraphRenderer {
     srcIdx: number,
     dstIdx: number,
     rgb: [number, number, number],
-    glyph = ""
+    glyph = "",
+    icon?: LiveSparkleIcon
   ): void {
     if (
       !this.data ||
@@ -2484,6 +2764,7 @@ export class NetworkGraphRenderer {
       b: rgb[2],
       bowSign,
       glyph,
+      icon,
     });
     this.triggerTwinkle(srcIdx, rgb, 0.9, glyph, true);
     // Also surface the destination actor's avatar & label right away while the comet arcs toward them
@@ -2502,6 +2783,7 @@ export class NetworkGraphRenderer {
     this.twinkleCount = 0;
     this.cometHeadCount = 0;
     this.cometTailVertCount = 0;
+    this.webglDirty = true;
     this.labelsDirty = true;
   }
 
@@ -2577,6 +2859,7 @@ export class NetworkGraphRenderer {
       this.cometHeadColors[hCount * 3 + 1] = c.g;
       this.cometHeadColors[hCount * 3 + 2] = c.b;
       this.cometHeadAlphas[hCount] = headAlpha;
+      this.cometHeadIcons[hCount] = c.icon;
       hCount++;
 
       const span = tHead - tTailStart;
@@ -2825,6 +3108,8 @@ export class NetworkGraphRenderer {
         this.goalPitch = this.pitch;
         this.animatingCamera = true;
       }
+      this.lastInteractionMs = performance.now();
+      this.webglDirty = true;
       this.labelsDirty = true;
       return;
     }
@@ -2845,6 +3130,8 @@ export class NetworkGraphRenderer {
       this.goalDistance = Math.max(25, Math.min(maxDist, this.goalDistance * factor));
       this.animatingCamera = true;
     }
+    this.lastInteractionMs = performance.now();
+    this.webglDirty = true;
     this.labelsDirty = true;
   }
 
@@ -3272,9 +3559,163 @@ export class NetworkGraphRenderer {
   }
 
   /**
+   * Build a flat CSR spatial grid (`32x32` in 2D, `16x16x16` in 3D) for both all nodes
+   * and picture-bearing nodes. Rebuilt lazily only when `positions` or `is3D` change (<2ms for 100k nodes),
+   * enabling O(1)-cell hover picking and frustum-culled avatar discovery with zero full-graph scans.
+   */
+  private ensureSpatialIndex(): void {
+    if (!this.data || (!this.spatialDirty && this.spatialIs3D === this.is3D)) return;
+    const data = this.data;
+    const N = data.nodeCount;
+    const pos = this.positions;
+    if (N === 0 || pos.length < N * 3) {
+      this.spatialDirty = false;
+      this.spatialIs3D = this.is3D;
+      this.spatialOffsets = new Int32Array(0);
+      this.spatialNodes = new Uint32Array(0);
+      this.spatialNonEmptyCells = new Int32Array(0);
+      this.spatialPicOffsets = new Int32Array(0);
+      this.spatialPicNodes = new Uint32Array(0);
+      this.spatialPicNonEmptyCells = new Int32Array(0);
+      return;
+    }
+
+    const dim = this.is3D ? 16 : 32;
+    const cellCount = this.is3D ? dim * dim * dim : dim * dim;
+    const pad = 4;
+    const minX = this.graphCenterX - Math.max(10, this.graphHalfWidth) - pad;
+    const spanX = Math.max(20, this.graphHalfWidth * 2 + pad * 2);
+    const minY = this.graphCenterY - Math.max(10, this.graphHalfHeight) - pad;
+    const spanY = Math.max(20, this.graphHalfHeight * 2 + pad * 2);
+    let minZ = -10;
+    let spanZ = 20;
+    if (this.is3D) {
+      let loZ = Infinity;
+      let hiZ = -Infinity;
+      for (let i = 0; i < N; i++) {
+        const z = pos[i * 3 + 2];
+        if (z < loZ) loZ = z;
+        if (z > hiZ) hiZ = z;
+      }
+      minZ = loZ - pad;
+      spanZ = Math.max(20, hiZ - loZ + pad * 2);
+    }
+
+    const invW = dim / spanX;
+    const invH = dim / spanY;
+    const invD = this.is3D ? dim / spanZ : 0;
+    const dimMinus1 = dim - 1;
+    const dimSq = dim * dim;
+
+    const counts = new Int32Array(cellCount);
+    const picCounts = new Int32Array(cellCount);
+    const nodeCells = new Int32Array(N);
+    const pics = data.pictures;
+    let totalPics = 0;
+
+    if (this.is3D) {
+      for (let i = 0; i < N; i++) {
+        const o = i * 3;
+        let gx = Math.floor((pos[o] - minX) * invW);
+        let gy = Math.floor((pos[o + 1] - minY) * invH);
+        let gz = Math.floor((pos[o + 2] - minZ) * invD);
+        if (gx < 0) gx = 0;
+        else if (gx > dimMinus1) gx = dimMinus1;
+        if (gy < 0) gy = 0;
+        else if (gy > dimMinus1) gy = dimMinus1;
+        if (gz < 0) gz = 0;
+        else if (gz > dimMinus1) gz = dimMinus1;
+        const c = gx + gy * dim + gz * dimSq;
+        nodeCells[i] = c;
+        counts[c]++;
+        if (pics[i]) {
+          picCounts[c]++;
+          totalPics++;
+        }
+      }
+    } else {
+      for (let i = 0; i < N; i++) {
+        const o = i * 3;
+        let gx = Math.floor((pos[o] - minX) * invW);
+        let gy = Math.floor((pos[o + 1] - minY) * invH);
+        if (gx < 0) gx = 0;
+        else if (gx > dimMinus1) gx = dimMinus1;
+        if (gy < 0) gy = 0;
+        else if (gy > dimMinus1) gy = dimMinus1;
+        const c = gx + gy * dim;
+        nodeCells[i] = c;
+        counts[c]++;
+        if (pics[i]) {
+          picCounts[c]++;
+          totalPics++;
+        }
+      }
+    }
+
+    const offsets = new Int32Array(cellCount + 1);
+    const picOffsets = new Int32Array(cellCount + 1);
+    let acc = 0;
+    let picAcc = 0;
+    let nonEmptyCount = 0;
+    let picNonEmptyCount = 0;
+    for (let c = 0; c < cellCount; c++) {
+      offsets[c] = acc;
+      picOffsets[c] = picAcc;
+      if (counts[c] > 0) nonEmptyCount++;
+      if (picCounts[c] > 0) picNonEmptyCount++;
+      acc += counts[c];
+      picAcc += picCounts[c];
+    }
+    offsets[cellCount] = acc;
+    picOffsets[cellCount] = picAcc;
+
+    const nonEmpty = new Int32Array(nonEmptyCount);
+    const picNonEmpty = new Int32Array(picNonEmptyCount);
+    let neIdx = 0;
+    let pneIdx = 0;
+    for (let c = 0; c < cellCount; c++) {
+      if (counts[c] > 0) nonEmpty[neIdx++] = c;
+      if (picCounts[c] > 0) picNonEmpty[pneIdx++] = c;
+    }
+
+    const cursor = offsets.slice(0, cellCount);
+    const picCursor = picOffsets.slice(0, cellCount);
+    const nodes = new Uint32Array(N);
+    const picNodes = new Uint32Array(totalPics);
+    for (let i = 0; i < N; i++) {
+      const c = nodeCells[i];
+      nodes[cursor[c]++] = i;
+      if (pics[i]) {
+        picNodes[picCursor[c]++] = i;
+      }
+    }
+
+    this.spatialDim = dim;
+    this.spatialMinX = minX;
+    this.spatialMinY = minY;
+    this.spatialMinZ = minZ;
+    this.spatialCellW = spanX / dim;
+    this.spatialCellH = spanY / dim;
+    this.spatialCellD = this.is3D ? spanZ / dim : 0;
+    this.spatialInvW = invW;
+    this.spatialInvH = invH;
+    this.spatialInvD = invD;
+    this.spatialCellRadius = 0.5 * Math.hypot(this.spatialCellW, this.spatialCellH, this.spatialCellD);
+    this.spatialOffsets = offsets;
+    this.spatialNodes = nodes;
+    this.spatialNonEmptyCells = nonEmpty;
+    this.spatialPicOffsets = picOffsets;
+    this.spatialPicNodes = picNodes;
+    this.spatialPicNonEmptyCells = picNonEmpty;
+    this.spatialIs3D = this.is3D;
+    this.spatialDirty = false;
+  }
+
+  /**
    * Fast overlay-only projection for huge graphs (N > 15,000) during active 60fps camera orbit/drag.
-   * WebGL already projects all N vertices on the GPU; JS only projects nodes that can display
-   * avatars, labels, or spotlight arrowheads, keeping frame times < 1ms even at 100k nodes.
+   * WebGL already projects all N vertices on the GPU; JS only projects top hubs, labels,
+   * spotlight neighbors, and active live actors (<350 nodes -> <0.05ms even at 100k nodes).
+   * Zoomed-in avatar candidates are queried directly from the spatial grid in renderOverlay().
    */
   private projectOverlaySubset(): void {
     if (!this.data) return;
@@ -3312,8 +3753,10 @@ export class NetworkGraphRenderer {
         this.projectSingleNode(this.topLabelIndices[i], hw, hh, nodeScale);
       }
     }
-    for (let i = 0; i < this.pictureNodeIndices.length; i++) {
-      this.projectSingleNode(this.pictureNodeIndices[i], hw, hh, nodeScale);
+    if (this.showAvatars) {
+      for (let i = 0; i < this.topAvatarIndices.length; i++) {
+        this.projectSingleNode(this.topAvatarIndices[i], hw, hh, nodeScale);
+      }
     }
     this.fullProjectionDirty = true;
   }
@@ -3369,14 +3812,127 @@ export class NetworkGraphRenderer {
 
   private pickNode(x: number, y: number): number {
     if (!this.data) return -1;
-    if (this.fullProjectionDirty) {
-      this.projectNodes();
-    }
     const N = this.data.nodeCount;
     let best = -1;
     let bestZ = 2;
     let bestDistSq = Infinity;
 
+    // For large graphs, use the flat CSR spatial grid instead of projecting & scanning all N nodes
+    if (N > 15_000 && this.positions.length >= N * 3) {
+      this.ensureSpatialIndex();
+      const hw = this.width * 0.5;
+      const hh = this.height * 0.5;
+      const nodeScale = this.getNodePointScale();
+      const m = this.mvpMat;
+      const pos = this.positions;
+      const sizes = this.nodeSizes;
+      const offsets = this.spatialOffsets;
+      const nodes = this.spatialNodes;
+      const dim = this.spatialDim;
+      const dimMinus1 = dim - 1;
+
+      const testCell = (cell: number) => {
+        const start = offsets[cell];
+        const end = offsets[cell + 1];
+        for (let k = start; k < end; k++) {
+          const i = nodes[k];
+          const o = i * 3;
+          const px = pos[o];
+          const py = pos[o + 1];
+          const pz = this.is3D ? pos[o + 2] : 0;
+          const cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
+          if (cw <= 0.001) continue;
+          const invW = 1 / cw;
+          const sz = (m[2] * px + m[6] * py + m[10] * pz + m[14]) * invW;
+          if (sz < -1 || sz > 1) continue;
+          const sx = ((m[0] * px + m[4] * py + m[8] * pz + m[12]) * invW + 1) * hw;
+          const sy = (1 - (m[1] * px + m[5] * py + m[9] * pz + m[13]) * invW) * hh;
+          const dx = sx - x;
+          const dy = sy - y;
+          const rawR = this.is3D ? sizes[i] * nodeScale * invW * 0.5 : sizes[i] * nodeScale * 0.5;
+          const sr = Math.min(22, Math.max(1.2, rawR));
+          const hitR = Math.max(sr + 6, 11);
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= hitR * hitR) {
+            if (sz < bestZ - 0.01 || (Math.abs(sz - bestZ) <= 0.01 && d2 < bestDistSq)) {
+              best = i;
+              bestZ = sz;
+              bestDistSq = d2;
+              this.screenX[i] = sx;
+              this.screenY[i] = sy;
+              this.screenZ[i] = sz;
+              this.rawScreenR[i] = rawR;
+              this.screenR[i] = sr;
+            }
+          }
+        }
+      };
+
+      if (!this.is3D) {
+        const aspect = this.width / Math.max(1, this.height);
+        const halfH = this.distance * 0.52;
+        const halfW = halfH * aspect;
+        const ndcX = (x / Math.max(1, this.width)) * 2 - 1;
+        const ndcY = 1 - (y / Math.max(1, this.height)) * 2;
+        const wx = this.targetX + ndcX * halfW;
+        const wy = this.targetY + ndcY * halfH;
+        const worldPad = (30 * (this.distance * 1.04)) / Math.max(1, this.height);
+        const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((wx - worldPad - this.spatialMinX) * this.spatialInvW)));
+        const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((wx + worldPad - this.spatialMinX) * this.spatialInvW)));
+        const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((wy - worldPad - this.spatialMinY) * this.spatialInvH)));
+        const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((wy + worldPad - this.spatialMinY) * this.spatialInvH)));
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const row = gy * dim;
+          for (let gx = gx0; gx <= gx1; gx++) {
+            testCell(row + gx);
+          }
+        }
+        return best;
+      }
+
+      // 3D spatial ray-cone culling across non-empty 16x16x16 grid cells (~400 cells vs 100k nodes)
+      const aspect = this.width / Math.max(1, this.height);
+      const ndcX = (x / Math.max(1, this.width)) * 2 - 1;
+      const ndcY = 1 - (y / Math.max(1, this.height)) * 2;
+      const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
+      const { fx, fy, fz, rx, ry, rz, ux, uy, uz } = this.getCameraBasis();
+      let dirX = fx + rx * (ndcX * tanHalfFov * aspect) + ux * (ndcY * tanHalfFov);
+      let dirY = fy + ry * (ndcX * tanHalfFov * aspect) + uy * (ndcY * tanHalfFov);
+      let dirZ = fz + rz * (ndcX * tanHalfFov * aspect) + uz * (ndcY * tanHalfFov);
+      const dirLen = Math.hypot(dirX, dirY, dirZ) || 1;
+      dirX /= dirLen;
+      dirY /= dirLen;
+      dirZ /= dirLen;
+
+      const tanCone = (32 / Math.max(1, this.height)) * 2 * tanHalfFov;
+      const cellR = this.spatialCellRadius;
+      const dimSq = dim * dim;
+      const nonEmpty = this.spatialNonEmptyCells;
+      for (let idx = 0; idx < nonEmpty.length; idx++) {
+        const c = nonEmpty[idx];
+        const gz = Math.floor(c / dimSq);
+        const rem = c - gz * dimSq;
+        const gy = Math.floor(rem / dim);
+        const gx = rem - gy * dim;
+        const ccx = this.spatialMinX + (gx + 0.5) * this.spatialCellW;
+        const ccy = this.spatialMinY + (gy + 0.5) * this.spatialCellH;
+        const ccz = this.spatialMinZ + (gz + 0.5) * this.spatialCellD;
+        const vx = ccx - this.camX;
+        const vy = ccy - this.camY;
+        const vz = ccz - this.camZ;
+        const t = vx * dirX + vy * dirY + vz * dirZ;
+        if (t < -cellR) continue;
+        const perpSq = vx * vx + vy * vy + vz * vz - t * t;
+        const coneR = Math.max(0, t) * tanCone + cellR;
+        if (perpSq > coneR * coneR) continue;
+        testCell(c);
+      }
+      return best;
+    }
+
+    if (this.fullProjectionDirty) {
+      this.projectNodes();
+    }
     for (let i = 0; i < N; i++) {
       const sz = this.screenZ[i];
       if (sz < -1 || sz > 1) continue;
@@ -3395,11 +3951,12 @@ export class NetworkGraphRenderer {
     return best;
   }
 
-  private renderWebGL(timeSec: number): void {
+  private renderWebGL(timeSec: number, interactiveLod = false): void {
     const gl = this.gl!;
     const data = this.data!;
     const N = data.nodeCount;
     const E = data.edgeCount;
+    const glDpr = this.glDpr;
 
     if (this.staticColorsDirty) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeColorBuf);
@@ -3462,163 +4019,141 @@ export class NetworkGraphRenderer {
     }
 
     gl.clearColor(0.035, 0.043, 0.075, 1.0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     const pointScale = this.getNodePointScale();
 
     // 0. Draw soft luminous cluster nebula halos behind edges & nodes
-    if (this.haloVertCount > 0 && this.haloProg) {
-      gl.disable(gl.DEPTH_TEST);
+    if (this.haloVertCount > 0 && this.haloProg && this.haloLocs) {
+      const loc = this.haloLocs;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.haloProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.haloProg, "uMVP"), false, this.mvpMat);
-      gl.uniform1f(gl.getUniformLocation(this.haloProg, "uProjX"), this.projMat[0]);
-      gl.uniform1f(gl.getUniformLocation(this.haloProg, "uProjY"), this.projMat[5]);
-      gl.uniform1f(gl.getUniformLocation(this.haloProg, "uIs3D"), this.is3D ? 1.0 : 0.0);
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uProjX, this.projMat[0]);
+      gl.uniform1f(loc.uProjY, this.projMat[5]);
+      gl.uniform1f(loc.uIs3D, this.is3D ? 1.0 : 0.0);
 
-      const aCenter = gl.getAttribLocation(this.haloProg, "aCenter");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.haloCenterBuf);
-      gl.enableVertexAttribArray(aCenter);
-      gl.vertexAttribPointer(aCenter, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aCenter);
+      gl.vertexAttribPointer(loc.aCenter, 3, gl.FLOAT, false, 0, 0);
 
-      const aCorner = gl.getAttribLocation(this.haloProg, "aCorner");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.haloCornerBuf);
-      gl.enableVertexAttribArray(aCorner);
-      gl.vertexAttribPointer(aCorner, 2, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aCorner);
+      gl.vertexAttribPointer(loc.aCorner, 2, gl.FLOAT, false, 0, 0);
 
-      const aRadius = gl.getAttribLocation(this.haloProg, "aRadius");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.haloRadiusBuf);
-      gl.enableVertexAttribArray(aRadius);
-      gl.vertexAttribPointer(aRadius, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aRadius);
+      gl.vertexAttribPointer(loc.aRadius, 1, gl.FLOAT, false, 0, 0);
 
-      const aColor = gl.getAttribLocation(this.haloProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.haloColorBuf);
-      gl.enableVertexAttribArray(aColor);
-      gl.vertexAttribPointer(aColor, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 0, 0);
 
-      const aAlpha = gl.getAttribLocation(this.haloProg, "aAlpha");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.haloAlphaBuf);
-      gl.enableVertexAttribArray(aAlpha);
-      gl.vertexAttribPointer(aAlpha, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aAlpha);
+      gl.vertexAttribPointer(loc.aAlpha, 1, gl.FLOAT, false, 0, 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, this.haloVertCount);
-      gl.disableVertexAttribArray(aCenter);
-      gl.disableVertexAttribArray(aCorner);
-      gl.disableVertexAttribArray(aRadius);
-      gl.disableVertexAttribArray(aColor);
-      gl.disableVertexAttribArray(aAlpha);
+      gl.disableVertexAttribArray(loc.aCenter);
+      gl.disableVertexAttribArray(loc.aCorner);
+      gl.disableVertexAttribArray(loc.aRadius);
+      gl.disableVertexAttribArray(loc.aColor);
+      gl.disableVertexAttribArray(loc.aAlpha);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    // 1. Draw all edges in 1 draw call
-    if (E > 0 && this.edgeProg) {
-      gl.disable(gl.DEPTH_TEST);
+    // 1. Draw edges in 1 draw call (adaptive interactive LOD on 45k+ link graphs during fast orbit/zoom)
+    if (E > 0 && this.edgeProg && this.edgeLocs) {
+      const loc = this.edgeLocs;
+      const drawEdgeCount =
+        interactiveLod && E > 45_000 && this.spotlightIndex === -1 ? 40_000 : E;
       gl.useProgram(this.edgeProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.edgeProg, "uMVP"), false, this.mvpMat);
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
 
-      const aPos = gl.getAttribLocation(this.edgeProg, "aPos");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.edgePosBuf);
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aPos);
+      gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
 
-      const aCol = gl.getAttribLocation(this.edgeProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeColorBuf);
-      gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 0, 0);
 
-      const aAlpha = gl.getAttribLocation(this.edgeProg, "aAlpha");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeAlphaBuf);
-      gl.enableVertexAttribArray(aAlpha);
-      gl.vertexAttribPointer(aAlpha, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aAlpha);
+      gl.vertexAttribPointer(loc.aAlpha, 1, gl.FLOAT, false, 0, 0);
 
-      gl.drawArrays(gl.LINES, 0, E * 2);
-      gl.disableVertexAttribArray(aPos);
-      gl.disableVertexAttribArray(aCol);
-      gl.disableVertexAttribArray(aAlpha);
+      gl.drawArrays(gl.LINES, 0, drawEdgeCount * 2);
+      gl.disableVertexAttribArray(loc.aPos);
+      gl.disableVertexAttribArray(loc.aColor);
+      gl.disableVertexAttribArray(loc.aAlpha);
     }
 
     // 2. Draw GPU directional flow particles in 1 draw call
-    if (this.showParticles && this.particleCount > 0 && this.particleProg) {
-      gl.disable(gl.DEPTH_TEST);
+    if (this.showParticles && this.particleCount > 0 && this.particleProg && this.partLocs) {
+      const loc = this.partLocs;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.particleProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.particleProg, "uMVP"), false, this.mvpMat);
-      gl.uniform1f(gl.getUniformLocation(this.particleProg, "uTime"), timeSec);
-      gl.uniform1f(gl.getUniformLocation(this.particleProg, "uPixelRatio"), this.dpr);
-      gl.uniform1f(gl.getUniformLocation(this.particleProg, "uIs3D"), this.is3D ? 1.0 : 0.0);
-      gl.uniform1f(gl.getUniformLocation(this.particleProg, "uPointScale"), pointScale);
-      gl.uniform1f(
-        gl.getUniformLocation(this.particleProg, "uAlphaScale"),
-        this.spotlightIndex >= 0 ? 0.92 : 0.52
-      );
-      gl.uniform1f(
-        gl.getUniformLocation(this.particleProg, "uSpeed"),
-        this.spotlightIndex >= 0 ? 0.34 : 0.20
-      );
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uTime, timeSec);
+      gl.uniform1f(loc.uPixelRatio, glDpr);
+      gl.uniform1f(loc.uIs3D, this.is3D ? 1.0 : 0.0);
+      gl.uniform1f(loc.uPointScale, pointScale);
+      gl.uniform1f(loc.uAlphaScale, this.spotlightIndex >= 0 ? 0.92 : 0.52);
+      gl.uniform1f(loc.uSpeed, this.spotlightIndex >= 0 ? 0.34 : 0.20);
 
-      const aSrc = gl.getAttribLocation(this.particleProg, "aSrc");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.partSrcBuf);
-      gl.enableVertexAttribArray(aSrc);
-      gl.vertexAttribPointer(aSrc, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aSrc);
+      gl.vertexAttribPointer(loc.aSrc, 3, gl.FLOAT, false, 0, 0);
 
-      const aDst = gl.getAttribLocation(this.particleProg, "aDst");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.partDstBuf);
-      gl.enableVertexAttribArray(aDst);
-      gl.vertexAttribPointer(aDst, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aDst);
+      gl.vertexAttribPointer(loc.aDst, 3, gl.FLOAT, false, 0, 0);
 
-      const aPhase = gl.getAttribLocation(this.particleProg, "aPhase");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.partPhaseBuf);
-      gl.enableVertexAttribArray(aPhase);
-      gl.vertexAttribPointer(aPhase, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aPhase);
+      gl.vertexAttribPointer(loc.aPhase, 1, gl.FLOAT, false, 0, 0);
 
-      const aCol = gl.getAttribLocation(this.particleProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.partColorBuf);
-      gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 0, 0);
 
       gl.drawArrays(gl.POINTS, 0, this.particleCount);
-      gl.disableVertexAttribArray(aSrc);
-      gl.disableVertexAttribArray(aDst);
-      gl.disableVertexAttribArray(aPhase);
-      gl.disableVertexAttribArray(aCol);
+      gl.disableVertexAttribArray(loc.aSrc);
+      gl.disableVertexAttribArray(loc.aDst);
+      gl.disableVertexAttribArray(loc.aPhase);
+      gl.disableVertexAttribArray(loc.aColor);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    // 3. Draw all luminous star-dot nodes in 1 draw call (depth-test off so star glows blend smoothly)
-    if (N > 0 && this.nodeProg) {
-      gl.disable(gl.DEPTH_TEST);
+    // 3. Draw all luminous star-dot nodes in 1 draw call
+    if (N > 0 && this.nodeProg && this.nodeLocs) {
+      const loc = this.nodeLocs;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(this.nodeProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.nodeProg, "uMVP"), false, this.mvpMat);
-      gl.uniform1f(gl.getUniformLocation(this.nodeProg, "uPixelRatio"), this.dpr);
-      gl.uniform1f(gl.getUniformLocation(this.nodeProg, "uPointScale"), pointScale);
-      gl.uniform1f(gl.getUniformLocation(this.nodeProg, "uIs3D"), this.is3D ? 1.0 : 0.0);
-      gl.uniform1f(
-        gl.getUniformLocation(this.nodeProg, "uMinPointSize"),
-        N > 25_000 ? 1.4 : N > 10_000 ? 1.6 : 1.8
-      );
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uPixelRatio, glDpr);
+      gl.uniform1f(loc.uPointScale, pointScale);
+      gl.uniform1f(loc.uIs3D, this.is3D ? 1.0 : 0.0);
+      gl.uniform1f(loc.uMinPointSize, N > 25_000 ? 1.4 : N > 10_000 ? 1.6 : 1.8);
 
-      const aPos = gl.getAttribLocation(this.nodeProg, "aPos");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodePosBuf);
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aPos);
+      gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
 
-      const aCol = gl.getAttribLocation(this.nodeProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeColorBuf);
-      gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 4, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 4, gl.FLOAT, false, 0, 0);
 
-      const aSize = gl.getAttribLocation(this.nodeProg, "aSize");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeSizeBuf);
-      gl.enableVertexAttribArray(aSize);
-      gl.vertexAttribPointer(aSize, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aSize);
+      gl.vertexAttribPointer(loc.aSize, 1, gl.FLOAT, false, 0, 0);
 
-      const aHi = gl.getAttribLocation(this.nodeProg, "aHighlight");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeHighlightBuf);
-      gl.enableVertexAttribArray(aHi);
-      gl.vertexAttribPointer(aHi, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aHighlight);
+      gl.vertexAttribPointer(loc.aHighlight, 1, gl.FLOAT, false, 0, 0);
 
       if (this.nodeIndexType !== 0 && this.nodeIndexBuf) {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.nodeIndexBuf);
@@ -3626,112 +4161,102 @@ export class NetworkGraphRenderer {
       } else {
         gl.drawArrays(gl.POINTS, 0, N);
       }
-      gl.disableVertexAttribArray(aPos);
-      gl.disableVertexAttribArray(aCol);
-      gl.disableVertexAttribArray(aSize);
-      gl.disableVertexAttribArray(aHi);
+      gl.disableVertexAttribArray(loc.aPos);
+      gl.disableVertexAttribArray(loc.aColor);
+      gl.disableVertexAttribArray(loc.aSize);
+      gl.disableVertexAttribArray(loc.aHighlight);
     }
 
-    // 4. Draw live Nostr mention curved arc trails + radiant comet heads (additive, zoomed-out visible!)
-    if (this.cometTailVertCount > 0 && this.edgeProg) {
-      gl.disable(gl.DEPTH_TEST);
+    // 4. Draw live Nostr mention curved arc trails + radiant comet heads
+    if (this.cometTailVertCount > 0 && this.edgeProg && this.edgeLocs) {
+      const loc = this.edgeLocs;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.edgeProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.edgeProg, "uMVP"), false, this.mvpMat);
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
 
-      const aPos = gl.getAttribLocation(this.edgeProg, "aPos");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailPosBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometTailPos.subarray(0, this.cometTailVertCount * 3), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aPos);
+      gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
 
-      const aCol = gl.getAttribLocation(this.edgeProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailColorBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometTailColors.subarray(0, this.cometTailVertCount * 3), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 0, 0);
 
-      const aAlpha = gl.getAttribLocation(this.edgeProg, "aAlpha");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailAlphaBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometTailAlphas.subarray(0, this.cometTailVertCount), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aAlpha);
-      gl.vertexAttribPointer(aAlpha, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aAlpha);
+      gl.vertexAttribPointer(loc.aAlpha, 1, gl.FLOAT, false, 0, 0);
 
       gl.drawArrays(gl.LINES, 0, this.cometTailVertCount);
-      gl.disableVertexAttribArray(aPos);
-      gl.disableVertexAttribArray(aCol);
-      gl.disableVertexAttribArray(aAlpha);
+      gl.disableVertexAttribArray(loc.aPos);
+      gl.disableVertexAttribArray(loc.aColor);
+      gl.disableVertexAttribArray(loc.aAlpha);
     }
 
-    if (this.cometHeadCount > 0 && this.cometProg) {
-      gl.disable(gl.DEPTH_TEST);
+    if (this.cometHeadCount > 0 && this.cometProg && this.cometLocs) {
+      const loc = this.cometLocs;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.cometProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.cometProg, "uMVP"), false, this.mvpMat);
-      gl.uniform1f(gl.getUniformLocation(this.cometProg, "uPixelRatio"), this.dpr);
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uPixelRatio, glDpr);
 
-      const aPos = gl.getAttribLocation(this.cometProg, "aPos");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadPosBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadPos.subarray(0, this.cometHeadCount * 3), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aPos);
+      gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
 
-      const aCol = gl.getAttribLocation(this.cometProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadColorBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadColors.subarray(0, this.cometHeadCount * 3), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 0, 0);
 
-      const aAlpha = gl.getAttribLocation(this.cometProg, "aAlpha");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadAlphaBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadAlphas.subarray(0, this.cometHeadCount), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aAlpha);
-      gl.vertexAttribPointer(aAlpha, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aAlpha);
+      gl.vertexAttribPointer(loc.aAlpha, 1, gl.FLOAT, false, 0, 0);
 
       gl.drawArrays(gl.POINTS, 0, this.cometHeadCount);
-      gl.disableVertexAttribArray(aPos);
-      gl.disableVertexAttribArray(aCol);
-      gl.disableVertexAttribArray(aAlpha);
+      gl.disableVertexAttribArray(loc.aPos);
+      gl.disableVertexAttribArray(loc.aColor);
+      gl.disableVertexAttribArray(loc.aAlpha);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
     // 5. Draw live twinkling 4-point diamond stars + expanding shockwave rings
-    if (this.twinkleCount > 0 && this.twinkleProg) {
-      gl.disable(gl.DEPTH_TEST);
+    if (this.twinkleCount > 0 && this.twinkleProg && this.twinkleLocs) {
+      const loc = this.twinkleLocs;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.twinkleProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.twinkleProg, "uMVP"), false, this.mvpMat);
-      gl.uniform1f(gl.getUniformLocation(this.twinkleProg, "uPixelRatio"), this.dpr);
+      gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uPixelRatio, glDpr);
 
-      const aPos = gl.getAttribLocation(this.twinkleProg, "aPos");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.twinklePosBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.twinklePos.subarray(0, this.twinkleCount * 3), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aPos);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aPos);
+      gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
 
-      const aCol = gl.getAttribLocation(this.twinkleProg, "aColor");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.twinkleColorBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.twinkleColors.subarray(0, this.twinkleCount * 3), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aCol);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aColor);
+      gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 0, 0);
 
-      const aAge = gl.getAttribLocation(this.twinkleProg, "aAge");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.twinkleAgeBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.twinkleAges.subarray(0, this.twinkleCount), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aAge);
-      gl.vertexAttribPointer(aAge, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aAge);
+      gl.vertexAttribPointer(loc.aAge, 1, gl.FLOAT, false, 0, 0);
 
-      const aScale = gl.getAttribLocation(this.twinkleProg, "aScale");
       gl.bindBuffer(gl.ARRAY_BUFFER, this.twinkleScaleBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.twinkleScales.subarray(0, this.twinkleCount), gl.STREAM_DRAW);
-      gl.enableVertexAttribArray(aScale);
-      gl.vertexAttribPointer(aScale, 1, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(loc.aScale);
+      gl.vertexAttribPointer(loc.aScale, 1, gl.FLOAT, false, 0, 0);
 
       gl.drawArrays(gl.POINTS, 0, this.twinkleCount);
-      gl.disableVertexAttribArray(aPos);
-      gl.disableVertexAttribArray(aCol);
-      gl.disableVertexAttribArray(aAge);
-      gl.disableVertexAttribArray(aScale);
+      gl.disableVertexAttribArray(loc.aPos);
+      gl.disableVertexAttribArray(loc.aColor);
+      gl.disableVertexAttribArray(loc.aAge);
+      gl.disableVertexAttribArray(loc.aScale);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
   }
@@ -4064,14 +4589,93 @@ export class NetworkGraphRenderer {
           considerNode(idx, 0, 100 - i * 0.4);
         }
         if (candidates.length < 110) {
-          // Scan only pre-indexed nodes that actually have profile pictures (O(P) instead of O(N))
-          const pics = this.pictureNodeIndices;
-          for (let k = 0; k < pics.length; k++) {
-            const i = pics[k];
-            if (this.rawScreenR[i] < 1.8) continue;
-            if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
-            considerNode(i, 0, 30);
-            if (candidates.length >= 140) break;
+          if (N <= 15_000) {
+            const pics = this.pictureNodeIndices;
+            for (let k = 0; k < pics.length; k++) {
+              const i = pics[k];
+              if (this.rawScreenR[i] < 1.8) continue;
+              if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
+              considerNode(i, 0, 30);
+              if (candidates.length >= 140) break;
+            }
+          } else if (this.spotlightIndex === -1 && this.positions.length >= N * 3) {
+            // Query only spatial grid cells inside the visible viewport (2D) or close 3D frustum
+            this.ensureSpatialIndex();
+            const hw = this.width * 0.5;
+            const hh = this.height * 0.5;
+            const nodeScale = this.getNodePointScale();
+            const picOffsets = this.spatialPicOffsets;
+            const picNodes = this.spatialPicNodes;
+            const dim = this.spatialDim;
+            const dimMinus1 = dim - 1;
+            const scanCap = this.dragging ? 900 : 2800;
+            let scanned = 0;
+
+            if (!this.is3D) {
+              if (zoomRatio > 1.25) {
+                const aspect = this.width / Math.max(1, this.height);
+                const halfH = this.distance * 0.52;
+                const halfW = halfH * aspect;
+                const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetX - halfW - this.spatialMinX) * this.spatialInvW)));
+                const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetX + halfW - this.spatialMinX) * this.spatialInvW)));
+                const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetY - halfH - this.spatialMinY) * this.spatialInvH)));
+                const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetY + halfH - this.spatialMinY) * this.spatialInvH)));
+                for (let gy = gy0; gy <= gy1 && candidates.length < 140 && scanned < scanCap; gy++) {
+                  const row = gy * dim;
+                  for (let gx = gx0; gx <= gx1 && candidates.length < 140 && scanned < scanCap; gx++) {
+                    const c = row + gx;
+                    const start = picOffsets[c];
+                    const end = picOffsets[c + 1];
+                    for (let k = start; k < end && candidates.length < 140 && scanned < scanCap; k++) {
+                      const idx = picNodes[k];
+                      scanned++;
+                      if (seen.has(idx)) continue;
+                      this.projectSingleNode(idx, hw, hh, nodeScale);
+                      if (this.rawScreenR[idx] < 1.8) continue;
+                      considerNode(idx, 0, 30);
+                    }
+                  }
+                }
+              }
+            } else {
+              // 3D: only cells close enough that a node could exceed rawR >= 5.8px can bloom into an avatar
+              const maxAvatarDepth = (this.maxNodeSize * nodeScale) / (5.8 * 2);
+              const aspect = this.width / Math.max(1, this.height);
+              const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
+              const frustumTan = tanHalfFov * Math.hypot(aspect, 1);
+              const { fx, fy, fz } = this.getCameraBasis();
+              const cellR = this.spatialCellRadius;
+              const dimSq = dim * dim;
+              const picCells = this.spatialPicNonEmptyCells;
+              for (let ci = 0; ci < picCells.length && candidates.length < 140 && scanned < scanCap; ci++) {
+                const c = picCells[ci];
+                const gz = Math.floor(c / dimSq);
+                const rem = c - gz * dimSq;
+                const gy = Math.floor(rem / dim);
+                const gx = rem - gy * dim;
+                const ccx = this.spatialMinX + (gx + 0.5) * this.spatialCellW;
+                const ccy = this.spatialMinY + (gy + 0.5) * this.spatialCellH;
+                const ccz = this.spatialMinZ + (gz + 0.5) * this.spatialCellD;
+                const vx = ccx - this.camX;
+                const vy = ccy - this.camY;
+                const vz = ccz - this.camZ;
+                const t = vx * fx + vy * fy + vz * fz;
+                if (t < -cellR || t - cellR > maxAvatarDepth) continue;
+                const perpSq = vx * vx + vy * vy + vz * vz - t * t;
+                const coneR = Math.max(0, t) * frustumTan + cellR;
+                if (perpSq > coneR * coneR) continue;
+                const start = picOffsets[c];
+                const end = picOffsets[c + 1];
+                for (let k = start; k < end && candidates.length < 140 && scanned < scanCap; k++) {
+                  const idx = picNodes[k];
+                  scanned++;
+                  if (seen.has(idx)) continue;
+                  this.projectSingleNode(idx, hw, hh, nodeScale);
+                  if (this.rawScreenR[idx] < 5.8) continue;
+                  considerNode(idx, 0, 30);
+                }
+              }
+            }
           }
         }
       }
@@ -4796,6 +5400,134 @@ export class NetworkGraphRenderer {
       this.voidArrowAnimating = false;
     }
 
+    // 4. Crisp miniature icons right inside the middle of flying live sparkle comets
+    if (this.cometHeadCount > 0 && this.spotlightIndex === -1) {
+      const maxBadges = 28;
+      let drawnBadges = 0;
+      for (let h = 0; h < this.cometHeadCount && drawnBadges < maxBadges; h++) {
+        const icon = this.cometHeadIcons[h];
+        if (!icon) continue;
+        const alpha = this.cometHeadAlphas[h];
+        if (alpha < 0.08) continue;
+        const proj = this.projectPoint(
+          this.cometHeadPos[h * 3],
+          this.cometHeadPos[h * 3 + 1],
+          this.cometHeadPos[h * 3 + 2]
+        );
+        if (!proj || proj[2] < -1 || proj[2] > 1) continue;
+        const bx = proj[0];
+        const by = proj[1];
+        if (bx < -16 || bx > this.width + 16 || by < -16 || by > this.height + 16) continue;
+        drawnBadges++;
+
+        const r255 = Math.round(this.cometHeadColors[h * 3] * 255);
+        const g255 = Math.round(this.cometHeadColors[h * 3 + 1] * 255);
+        const b255 = Math.round(this.cometHeadColors[h * 3 + 2] * 255);
+        const badgeColor = `rgb(${r255}, ${g255}, ${b255})`;
+
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.globalAlpha = Math.min(1, alpha * 0.96);
+
+        // Luminous dark-core micro-badge centered inside the sparkle glint
+        ctx.beginPath();
+        ctx.arc(0, 0, 8.2, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(9, 12, 24, 0.84)";
+        ctx.fill();
+        ctx.strokeStyle = badgeColor;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+
+        const customImg = icon.emojiUrl ? this.avatarCache.getOrLoad(icon.emojiUrl, 900) : null;
+        if (customImg) {
+          ctx.drawImage(customImg, -5.5, -5.5, 11, 11);
+        } else if (icon.emoji) {
+          ctx.font = "10.5px ui-sans-serif, system-ui, -apple-system, Apple Color Emoji, Segoe UI Emoji, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(icon.emoji, 0, 0.6);
+        } else if (icon.kind === "reaction") {
+          // Crisp filled heart
+          ctx.fillStyle = badgeColor;
+          ctx.beginPath();
+          ctx.moveTo(0, 4.1);
+          ctx.bezierCurveTo(-4.8, 1.3, -4.9, -3.3, -2.2, -3.8);
+          ctx.bezierCurveTo(-0.8, -4.1, 0, -2.8, 0, -2.1);
+          ctx.bezierCurveTo(0, -2.8, 0.8, -4.1, 2.2, -3.8);
+          ctx.bezierCurveTo(4.9, -3.3, 4.8, 1.3, 0, 4.1);
+          ctx.closePath();
+          ctx.fill();
+        } else if (icon.kind === "reply" || icon.kind === "note") {
+          // Crisp filled speech bubble
+          ctx.fillStyle = badgeColor;
+          ctx.beginPath();
+          ctx.arc(0, -0.5, 4.1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(-2.6, 2.1);
+          ctx.lineTo(-4.0, 4.5);
+          ctx.lineTo(-0.3, 3.2);
+          ctx.closePath();
+          ctx.fill();
+        } else if (icon.kind === "zap") {
+          // Crisp filled lightning bolt
+          ctx.fillStyle = badgeColor;
+          ctx.beginPath();
+          ctx.moveTo(0.8, -4.7);
+          ctx.lineTo(-3.4, 0.5);
+          ctx.lineTo(-0.2, 0.5);
+          ctx.lineTo(-1.1, 4.7);
+          ctx.lineTo(3.4, -0.7);
+          ctx.lineTo(0.2, -0.7);
+          ctx.closePath();
+          ctx.fill();
+        } else if (icon.kind === "repost") {
+          // Crisp compact repost arrows
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.45;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(-3.6, -1.6);
+          ctx.lineTo(3.2, -1.6);
+          ctx.moveTo(1.6, -3.3);
+          ctx.lineTo(3.4, -1.6);
+          ctx.lineTo(1.6, 0.1);
+          ctx.moveTo(3.6, 1.8);
+          ctx.lineTo(-3.2, 1.8);
+          ctx.moveTo(-1.6, 0.1);
+          ctx.lineTo(-3.4, 1.8);
+          ctx.lineTo(-1.6, 3.5);
+          ctx.stroke();
+        } else if (icon.kind === "follow") {
+          // Crisp filled plus
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.8;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(0, -3.6);
+          ctx.lineTo(0, 3.6);
+          ctx.moveTo(-3.6, 0);
+          ctx.lineTo(3.6, 0);
+          ctx.stroke();
+        } else if (icon.kind === "mute") {
+          // Crisp X mark
+          ctx.strokeStyle = badgeColor;
+          ctx.lineWidth = 1.7;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(-3.1, -3.1);
+          ctx.lineTo(3.1, 3.1);
+          ctx.moveTo(3.1, -3.1);
+          ctx.lineTo(-3.1, 3.1);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+    }
+
     // Minimal center FPS reticle while pointer-locked in 3D Fly Mode
     if (this.is3D && this.flyMode3D && this.pointerLocked) {
       const cx = this.width * 0.5;
@@ -5012,15 +5744,32 @@ export class NetworkGraphRenderer {
           this.selectedIndex === -1 &&
           this.spotlightIndex === -1);
 
-      if (
+      if (cameraMoving) {
+        this.lastInteractionMs = now;
+        this.webglDirty = true;
+      }
+
+      const interactiveLod =
+        this.data.edgeCount > 45_000 &&
+        this.spotlightIndex === -1 &&
+        (cameraMoving || now - this.lastInteractionMs < 150);
+
+      if (this.edgeLodReduced && !interactiveLod) {
+        this.edgeLodReduced = false;
+        this.webglDirty = true;
+      }
+
+      const overlayNeedsProject =
         cameraMoving ||
+        this.webglDirty ||
         this.gpuBuffersDirty ||
         this.labelsDirty ||
         this.animatingAvatars ||
         this.voidArrowAnimating ||
         hasLiveFx ||
-        this.hadLiveFx
-      ) {
+        this.hadLiveFx;
+
+      if (overlayNeedsProject) {
         this.updateCameraMatrix(dtSec);
         if (this.gl && this.data.nodeCount > 15_000) {
           this.projectOverlaySubset();
@@ -5030,8 +5779,23 @@ export class NetworkGraphRenderer {
         this.labelsDirty = true;
       }
 
+      const webglNeedsDraw =
+        this.webglDirty ||
+        this.gpuBuffersDirty ||
+        this.staticColorsDirty ||
+        this.highlightDirty ||
+        this.halosDirty ||
+        this.particlesDirty ||
+        hasLiveFx ||
+        this.hadLiveFx ||
+        (this.showParticles && this.particleCount > 0);
+
       if (this.gl) {
-        this.renderWebGL((now - this.startTime) * 0.001);
+        if (webglNeedsDraw) {
+          this.renderWebGL((now - this.startTime) * 0.001, interactiveLod);
+          this.webglDirty = false;
+          this.edgeLodReduced = interactiveLod;
+        }
         if (this.labelsDirty) {
           this.renderOverlay(dtSec, now);
           this.labelsDirty = false;
@@ -5264,6 +6028,8 @@ export class NetworkGraphRenderer {
         });
         this.yaw = nextLook.yaw;
         this.pitch = nextLook.pitch;
+        this.lastInteractionMs = performance.now();
+        this.webglDirty = true;
         this.labelsDirty = true;
         updateHoverAt(this.width * 0.5, this.height * 0.5, false);
         return;
@@ -5355,6 +6121,8 @@ export class NetworkGraphRenderer {
             this.distance = nextOrbit.distance;
             this.syncOrbitCamPosition();
           }
+          this.lastInteractionMs = performance.now();
+          this.webglDirty = true;
           this.labelsDirty = true;
         }
         lastPinchDist = dist;
@@ -5616,6 +6384,8 @@ export class NetworkGraphRenderer {
         this.targetX = worldX - ndcX * newHalfW;
         this.targetY = worldY - ndcY * newHalfH;
       }
+      this.lastInteractionMs = performance.now();
+      this.webglDirty = true;
       this.labelsDirty = true;
     };
 

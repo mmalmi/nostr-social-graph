@@ -10,6 +10,11 @@ import {
 } from "../utils/auth";
 import { useLiveNetworkStatus } from "../utils/liveNetworkStatus";
 import { settingsStore, useAppSettings } from "../utils/settings";
+import {
+  CURRENCY_LABELS,
+  EXCHANGE_RATE_CURRENCIES,
+  type ExchangeRateCurrency,
+} from "../utils/exchangeRates";
 import { graphClient } from "../worker/graphClient";
 import type { GraphStatusSnapshot, TopProfileItem, TopProfileRanking } from "../worker/protocol";
 import { Avatar } from "../ui/Avatar";
@@ -558,6 +563,33 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               onChange={(e) => settingsStore.update({ graph3DFlyMode: e.target.checked })}
               className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
             />
+          </label>
+
+          <label className="px-3 py-2.5 flex items-center justify-between gap-3">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-100">
+                Display currency
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">
+                Primary currency for tips and zap amounts (fiat by default).
+              </span>
+            </span>
+            <select
+              data-testid="settings-currency-select"
+              value={settings.primaryCurrency}
+              onChange={(e) =>
+                settingsStore.update({
+                  primaryCurrency: e.target.value as ExchangeRateCurrency,
+                })
+              }
+              className="shrink-0 rounded-xl bg-slate-900/80 border border-slate-700/70 px-2.5 py-1.5 text-xs font-medium text-slate-100 focus:outline-none focus:border-violet-400/70 cursor-pointer"
+            >
+              {EXCHANGE_RATE_CURRENCIES.map((code) => (
+                <option key={code} value={code} className="bg-slate-900 text-slate-100">
+                  {CURRENCY_LABELS[code]}
+                </option>
+              ))}
+            </select>
           </label>
 
           <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">

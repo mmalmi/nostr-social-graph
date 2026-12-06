@@ -44,6 +44,61 @@ function rememberBounded(set: Set<string>, key: string): void {
 const fetchedUsers = new Set<string>();
 const requestedProfileKeys = new Set<string>();
 const pendingProfileCallbacks = new Map<string, Set<(profile: ProfileEntry) => void>>();
+
+export interface LightningProfileInfo {
+  lud16?: string;
+  lud06?: string;
+}
+
+const MAX_LIGHTNING_CACHE = 2_000;
+const lightningInfoCache = new Map<string, { info: LightningProfileInfo; createdAt: number }>();
+
+function rememberLightningInfo(
+  pubKey: string,
+  info: LightningProfileInfo,
+  createdAt = 0
+): void {
+  const pk = pubKey.toLowerCase();
+  const prev = lightningInfoCache.get(pk);
+  if (prev && createdAt > 0 && prev.createdAt > createdAt) return;
+  if (!prev && lightningInfoCache.size >= MAX_LIGHTNING_CACHE) {
+    const oldest = lightningInfoCache.keys().next().value;
+    if (oldest !== undefined) lightningInfoCache.delete(oldest);
+  }
+  lightningInfoCache.set(pk, {
+    info: {
+      lud16: info.lud16 || prev?.info.lud16,
+      lud06: info.lud06 || prev?.info.lud06,
+    },
+    createdAt: Math.max(createdAt, prev?.createdAt ?? 0),
+  });
+}
+
+export function getCachedLightningInfo(pubKey: string): LightningProfileInfo | null {
+  const entry = lightningInfoCache.get(pubKey.toLowerCase());
+  if (!entry) return null;
+  if (!entry.info.lud16 && !entry.info.lud06) return null;
+  return entry.info;
+}
+
+export function parseKind0Lightning(content: string): LightningProfileInfo | null {
+  if (typeof content !== "string" || content.length === 0 || content.length > MAX_PROFILE_CONTENT_BYTES) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const lud16 =
+      typeof record.lud16 === "string" && record.lud16.trim() ? record.lud16.trim() : undefined;
+    const lud06 =
+      typeof record.lud06 === "string" && record.lud06.trim() ? record.lud06.trim() : undefined;
+    if (!lud16 && !lud06) return null;
+    return { lud16, lud06 };
+  } catch {
+    return null;
+  }
+}
 let batchFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let sharedRuntime: NostrRuntime | null = null;
 let sharedRelaysKey = "";
@@ -78,6 +133,13 @@ export function parseKind0Profile(pubKey: string, content: string): ProfileEntry
     const about = typeof record.about === "string" ? record.about : undefined;
     const website =
       typeof record.website === "string" && record.website.trim() ? record.website.trim() : undefined;
+    const lud16 =
+      typeof record.lud16 === "string" && record.lud16.trim() ? record.lud16.trim() : undefined;
+    const lud06 =
+      typeof record.lud06 === "string" && record.lud06.trim() ? record.lud06.trim() : undefined;
+    if (lud16 || lud06) {
+      rememberLightningInfo(pubKey, { lud16, lud06 });
+    }
     if (!name && !nip05 && !picture && !about && !website) return null;
     return {
       pubKey: pubKey.toLowerCase(),
@@ -114,11 +176,113 @@ export async function closeLiveUserFetcher(): Promise<void> {
 export function clearFetchedLiveUsers(): void {
   fetchedUsers.clear();
   requestedProfileKeys.clear();
+  lightningInfoCache.clear();
   if (batchFlushTimer !== null) {
     clearTimeout(batchFlushTimer);
     batchFlushTimer = null;
   }
   pendingProfileCallbacks.clear();
+}
+
+/**
+ * Resolve a user's Lightning address (`lud16` / `lud06`) from the session cache
+ * or by querying their latest kind-0 metadata event over the shared relay pool.
+ */
+export function fetchUserLightningInfo(
+  pubKey: string,
+  options?: {
+    relays?: readonly string[];
+    timeoutMs?: number;
+    websocketImplementation?: typeof WebSocket;
+    force?: boolean;
+  }
+): { promise: Promise<LightningProfileInfo | null>; cancel: () => void } {
+  const pk = pubKey.trim().toLowerCase();
+  if (!HEX_64.test(pk)) {
+    return { promise: Promise.resolve(null), cancel: () => {} };
+  }
+  if (!options?.force) {
+    const cached = getCachedLightningInfo(pk);
+    if (cached) {
+      return { promise: Promise.resolve(cached), cancel: () => {} };
+    }
+  }
+  if (typeof WebSocket === "undefined" && !options?.websocketImplementation) {
+    return { promise: Promise.resolve(null), cancel: () => {} };
+  }
+
+  let settled = false;
+  let sub: RuntimeSubscription | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let releaseRuntime: (() => void) | null = null;
+  let bestTs = -1;
+  let bestInfo: LightningProfileInfo | null = null;
+  let resolvePromise: (info: LightningProfileInfo | null) => void = () => {};
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const activeSub = sub;
+    sub = null;
+    activeSub?.close();
+    const release = releaseRuntime;
+    releaseRuntime = null;
+    release?.();
+    resolvePromise(bestInfo ?? getCachedLightningInfo(pk));
+  };
+
+  const promise = new Promise<LightningProfileInfo | null>((resolve) => {
+    resolvePromise = resolve;
+    void (async () => {
+      try {
+        const timeoutMs = options?.timeoutMs ?? 3_500;
+        const { runtime, release } = await acquireLiveRuntime({
+          relays: options?.relays,
+          timeoutMs,
+          websocketImplementation: options?.websocketImplementation,
+        });
+        if (settled) {
+          release();
+          return;
+        }
+        releaseRuntime = release;
+        timer = setTimeout(finish, timeoutMs + 200);
+
+        const nextSub = runtime.subscribe(
+          [{ kinds: [0], authors: [pk], limit: 4 }],
+          {
+            onEvent: (ev: NostrEvent) => {
+              if (settled || ev.kind !== 0 || ev.pubkey.toLowerCase() !== pk) return;
+              const ts = typeof ev.created_at === "number" ? ev.created_at : 0;
+              if (ts < bestTs) return;
+              const parsed = parseKind0Lightning(ev.content);
+              if (parsed) {
+                bestTs = ts;
+                bestInfo = parsed;
+                rememberLightningInfo(pk, parsed, ts);
+              }
+            },
+            onEose: () => finish(),
+            onError: () => {},
+          },
+          { cache: "network-only", deadline: Date.now() + timeoutMs }
+        );
+        if (settled) {
+          nextSub.close();
+        } else {
+          sub = nextSub;
+        }
+      } catch {
+        finish();
+      }
+    })();
+  });
+
+  return { promise, cancel: finish };
 }
 
 async function acquireLiveRuntime(options?: {

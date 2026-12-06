@@ -5,6 +5,7 @@ import type { NostrEvent } from "nostr-pubsub";
 import { Avatar } from "../ui/Avatar";
 import MediaModal, { type MediaModalItem } from "../ui/MediaModal";
 import { UserName } from "../ui/UserName";
+import { ZapModal, type ZapModalTarget } from "../ui/ZapModal";
 import { FollowAvatarStrip } from "../ui/FollowAvatarStrip";
 import { UserPostsFeed, type FocusedPostRequest } from "../ui/UserPostsFeed";
 import { graphClient } from "../worker/graphClient";
@@ -226,6 +227,12 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
   const [mediaModal, setMediaModal] = useState<{ items: MediaModalItem[]; index: number } | null>(
     null
   );
+  const [zapTarget, setZapTarget] = useState<ZapModalTarget | null>(null);
+  const [lastPaidZap, setLastPaidZap] = useState<{
+    noteId: string;
+    amountSats: number;
+    seq: number;
+  } | null>(null);
   const [shareMenuPos, setShareMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
   const shareMenuRef = useRef<HTMLDivElement | null>(null);
@@ -254,6 +261,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
 
   useEffect(() => {
     setMediaModal(null);
+    setZapTarget(null);
   }, [normalizedPubKey]);
 
   const handleOpenMedia = useCallback((items: MediaModalItem[], index: number) => {
@@ -263,6 +271,25 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
 
   const handleCloseMedia = useCallback(() => {
     setMediaModal(null);
+  }, []);
+
+  const handleOpenZap = useCallback((target: ZapModalTarget) => {
+    setZapTarget(target);
+  }, []);
+
+  const handleCloseZap = useCallback(() => {
+    setZapTarget(null);
+  }, []);
+
+  const handleZapPaid = useCallback((amountSats: number, paidTarget: ZapModalTarget) => {
+    if (paidTarget.targetEvent?.id) {
+      const noteId = paidTarget.targetEvent.id.toLowerCase();
+      setLastPaidZap((prev) => ({
+        noteId,
+        amountSats,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    }
   }, []);
 
   const handleMediaIndexChange = useCallback((index: number) => {
@@ -492,7 +519,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         data-testid="profile-scroll-body"
         className={
           embedded
-            ? "flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 flex flex-col gap-3"
+            ? "flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:auto] px-4 py-3 flex flex-col gap-3"
             : "flex flex-col gap-4"
         }
       >
@@ -745,6 +772,36 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
           </svg>
         </a>
         <button
+          type="button"
+          data-testid="profile-tip-btn"
+          onClick={() =>
+            handleOpenZap({
+              recipientPubKey: cardPubKey,
+              recipientName: displaySummary?.profile.name,
+              recipientNip05: displaySummary?.profile.nip05,
+              recipientPicture: displaySummary?.profile.picture,
+              recipientDistance: displaySummary?.distance,
+              recipientMutualCount: displaySummary?.followedByFriendsCount,
+            })
+          }
+          title="Send a Lightning tip"
+          className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-full glass-btn text-xs font-medium text-amber-200 hover:text-amber-100 cursor-pointer"
+        >
+          <svg
+            viewBox="0 0 16 17"
+            fill="currentColor"
+            className="w-3.5 h-3.5 text-amber-400 shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              fillRule="evenodd"
+              clipRule="evenodd"
+              d="M8.93212 1.2218C9.2036 1.33964 9.36488 1.62235 9.32818 1.91602L8.75518 6.5L12.8852 6.49999C13.0458 6.49996 13.2086 6.49993 13.3415 6.51197C13.4673 6.52336 13.708 6.55347 13.9168 6.72221C14.1559 6.91539 14.2928 7.20776 14.2882 7.51507C14.2841 7.78351 14.1531 7.98776 14.0814 8.09164C14.0055 8.20149 13.9013 8.32648 13.7984 8.44989L7.84547 15.5935C7.65601 15.8208 7.33934 15.896 7.06786 15.7782C6.79638 15.6604 6.6351 15.3776 6.6718 15.084L7.2448 10.5L3.11481 10.5C2.95415 10.5 2.79142 10.5001 2.65847 10.488C2.53273 10.4766 2.29195 10.4465 2.08314 10.2778C1.84409 10.0846 1.70715 9.79223 1.71178 9.48492C1.71583 9.21648 1.84684 9.01223 1.91859 8.90835C1.99445 8.79851 2.09866 8.67351 2.20153 8.55011C2.20663 8.54399 2.21172 8.53788 2.21681 8.53178L8.15451 1.40654C8.34397 1.17918 8.66064 1.10395 8.93212 1.2218Z"
+            />
+          </svg>
+          <span>Tip</span>
+        </button>
+        <button
           ref={shareTriggerRef}
           type="button"
           data-testid="profile-share-btn"
@@ -853,6 +910,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         onRepostPost={onRepostPost}
         onReplyPost={onReplyPost}
         onOpenMedia={handleOpenMedia}
+        onOpenZap={handleOpenZap}
+        lastPaidZap={lastPaidZap}
         onRequireSignIn={onRequireSignIn}
       />
       </div>
@@ -863,6 +922,13 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         index={mediaModal?.index ?? 0}
         onClose={handleCloseMedia}
         onIndexChange={handleMediaIndexChange}
+      />
+
+      <ZapModal
+        open={zapTarget !== null}
+        target={zapTarget}
+        onClose={handleCloseZap}
+        onPaid={handleZapPaid}
       />
 
       {shareMenuOpen &&

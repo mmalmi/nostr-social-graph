@@ -15,6 +15,7 @@ import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
 import { requestMissingProfiles } from "../utils/liveNostr";
 import { LiveWhisperThrottle } from "../utils/liveWhisperThrottle";
 import { settingsStore, useAppSettings } from "../utils/settings";
+import { formatZapAmount, useExchangeRates } from "../utils/exchangeRates";
 import {
   EDGE_INCOMING_CSS,
   EDGE_MUTUAL_CSS,
@@ -304,6 +305,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const showClusterLabels = settings.showClusterLabels;
   const is3D = settings.graphIs3D;
   const flyMode3D = settings.graph3DFlyMode;
+  const primaryCurrency = settings.primaryCurrency;
+  const exchangeRates = useExchangeRates(primaryCurrency);
   const liveEnabled = settings.liveEnabled;
   const [pointerLocked, setPointerLocked] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(() => {
@@ -762,11 +765,24 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             onMention: (srcIdx, dstIdx, category, _fromP2P, preview) => {
               const catMeta = LIVE_CATEGORY_META[category];
               const glyph = preview?.reactionEmoji || catMeta.glyph;
+              const sparkleIcon =
+                category === "reaction"
+                  ? {
+                      kind: "reaction" as const,
+                      emoji: preview?.reactionEmoji,
+                      emojiUrl: preview?.reactionEmojiUrl,
+                    }
+                  : category === "zap"
+                    ? { kind: "zap" as const }
+                    : category === "repost"
+                      ? { kind: "repost" as const }
+                      : { kind: "reply" as const };
               rendererRef.current?.triggerMention(
                 srcIdx,
                 dstIdx,
                 LIVE_CATEGORY_RGB[category],
-                glyph
+                glyph,
+                sparkleIcon
               );
               pushWhisper(srcIdx, category, dstIdx, preview);
             },
@@ -824,7 +840,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                             srcIdx,
                             dstIdx,
                             isMute ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98],
-                            ""
+                            "",
+                            { kind: isMute ? "mute" : "follow" }
                           );
                         }
                         pushWhisper(srcIdx, "other", undefined, { kind: diff.kind, icon }, {
@@ -1564,26 +1581,40 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
                               </button>
                             </>
                           )}
-                          {item.preview?.text ? (
-                            <button
-                              type="button"
-                              data-testid="live-whisper-post-btn"
-                              onClick={() => handleFocusWhisperPost(item)}
-                              className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 hover:text-violet-200 hover:underline pl-0.5 transition-colors cursor-pointer"
-                              title={`Focus post in profile: ${item.preview.text}`}
-                            >
-                              {item.preview.text}
-                            </button>
-                          ) : item.preview?.event || item.preview?.eventId || item.preview?.irisUrl ? (
-                            <button
-                              type="button"
-                              data-testid="live-whisper-post-btn"
-                              onClick={() => handleFocusWhisperPost(item)}
-                              className="min-w-0 flex-1 h-4 cursor-pointer"
-                              title="Focus post in profile"
-                              aria-label="Focus post in profile"
-                            />
-                          ) : null}
+                          {(() => {
+                            const displayPreviewText = item.preview?.zapSats
+                              ? (() => {
+                                  const amt = formatZapAmount(
+                                    item.preview.zapSats,
+                                    primaryCurrency,
+                                    exchangeRates
+                                  );
+                                  return item.preview.zapComment
+                                    ? `${amt} · ${item.preview.zapComment}`
+                                    : amt;
+                                })()
+                              : item.preview?.text;
+                            return displayPreviewText ? (
+                              <button
+                                type="button"
+                                data-testid="live-whisper-post-btn"
+                                onClick={() => handleFocusWhisperPost(item)}
+                                className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 hover:text-violet-200 hover:underline pl-0.5 transition-colors cursor-pointer"
+                                title={`Focus post in profile: ${displayPreviewText}`}
+                              >
+                                {displayPreviewText}
+                              </button>
+                            ) : item.preview?.event || item.preview?.eventId || item.preview?.irisUrl ? (
+                              <button
+                                type="button"
+                                data-testid="live-whisper-post-btn"
+                                onClick={() => handleFocusWhisperPost(item)}
+                                className="min-w-0 flex-1 h-4 cursor-pointer"
+                                title="Focus post in profile"
+                                aria-label="Focus post in profile"
+                              />
+                            ) : null;
+                          })()}
                                 </div>
                               </div>
                             </div>

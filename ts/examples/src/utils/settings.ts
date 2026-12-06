@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isValidCurrency, type ExchangeRateCurrency } from "./exchangeRates";
 
 export const SETTINGS_STORAGE_KEY = "iris.graph.settings.v1";
 
@@ -35,6 +36,9 @@ export interface GraphAppSettings {
   graphColorMode: GraphDisplayColorMode;
   graphIs3D: boolean;
   graph3DFlyMode: boolean;
+  primaryCurrency: ExchangeRateCurrency;
+  defaultZapSats: number;
+  defaultZapComment: string;
   liveEnabled: boolean;
   liveFeedOpen: boolean | null;
 }
@@ -55,6 +59,9 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   graphColorMode: "clusters",
   graphIs3D: false,
   graph3DFlyMode: false,
+  primaryCurrency: "USD",
+  defaultZapSats: 0,
+  defaultZapComment: "",
   liveEnabled: true,
   liveFeedOpen: null,
 };
@@ -113,6 +120,18 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     obj.graphColorMode === "distance" || obj.graphColorMode === "clusters"
       ? obj.graphColorMode
       : DEFAULT_APP_SETTINGS.graphColorMode;
+  const primaryCurrency: ExchangeRateCurrency = isValidCurrency(obj.primaryCurrency)
+    ? obj.primaryCurrency
+    : DEFAULT_APP_SETTINGS.primaryCurrency;
+  const defaultZapSats =
+    typeof obj.defaultZapSats === "number" &&
+    Number.isSafeInteger(obj.defaultZapSats) &&
+    obj.defaultZapSats >= 0 &&
+    obj.defaultZapSats <= 10_000_000
+      ? obj.defaultZapSats
+      : 0;
+  const defaultZapComment =
+    typeof obj.defaultZapComment === "string" ? obj.defaultZapComment.slice(0, 280) : "";
   const liveFeedOpen = typeof obj.liveFeedOpen === "boolean" ? obj.liveFeedOpen : null;
   return {
     relays,
@@ -130,6 +149,9 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     graphColorMode,
     graphIs3D: obj.graphIs3D === true,
     graph3DFlyMode: obj.graph3DFlyMode === true,
+    primaryCurrency,
+    defaultZapSats,
+    defaultZapComment,
     liveEnabled: obj.liveEnabled !== false,
     liveFeedOpen,
   };
@@ -152,6 +174,9 @@ function cloneSettings(s: GraphAppSettings): GraphAppSettings {
     graphColorMode: s.graphColorMode,
     graphIs3D: s.graphIs3D,
     graph3DFlyMode: s.graph3DFlyMode,
+    primaryCurrency: s.primaryCurrency,
+    defaultZapSats: s.defaultZapSats,
+    defaultZapComment: s.defaultZapComment,
     liveEnabled: s.liveEnabled,
     liveFeedOpen: s.liveFeedOpen,
   };

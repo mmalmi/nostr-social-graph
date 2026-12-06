@@ -154,7 +154,13 @@ describe("live Nostr event preview extraction (iris-social kinds)", () => {
           ["description", JSON.stringify({ content: "great post!" })],
         ],
       })
-    ).toEqual({ kind: 9735, icon: "zap", text: "21 sats · great post!" });
+    ).toEqual({
+      kind: 9735,
+      icon: "zap",
+      text: "21 sats · great post!",
+      zapSats: 21,
+      zapComment: "great post!",
+    });
 
     expect(
       extractEventPreview({ kind: 7, content: "+", tags: [] })

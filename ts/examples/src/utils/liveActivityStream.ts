@@ -50,6 +50,8 @@ export interface LiveEventPreview {
   kind: number;
   icon: LiveEventIcon;
   text?: string;
+  zapSats?: number;
+  zapComment?: string;
   reactionEmoji?: string;
   reactionShortcode?: string;
   reactionEmojiUrl?: string;
@@ -330,7 +332,13 @@ export function extractEventPreview(
     }
     const satsStr = sats ? formatCompactSats(sats) : "";
     const text = satsStr && comment ? `${satsStr} · ${comment}` : satsStr || comment || undefined;
-    return { kind: ev.kind, icon: "zap", text };
+    return {
+      kind: ev.kind,
+      icon: "zap",
+      text,
+      zapSats: sats ?? undefined,
+      zapComment: comment || undefined,
+    };
   }
 
   if (ev.kind === 7) {

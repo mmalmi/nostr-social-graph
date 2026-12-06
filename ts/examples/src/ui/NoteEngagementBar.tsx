@@ -2,10 +2,17 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CustomEmoji } from "./CustomEmoji";
 import {
+  formatSatsAmount,
+  formatZapAmount,
+  isFiatCurrency,
+  useExchangeRates,
+} from "../utils/exchangeRates";
+import {
   EMPTY_NOTE_ENGAGEMENT,
   formatCompactStat,
   type NoteEngagementSummary,
 } from "../utils/noteParser";
+import { useAppSettings } from "../utils/settings";
 
 const QUICK_REACTIONS = ["❤️", "🔥", "😂", "🤙", "👀", "🙏"] as const;
 const LONG_PRESS_MS = 450;
@@ -18,6 +25,7 @@ export interface NoteEngagementBarProps {
   onToggleReplies: () => void;
   onRepost: () => void;
   onLike: (content?: string, emojiTag?: string[]) => void;
+  onZap: () => void;
 }
 
 const ACTION_BTN =
@@ -31,7 +39,10 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
     onToggleReplies,
     onRepost,
     onLike,
+    onZap,
   }) => {
+    const settings = useAppSettings();
+    const exchangeRates = useExchangeRates(settings.primaryCurrency);
     const [copied, setCopied] = useState(false);
     const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
     const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -156,12 +167,24 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
         ? engagement.viewerReactionContent
         : null;
 
+    const zapDisplayLabel =
+      engagement.zapSats > 0
+        ? formatZapAmount(engagement.zapSats, settings.primaryCurrency, exchangeRates, {
+            stripSatSuffix: true,
+          })
+        : "";
+    const zapFiatDetail =
+      engagement.zapSats > 0 && isFiatCurrency(settings.primaryCurrency) && exchangeRates
+        ? formatSatsAmount(engagement.zapSats, settings.primaryCurrency, exchangeRates)
+        : null;
     const zapTitle =
       engagement.zapSats > 0
-        ? `${engagement.zapSats.toLocaleString()} sats from ${engagement.zapCount} ${
-            engagement.zapCount === 1 ? "zap" : "zaps"
-          } · Open on Iris to zap`
-        : "Zap on social.iris.to";
+        ? `${
+            zapFiatDetail && zapFiatDetail !== "—"
+              ? `${zapFiatDetail} (${engagement.zapSats.toLocaleString()} sats)`
+              : `${engagement.zapSats.toLocaleString()} sats`
+          } from ${engagement.zapCount} ${engagement.zapCount === 1 ? "tip" : "tips"} · Send tip`
+        : "Send tip";
 
     return (
       <div
@@ -301,15 +324,14 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
           <span data-testid="note-like-count">{formatCompactStat(engagement.reactionCount)}</span>
         </button>
 
-        {/* Zap */}
-        <a
-          href={irisUrl}
-          target="_blank"
-          rel="noopener noreferrer"
+        {/* Zap / Tip */}
+        <button
+          type="button"
           data-testid="note-zap-button"
           data-zapped={engagement.viewerZapped ? "true" : "false"}
-          aria-label="Zap"
+          aria-label="Tip"
           title={zapTitle}
+          onClick={onZap}
           className={`${ACTION_BTN} ${
             engagement.viewerZapped || engagement.zapSats > 0
               ? "text-amber-400"
@@ -346,10 +368,10 @@ export const NoteEngagementBar: React.FC<NoteEngagementBarProps> = React.memo(
               />
             </svg>
           )}
-          {engagement.zapSats > 0 && (
-            <span data-testid="note-zap-amount">{formatCompactStat(engagement.zapSats)}</span>
+          {zapDisplayLabel && (
+            <span data-testid="note-zap-amount">{zapDisplayLabel}</span>
           )}
-        </a>
+        </button>
 
         {/* Share */}
         <button

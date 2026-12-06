@@ -594,9 +594,9 @@ function stepPhysics(): void {
     pinnedMask !== null
       ? 0.915
       : N > 40_000
-        ? 0.935
+        ? 0.922
         : N > 15_000
-          ? 0.950
+          ? 0.948
           : N > 5_000
             ? 0.964
             : N > 1_500
@@ -635,7 +635,7 @@ function loop(): void {
 
   const settled = alpha <= 0.006;
   const now = performance.now();
-  const emitInterval = N > 30_000 ? 50 : N > 12_000 ? 32 : 20;
+  const emitInterval = N > 40_000 ? 90 : N > 12_000 ? 36 : 20;
   if (settled || now - lastEmitMs >= emitInterval) {
     lastEmitMs = now;
     emitPositions(settled);
