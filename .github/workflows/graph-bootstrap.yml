@@ -2,8 +2,6 @@ name: Bundled graph bootstrap
 
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
   pull_request:
     branches: [master]
 
