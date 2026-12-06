@@ -11,6 +11,7 @@ import {
   shadeColorByDistance,
 } from "../examples/src/graph/palette";
 import {
+  buildIrisEventUrl,
   extractEventPreview,
   isEventRelevantToGraph,
   isRawEventRelevantToGraph,
@@ -184,6 +185,34 @@ describe("live Nostr event preview extraction (iris-social kinds)", () => {
       })
     ).toEqual({ kind: 6, icon: "repost", text: "Bitcoin fixes this" });
   });
+
+  it("builds social.iris.to URLs for notes, articles, and target posts of reactions/reposts/zaps", () => {
+    const noteId = "1".repeat(64);
+    const targetId = "2".repeat(64);
+    const author = "3".repeat(64);
+
+    const noteUrl = buildIrisEventUrl({ id: noteId, kind: 1, pubkey: author, tags: [] });
+    expect(noteUrl).toMatch(/^https:\/\/social\.iris\.to\/nevent1/);
+
+    const reactionUrl = buildIrisEventUrl({
+      id: noteId,
+      kind: 7,
+      pubkey: author,
+      tags: [["e", targetId]],
+    });
+    expect(reactionUrl).toMatch(/^https:\/\/social\.iris\.to\/nevent1/);
+    expect(reactionUrl).not.toBe(noteUrl);
+
+    const articleUrl = buildIrisEventUrl({
+      id: noteId,
+      kind: 30023,
+      pubkey: author,
+      tags: [["d", "hello-nostr"]],
+    });
+    expect(articleUrl).toMatch(/^https:\/\/social\.iris\.to\/naddr1/);
+
+    expect(buildIrisEventUrl({ id: noteId, kind: 3, pubkey: author, tags: [] })).toBeUndefined();
+  });
 });
 
 describe("CompactSocialGraph sorted relation pagination", () => {
@@ -340,7 +369,7 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
       isRawEventRelevantToGraph(header(0, lnurlServer), frame({ tags: [["p", inGraphA]] }), index, hidden)
     ).toBe(false);
     expect(isRawEventRelevantToGraph(header(0, inGraphA), frame({ tags: [] }), index, hidden)).toBe(true);
-    // Stranger kind 1 without matching #p dropped pre-parse; with matching #p (incl. whitespace/uppercase) accepted.
+    // Out-of-graph kind 1 authors are dropped pre-parse even when tagging an in-graph user in #p.
     expect(
       isRawEventRelevantToGraph(header(1, lnurlServer), frame({ tags: [["p", "e".repeat(64)]] }), index, hidden)
     ).toBe(false);
@@ -351,11 +380,14 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
         index,
         hidden
       )
-    ).toBe(true);
-    // Kind 9735 checks p, P, and escaped description.pubkey in raw JSON.
+    ).toBe(false);
+    // Kind 9735 checks zapper P tag and escaped description.pubkey in raw JSON (not #p recipient alone).
     expect(
       isRawEventRelevantToGraph(header(9735, lnurlServer), frame({ tags: [["P", inGraphA]] }), index, hidden)
     ).toBe(true);
+    expect(
+      isRawEventRelevantToGraph(header(9735, lnurlServer), frame({ tags: [["p", inGraphA]] }), index, hidden)
+    ).toBe(false);
     expect(
       isRawEventRelevantToGraph(
         header(9735, lnurlServer),
@@ -372,8 +404,9 @@ describe("isEventRelevantToGraph pre-verification filter", () => {
         hidden
       )
     ).toBe(false);
-    // Non-relay sources (rawJson === undefined) pass through to beforeVerify for tag inspection.
-    expect(isRawEventRelevantToGraph(header(1, lnurlServer), undefined, index, hidden)).toBe(true);
+    // Non-relay sources: out-of-graph non-9735 rejected immediately; 9735 passes through to beforeVerify for zapper tags.
+    expect(isRawEventRelevantToGraph(header(1, lnurlServer), undefined, index, hidden)).toBe(false);
+    expect(isRawEventRelevantToGraph(header(9735, lnurlServer), undefined, index, hidden)).toBe(true);
   });
 });
 

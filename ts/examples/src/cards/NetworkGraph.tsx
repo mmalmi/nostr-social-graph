@@ -239,6 +239,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const pendingCenterPubKeyRef = useRef<string | null>(null);
   const lastCenterSeqRef = useRef(0);
   const whisperHoveredRef = useRef(false);
+  const liveScrollRef = useRef<HTMLDivElement | null>(null);
+  const liveStickToBottomRef = useRef(true);
 
   const [showDistance, setShowDistance] = useState(4);
   const [focusExtractNonce, setFocusExtractNonce] = useState(0);
@@ -247,7 +249,6 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const [colorMode, setColorMode] = useState<GraphColorMode>("clusters");
   const [showAvatars, setShowAvatars] = useState(true);
   const [is3D, setIs3D] = useState(false);
-  const [liveMode, setLiveMode] = useState<LiveStreamMode>("live");
   const [liveFeedOpen, setLiveFeedOpen] = useState<boolean>(
     () => typeof window === "undefined" || window.innerWidth >= 768
   );
@@ -444,7 +445,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
 
   // Lazily connect nostr-pubsub (relays + P2P FIPS/WebRTC) only while Live box is open;
   // collapsing the Live box pauses/disconnects subscriptions to save bandwidth, battery, and CPU.
-  const effectiveLiveMode: LiveStreamMode = liveFeedOpen ? liveMode : "off";
+  const effectiveLiveMode: LiveStreamMode = liveFeedOpen ? "live" : "off";
 
   useEffect(() => {
     if (!ready) return;
@@ -505,6 +506,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             )
         );
         return [
+          ...filtered,
           {
             id,
             ts: now,
@@ -525,8 +527,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             dstDistance,
             dstMutual,
           },
-          ...filtered,
-        ].slice(0, LIVE_WHISPER_MAX);
+        ].slice(-LIVE_WHISPER_MAX);
       });
     };
 
@@ -589,7 +590,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   // Only reset live event history when the root perspective itself changes (never on user selection)
   useEffect(() => {
     setLiveFeed([]);
+    liveStickToBottomRef.current = true;
   }, [rootPubKey]);
+
+  // Keep upward-rolling live feed pinned to the newest bottom row unless user scrolled up or is hovering
+  useEffect(() => {
+    const el = liveScrollRef.current;
+    if (!el || !liveFeedOpen) return;
+    if (liveStickToBottomRef.current && !whisperHoveredRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [liveFeed.length, liveFeedOpen]);
 
   // Extract visual subgraph from graphWorker and start Louvain + Barnes-Hut layout in layoutWorker
   useEffect(() => {
@@ -672,19 +683,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     );
   }, []);
 
-  const cycleLiveMode = useCallback(() => {
-    setLiveMode((prev) => (prev === "live" ? "all" : prev === "all" ? "p2p" : "live"));
-  }, []);
-
-  const liveActive = liveFeedOpen && liveMode !== "off";
-  const liveButtonLabel = !liveActive
-    ? "Live"
-    : liveMode === "live"
-      ? "Live"
-      : liveMode === "all"
-        ? "Live: All"
-        : "P2P";
-
+  const liveActive = liveFeedOpen;
   const liveConnected =
     liveActive && ((liveStats?.connectedRelays ?? 0) > 0 || (liveStats?.peerCount ?? 0) > 0);
   const isEmptyGraph = ready && !extracting && meta.nodeCount <= 1;
@@ -931,154 +930,178 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             className={`w-full overflow-hidden border shadow-xl backdrop-blur-xl transition-colors ${
               liveActive && liveFeedOpen
                 ? "rounded-2xl bg-[#0c1120]/76 border-slate-600/55"
-                : liveMode === "p2p"
-                  ? "rounded-full bg-violet-500/22 border-violet-400/50"
-                  : liveActive
-                    ? "rounded-full bg-cyan-500/18 border-cyan-400/45"
-                    : "rounded-full bg-[#0e1322]/70 border-slate-600/50"
+                : "rounded-full bg-[#0e1322]/70 border-slate-600/50"
             }`}
           >
             {/* Card heading / collapse toggle (closing pauses live subscriptions) */}
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-              <button
-                type="button"
-                onClick={() => setLiveFeedOpen((v) => !v)}
-                className="flex items-center gap-1.5 min-w-0 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
-                aria-expanded={liveFeedOpen}
-                title={
-                  liveFeedOpen
-                    ? "Collapse live activity (pauses Nostr subscription)"
-                    : "Open live Nostr activity"
-                }
-              >
+            <button
+              type="button"
+              onClick={() => setLiveFeedOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs font-medium text-slate-100 hover:text-white cursor-pointer"
+              aria-expanded={liveFeedOpen}
+              title={
+                liveFeedOpen
+                  ? "Collapse live activity (pauses Nostr subscription)"
+                  : "Open live Nostr activity"
+              }
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
                 <span
                   className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
                     !liveActive
                       ? "bg-slate-500"
                       : liveConnected
-                        ? liveMode === "p2p"
-                          ? "bg-violet-400 animate-pulse"
-                          : "bg-emerald-400 animate-pulse"
+                        ? "bg-emerald-400 animate-pulse"
                         : "bg-amber-400 animate-pulse"
                   }`}
                 />
-                <span className="truncate">{liveButtonLabel}</span>
-                <svg
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                  className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
-                    liveFeedOpen ? "rotate-0" : "rotate-180"
-                  }`}
-                  aria-hidden="true"
-                >
-                  <path
-                    fillRule="evenodd"
-                    d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </button>
+                <span className="truncate">Live</span>
+              </span>
+              <svg
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+                  liveFeedOpen ? "rotate-0" : "rotate-180"
+                }`}
+                aria-hidden="true"
+              >
+                <path
+                  fillRule="evenodd"
+                  d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                  clipRule="evenodd"
+                />
+              </svg>
+            </button>
 
-              {liveActive && (
-                <button
-                  type="button"
-                  onClick={cycleLiveMode}
-                  className="px-2 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-[10.5px] font-medium text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
-                  title="Cycle stream source: Social → All relay events → P2P only"
-                >
-                  {liveMode === "live"
-                    ? "Social"
-                    : liveMode === "all"
-                      ? "All"
-                      : "P2P"}
-                </button>
-              )}
-            </div>
-
-            {/* Fixed-size scrollable live event preview list */}
+            {/* Fixed-size scrollable live event preview list (rolls upwards from bottom) */}
             {liveActive && liveFeedOpen && (
-              <div className="border-t border-slate-700/50 px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col items-stretch text-left gap-0.5">
+              <div
+                ref={liveScrollRef}
+                onScroll={() => {
+                  const el = liveScrollRef.current;
+                  if (!el) return;
+                  liveStickToBottomRef.current =
+                    el.scrollHeight - el.scrollTop - el.clientHeight <= 18;
+                }}
+                className="border-t border-slate-700/50 px-2 py-1.5 h-[116px] overflow-y-auto overscroll-contain flex flex-col items-stretch text-left"
+              >
                 {liveFeed.length === 0 ? (
-                  <div className="h-full flex items-center px-1 text-[11px] text-slate-400">
+                  <div className="mt-auto px-1 py-0.5 text-[11px] text-slate-400">
                     {liveConnected ? "Listening for live events…" : "Connecting to relays…"}
                   </div>
                 ) : (
-                  liveFeed.map((item, idx) => {
-                    const rowOpacity = idx < 3 ? "opacity-100" : "opacity-85";
-                    return (
-                      <div
-                        key={item.id}
-                        className={`shrink-0 flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
-                        title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
-                      >
-                        <WhisperEventIcon category={item.category} preview={item.preview} />
-                        <button
-                          type="button"
-                          onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
-                          className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                  <div className="mt-auto flex flex-col items-stretch gap-0.5">
+                    {liveFeed.map((item, idx) => {
+                      const rowOpacity = idx >= liveFeed.length - 3 ? "opacity-100" : "opacity-85";
+                      return (
+                        <div
+                          key={item.id}
+                          className={`shrink-0 flex items-center justify-start text-left gap-1.5 rounded-lg px-1 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800/55 hover:opacity-100 transition-colors max-w-full ${rowOpacity}`}
+                          title={item.preview?.text || LIVE_CATEGORY_META[item.category].title}
                         >
-                          <Avatar
-                            width={15}
-                            pubKey={item.srcPubKey}
-                            name={item.srcName}
-                            nip05={item.srcNip05}
-                            picture={item.srcPicture ?? undefined}
-                            showBadge={false}
-                            showTooltip={false}
-                          />
-                          <UserName
-                            pubKey={item.srcPubKey}
-                            name={item.srcName}
-                            nip05={item.srcNip05}
-                            className="truncate max-w-[92px] text-left"
-                          />
-                          <Badge
-                            size={8}
-                            distance={item.srcDistance}
-                            followedByFriendsCount={item.srcMutual}
-                            className="shrink-0"
-                          />
-                        </button>
-                        {item.dstPubKey && item.dstIdx !== undefined && (
-                          <>
-                            <span className="text-slate-500 shrink-0">→</span>
-                            <button
-                              type="button"
-                              onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
-                              className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                          {item.preview?.irisUrl ? (
+                            <a
+                              href={item.preview.irisUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center shrink-0 hover:scale-110 transition-transform"
+                              title="Open post on social.iris.to"
+                              aria-label="Open post on social.iris.to"
                             >
-                              <Avatar
-                                width={15}
-                                pubKey={item.dstPubKey}
-                                name={item.dstName}
-                                nip05={item.dstNip05}
-                                picture={item.dstPicture ?? undefined}
-                                showBadge={false}
-                                showTooltip={false}
-                              />
-                              <UserName
-                                pubKey={item.dstPubKey}
-                                name={item.dstName}
-                                nip05={item.dstNip05}
-                                className="truncate max-w-[92px] text-left"
-                              />
-                              <Badge
-                                size={8}
-                                distance={item.dstDistance}
-                                followedByFriendsCount={item.dstMutual}
-                                className="shrink-0"
-                              />
-                            </button>
-                          </>
-                        )}
-                        {item.preview?.text && (
-                          <span className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 pl-0.5">
-                            {item.preview.text}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })
+                              <WhisperEventIcon category={item.category} preview={item.preview} />
+                            </a>
+                          ) : (
+                            <WhisperEventIcon category={item.category} preview={item.preview} />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleSelectWhisperUser(item.srcPubKey, item.srcIdx)}
+                            className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                          >
+                            <Avatar
+                              width={15}
+                              pubKey={item.srcPubKey}
+                              name={item.srcName}
+                              nip05={item.srcNip05}
+                              picture={item.srcPicture ?? undefined}
+                              showBadge={false}
+                              showTooltip={false}
+                            />
+                            <UserName
+                              pubKey={item.srcPubKey}
+                              name={item.srcName}
+                              nip05={item.srcNip05}
+                              className="truncate max-w-[92px] text-left"
+                            />
+                            <Badge
+                              size={8}
+                              distance={item.srcDistance}
+                              followedByFriendsCount={item.srcMutual}
+                              className="shrink-0"
+                            />
+                          </button>
+                          {item.dstPubKey && item.dstIdx !== undefined && (
+                            <>
+                              <span className="text-slate-500 shrink-0">→</span>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectWhisperUser(item.dstPubKey!, item.dstIdx!)}
+                                className="inline-flex items-center justify-start gap-1 shrink-0 hover:text-white transition-colors cursor-pointer"
+                              >
+                                <Avatar
+                                  width={15}
+                                  pubKey={item.dstPubKey}
+                                  name={item.dstName}
+                                  nip05={item.dstNip05}
+                                  picture={item.dstPicture ?? undefined}
+                                  showBadge={false}
+                                  showTooltip={false}
+                                />
+                                <UserName
+                                  pubKey={item.dstPubKey}
+                                  name={item.dstName}
+                                  nip05={item.dstNip05}
+                                  className="truncate max-w-[92px] text-left"
+                                />
+                                <Badge
+                                  size={8}
+                                  distance={item.dstDistance}
+                                  followedByFriendsCount={item.dstMutual}
+                                  className="shrink-0"
+                                />
+                              </button>
+                            </>
+                          )}
+                          {item.preview?.text ? (
+                            item.preview.irisUrl ? (
+                              <a
+                                href={item.preview.irisUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 hover:text-violet-200 hover:underline pl-0.5 transition-colors"
+                                title={`Open on social.iris.to: ${item.preview.text}`}
+                              >
+                                {item.preview.text}
+                              </a>
+                            ) : (
+                              <span className="truncate min-w-0 flex-1 text-left text-[10.5px] text-slate-400 pl-0.5">
+                                {item.preview.text}
+                              </span>
+                            )
+                          ) : item.preview?.irisUrl ? (
+                            <a
+                              href={item.preview.irisUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-w-0 flex-1 h-4"
+                              title="Open post on social.iris.to"
+                              aria-label="Open post on social.iris.to"
+                            />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}

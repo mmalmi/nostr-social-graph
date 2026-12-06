@@ -11,6 +11,7 @@ import {
   type RuntimeSubscription,
 } from "nostr-pubsub";
 import { warmupVerifier } from "nostr-pubsub/verify";
+import * as nip19 from "nostr-tools/nip19";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { ProfileEntry } from "../worker/protocol";
 
@@ -43,6 +44,7 @@ export interface LiveEventPreview {
   icon: LiveEventIcon;
   text?: string;
   reactionEmoji?: string;
+  irisUrl?: string;
 }
 
 export interface LiveActivityCallbacks {
@@ -190,12 +192,108 @@ function cleanSnippet(raw: string, maxChars = 46): string | undefined {
   return undefined;
 }
 
+const IRIS_SOCIAL_ORIGIN = "https://social.iris.to";
+
+/**
+ * Build a direct https://social.iris.to/<bech32> link for a Nostr event:
+ * - Notes / replies / media -> nevent1...
+ * - Long-form articles / listings (30000..39999) -> naddr1...
+ * - Reactions (7), reposts (6/16), zaps (9735) -> target post from #e (nevent1) or #a (naddr1)
+ */
+export function buildIrisEventUrl(
+  ev: Pick<NostrEvent, "kind" | "tags"> & { id?: string; pubkey?: string }
+): string | undefined {
+  const tags = Array.isArray(ev.tags) ? ev.tags : [];
+  const kind = ev.kind;
+
+  if (kind === 0 || kind === 3) return undefined;
+
+  const encodeAddrTag = (addrVal: string): string | undefined => {
+    const firstColon = addrVal.indexOf(":");
+    const secondColon = firstColon >= 0 ? addrVal.indexOf(":", firstColon + 1) : -1;
+    if (firstColon <= 0 || secondColon <= firstColon + 1) return undefined;
+    const addrKind = Number(addrVal.slice(0, firstColon));
+    const addrPubkey = addrVal.slice(firstColon + 1, secondColon).toLowerCase();
+    const identifier = addrVal.slice(secondColon + 1);
+    if (!Number.isInteger(addrKind) || !HEX_64.test(addrPubkey)) return undefined;
+    try {
+      return `${IRIS_SOCIAL_ORIGIN}/${nip19.naddrEncode({
+        kind: addrKind,
+        pubkey: addrPubkey,
+        identifier,
+      })}`;
+    } catch {
+      return undefined;
+    }
+  };
+
+  if (kind === 6 || kind === 7 || kind === 16 || kind === 9735) {
+    let targetEventId = "";
+    let targetAddr = "";
+    for (let i = 0; i < tags.length; i++) {
+      const t = tags[i];
+      if (!Array.isArray(t) || typeof t[1] !== "string") continue;
+      if (t[0] === "e" && HEX_64.test(t[1])) {
+        if (t[3] !== "mention" || !targetEventId) {
+          targetEventId = t[1].toLowerCase();
+        }
+      } else if (t[0] === "a" && !targetAddr) {
+        targetAddr = t[1];
+      }
+    }
+    if (targetEventId) {
+      try {
+        return `${IRIS_SOCIAL_ORIGIN}/${nip19.neventEncode({ id: targetEventId })}`;
+      } catch {
+        return undefined;
+      }
+    }
+    if (targetAddr) {
+      return encodeAddrTag(targetAddr);
+    }
+    return undefined;
+  }
+
+  if (kind >= 30000 && kind < 40000 && typeof ev.pubkey === "string" && HEX_64.test(ev.pubkey)) {
+    const dTag = findTagValue(tags, ["d"]);
+    if (dTag) {
+      try {
+        return `${IRIS_SOCIAL_ORIGIN}/${nip19.naddrEncode({
+          kind,
+          pubkey: ev.pubkey.toLowerCase(),
+          identifier: dTag,
+        })}`;
+      } catch {
+        // fall through to nevent
+      }
+    }
+  }
+
+  if (typeof ev.id === "string" && HEX_64.test(ev.id)) {
+    try {
+      const author =
+        typeof ev.pubkey === "string" && HEX_64.test(ev.pubkey)
+          ? ev.pubkey.toLowerCase()
+          : undefined;
+      return `${IRIS_SOCIAL_ORIGIN}/${nip19.neventEncode({
+        id: ev.id.toLowerCase(),
+        author,
+        kind,
+      })}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Extract a tiny, human-readable preview & semantic icon for known Nostr event kinds
  * (aligned with iris-social: kinds 1, 6, 7, 16, 20, 21, 22, 1111, 9735, 30023, 30024, 30402, 3).
  */
 export function extractEventPreview(
-  ev: Pick<NostrEvent, "kind" | "content" | "tags">
+  ev: Pick<NostrEvent, "kind" | "content" | "tags"> & { id?: string; pubkey?: string }
 ): LiveEventPreview {
   const content = typeof ev.content === "string" ? ev.content : "";
   const tags = Array.isArray(ev.tags) ? ev.tags : [];
@@ -394,7 +492,7 @@ function readLowerHex64At(s: string, start: number): string | null {
 
 function hasVisibleHexTagInRawJson(
   rawJson: string,
-  tagLiteral: '"p"' | '"P"',
+  tagLiteral: '"P"',
   pubKeyToIndex: ReadonlyMap<string, number>,
   hiddenPubKeys?: ReadonlySet<string>
 ): boolean {
@@ -440,9 +538,8 @@ function hasVisibleEscapedPubkeyInRawJson(
 
 /**
  * Sound pre-`JSON.parse` relevance check for `NostrRuntimeOptions.beforeParse`.
- * Drops out-of-graph relay frames (including stranger kind 0 metadata and non-mentioning
- * notes/reactions/zaps) before `JSON.parse`, while conservatively passing ambiguous or
- * non-relay frames through to exact tag inspection in `beforeVerify`.
+ * Drops out-of-graph and overmuted frames BEFORE `JSON.parse` (and before Schnorr verification)
+ * by requiring the actual author (or NIP-57 zapper for kind 9735) to be in our visible graph.
  */
 export function isRawEventRelevantToGraph(
   header: RuntimeEventHeader,
@@ -454,38 +551,29 @@ export function isRawEventRelevantToGraph(
   const hasHidden = hiddenPubKeys !== undefined && hiddenPubKeys.size > 0;
   const pk = header.pubkey.length === 64 ? header.pubkey.toLowerCase() : "";
 
-  if (header.kind !== 9735 && pk) {
+  if (header.kind !== 9735) {
+    if (!pk) return false;
     if (hasHidden && hiddenPubKeys.has(pk)) return false;
-    if (pubKeyToIndex.has(pk)) return true;
+    return pubKeyToIndex.has(pk);
   }
-  if (header.kind === 0) return false;
+
+  // NIP-57 zap receipt: require the actual zapper (`P` tag or embedded description.pubkey)
+  // to be an in-graph, non-overmuted user.
   if (rawJson === undefined) return true;
-
-  if (header.kind === 9735) {
-    if (pk && pubKeyToIndex.has(pk) && !(hasHidden && hiddenPubKeys.has(pk))) return true;
-    if (
-      hasVisibleHexTagInRawJson(rawJson, '"p"', pubKeyToIndex, hiddenPubKeys) ||
-      hasVisibleHexTagInRawJson(rawJson, '"P"', pubKeyToIndex, hiddenPubKeys) ||
-      hasVisibleEscapedPubkeyInRawJson(rawJson, pubKeyToIndex, hiddenPubKeys)
-    ) {
-      return true;
-    }
-    // Conservative pass-through if unicode escapes could mask tag names or embedded pubkey.
-    return (
-      rawJson.includes("\\u0070") ||
-      rawJson.includes("\\u0050") ||
-      (rawJson.includes('"description"') && rawJson.includes("\\u"))
-    );
+  if (pk && pubKeyToIndex.has(pk) && !(hasHidden && hiddenPubKeys.has(pk))) return true;
+  if (
+    hasVisibleHexTagInRawJson(rawJson, '"P"', pubKeyToIndex, hiddenPubKeys) ||
+    hasVisibleEscapedPubkeyInRawJson(rawJson, pubKeyToIndex, hiddenPubKeys)
+  ) {
+    return true;
   }
-
-  if (hasVisibleHexTagInRawJson(rawJson, '"p"', pubKeyToIndex, hiddenPubKeys)) return true;
-  return rawJson.includes("\\u0070");
+  // Conservative pass-through if unicode escapes could mask the P tag or embedded pubkey.
+  return (
+    rawJson.includes("\\u0050") ||
+    (rawJson.includes('"description"') && rawJson.includes("\\u"))
+  );
 }
 
-/**
- * Zero-allocation pre-verification relevance check for `NostrRuntimeOptions.beforeVerify`.
- * Rejects out-of-graph events before event cloning, hashing, or Schnorr signature verification.
- */
 /**
  * Ultra-fast pre-verification relevance check (runs in `NostrRuntime.beforeVerify` before
  * hashing/Schnorr verification): accepts an event ONLY when its actual author (or NIP-57
@@ -838,7 +926,9 @@ export class LiveNostrActivityStream {
     }
 
     const category = classifyEventCategory(ev.kind);
-    const preview = extractEventPreview(ev);
+    const irisUrl = buildIrisEventUrl(ev);
+    const basePreview = extractEventPreview(ev);
+    const preview: LiveEventPreview = irisUrl ? { ...basePreview, irisUrl } : basePreview;
     const fromP2P = !source.startsWith("ws://") && !source.startsWith("wss://");
 
     const visibleTargets: number[] = [];
