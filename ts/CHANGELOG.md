@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.2.9 - 2026-12-06
+
+- Optimize binary codec (`SocialGraphBinary`):
+  - Compact sparse v4 numeric IDs to dense `0..N-1` on decode (preserving exact IDs when already dense), keeping downstream dense array fast paths active.
+  - Build reverse follow/mute indexes via a two-pass bucket-to-`Set` pass in `fromBinary` v4/v5 instead of per-edge `Map`/`Set` updates.
+  - Speed up `toBinary` v4/v5 with unrolled hex/UUID encoding, `Uint8Array` visited sets in `planFull`, dense `Int32Array` frequency/remap sorting in v5, and skipping revision lookups when `listRevisions` is empty.
+- Optimize core graph operations (`SocialGraph`, `UniqueIds`, `utils`):
+  - Batch `setRoot` recalculation at `16_384` nodes per chunk to reduce scheduler yield overhead.
+  - Short-circuit older timestamps in `acceptRevision`, and adopt parsed pubkey `Set`s directly on cold authors and mutate follow/mute sets in place during `handleEvent`.
+  - Add fast lowercase length/regex checks in `canonicalNodeId`/`canonicalPubKey`/`UniqueIds` and eliminate duplicate `Map.get` lookups on unknown-key queries.
+- Optimize `graphSyncAuthors` and `ranking`:
+  - Traverse `usersByFollowDistance` buckets directly in `graphSyncAuthors` instead of scanning every user ID per distance, and hoist `TextEncoder`.
+  - Use dense `Int32Array` position tables in `createRankingSnapshot`, remove empty-leaf allocations, and hoist `Math.log(rigor)` in GrapeRank iterations.
+
 ## 4.2.8 - 2026-12-06
 
 - Optimize `SocialGraph.merge`:
