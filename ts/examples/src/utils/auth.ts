@@ -10,12 +10,9 @@ import {
 } from "nostr-tools/pure";
 import type { BunkerPointer, BunkerSigner } from "nostr-tools/nip46";
 import {
-  getSharedLoginClient,
   initSharedLoginFlag,
-  isSharedLoginEnabled,
-  isSharedLoginUnavailableError,
-  readSharedLoginSelection,
-  writeSharedLoginSelection,
+  sharedLogin,
+  SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   type SharedLoginAccount,
 } from "./sharedLogin";
 
@@ -103,7 +100,7 @@ export function canWriteAccount(
   if (!account) return false;
   if (account.method === "npub") return false;
   if (account.method === "shared") {
-    return isSharedLoginEnabled();
+    return sharedLogin.isEnabled();
   }
   if (account.method === "nip07") {
     return getNostrExtension() !== null || extensionPending;
@@ -476,10 +473,10 @@ export async function signAccountEvent(
   }
 
   if (account.method === "shared") {
-    if (!isSharedLoginEnabled()) {
+    if (!sharedLogin.isEnabled()) {
       throw new Error("Shared login is disabled.");
     }
-    const signer = getSharedLoginClient().createEventSigner(account.pubkey);
+    const signer = sharedLogin.createEventSigner(account.pubkey);
     const signed = await signer.signEvent(draft);
     if (!signed || signed.pubkey?.toLowerCase() !== account.pubkey.toLowerCase() || !verifyEvent(signed)) {
       throw new Error("Iris Login returned an unexpected signed event.");
@@ -494,6 +491,14 @@ type AuthListener = (snapshot: AuthSnapshot) => void;
 
 const EXTENSION_PROBE_DELAYS_MS = [50, 150, 350, 750, 1500];
 
+function formatSecretFreeBunkerUrl(pubkey: string, relays: readonly string[]): string {
+  const url = new URL(`bunker://${pubkey.toLowerCase()}`);
+  for (const relay of relays) {
+    url.searchParams.append("relay", relay);
+  }
+  return url.toString();
+}
+
 class GraphAuthStore {
   private accounts: GraphAccount[];
   private activePubkey: string | null;
@@ -502,14 +507,13 @@ class GraphAuthStore {
   private listeners = new Set<AuthListener>();
   private probeStarted = false;
   private sharedHydrationStarted = false;
-  private userSelectionEpoch = 0;
 
   constructor() {
     initSharedLoginFlag();
     this.accounts = loadStoredAccounts();
     this.activePubkey = loadStoredActivePubkey(this.accounts);
-    if (isSharedLoginEnabled() && !this.activePubkey) {
-      const selection = readSharedLoginSelection();
+    if (sharedLogin.isEnabled() && !this.activePubkey) {
+      const selection = sharedLogin.readSelection();
       if (selection?.kind === "shared") {
         if (!this.accounts.some((a) => a.pubkey === selection.pubkey)) {
           this.accounts = [
@@ -563,7 +567,7 @@ class GraphAuthStore {
     if (this.sharedHydrationStarted || typeof window === "undefined") return;
     this.sharedHydrationStarted = true;
     initSharedLoginFlag();
-    if (!isSharedLoginEnabled()) return;
+    if (!sharedLogin.isEnabled()) return;
     void this.hydrateSharedAccounts();
   }
 
@@ -588,92 +592,68 @@ class GraphAuthStore {
   }
 
   async hydrateSharedAccounts(): Promise<void> {
-    if (!isSharedLoginEnabled()) return;
-    const startupEpoch = this.userSelectionEpoch;
-    let sharedAccounts: SharedLoginAccount[];
-    try {
-      sharedAccounts = await getSharedLoginClient().listAccounts({ timeoutMs: 3_500 });
-    } catch {
-      // Bridge blocked, offline, or slow: keep browsing and local logins usable.
-      return;
+    if (!sharedLogin.isEnabled()) return;
+    const current = this.activePubkey
+      ? this.accounts.find((a) => a.pubkey === this.activePubkey) ?? null
+      : null;
+    const resolution = await sharedLogin.resolveStartupSession({
+      currentAccountKind: current ? (current.method === "shared" ? "shared" : "local") : "none",
+      currentPubkey: current?.pubkey ?? null,
+      timeoutMs: 3_500,
+    });
+    if (!sharedLogin.isEnabled()) return;
+    if (resolution.session) {
+      this.mergeSharedAccounts(resolution.accounts);
     }
-    if (!isSharedLoginEnabled()) return;
-    this.mergeSharedAccounts(sharedAccounts);
 
-    if (this.userSelectionEpoch !== startupEpoch) {
+    if (resolution.action === "activate") {
+      if (!this.accounts.some((a) => a.pubkey === resolution.account.pubkey)) {
+        this.accounts = [
+          ...this.accounts,
+          {
+            pubkey: resolution.account.pubkey,
+            npub: resolution.account.npub,
+            method: "shared" as const,
+            name: resolution.account.name,
+            createdAt: resolution.account.createdAt || Date.now(),
+          },
+        ].sort((a, b) => a.createdAt - b.createdAt);
+      }
+      this.activePubkey = resolution.account.pubkey;
       this.emit();
       return;
     }
 
-    const selection = readSharedLoginSelection();
-    if (selection?.kind === "shared") {
-      const match = sharedAccounts.find((item) => item.pubkey === selection.pubkey);
-      if (match) {
-        if (match.name && match.name !== selection.name) {
-          writeSharedLoginSelection({ kind: "shared", pubkey: match.pubkey, name: match.name });
-        }
-        this.activePubkey = match.pubkey;
-        this.emit();
-        return;
-      }
-      writeSharedLoginSelection(null);
-      if (this.activePubkey === selection.pubkey) {
-        const fallback =
-          this.accounts.find((a) => a.method !== "shared") ??
-          this.accounts.find((a) => a.pubkey === sharedAccounts.at(-1)?.pubkey) ??
-          null;
-        this.activePubkey = fallback?.pubkey ?? null;
-        if (fallback?.method === "shared") {
-          writeSharedLoginSelection({
-            kind: "shared",
-            pubkey: fallback.pubkey,
-            ...(fallback.name ? { name: fallback.name } : {}),
-          });
-        }
+    if (resolution.action === "sign_out") {
+      const active = this.activePubkey
+        ? this.accounts.find((a) => a.pubkey === this.activePubkey) ?? null
+        : null;
+      if (!active || active.method === "shared") {
+        this.activePubkey = null;
         saveAccounts(this.accounts, this.activePubkey);
       }
       this.emit();
       return;
     }
 
-    if (selection?.kind === "local" || selection?.kind === "signed_out" || this.activePubkey) {
-      this.emit();
-      return;
-    }
-
-    const latestShared = sharedAccounts.at(-1);
-    if (!latestShared || !isSharedLoginEnabled() || this.userSelectionEpoch !== startupEpoch) {
-      this.emit();
-      return;
-    }
-    this.activePubkey = latestShared.pubkey;
-    writeSharedLoginSelection({
-      kind: "shared",
-      pubkey: latestShared.pubkey,
-      ...(latestShared.name ? { name: latestShared.name } : {}),
-    });
     this.emit();
   }
 
   private persistSharedSelectionForActive(): void {
-    if (!isSharedLoginEnabled()) return;
+    if (!sharedLogin.isEnabled()) return;
     if (!this.activePubkey) {
-      writeSharedLoginSelection({ kind: "signed_out" });
+      void sharedLogin.signOut();
       return;
     }
     const active = this.accounts.find((a) => a.pubkey === this.activePubkey);
     if (!active) {
-      writeSharedLoginSelection({ kind: "signed_out" });
+      void sharedLogin.signOut();
       return;
     }
     if (active.method === "shared") {
-      writeSharedLoginSelection({
-        kind: "shared",
-        pubkey: active.pubkey,
-        ...(active.name ? { name: active.name } : {}),
-      });
+      void sharedLogin.selectSharedAccount(active.pubkey, active.name ? { name: active.name } : undefined);
     } else {
-      writeSharedLoginSelection({ kind: "local", pubkey: active.pubkey });
+      sharedLogin.selectLocalAccount(active.pubkey);
     }
   }
 
@@ -712,8 +692,11 @@ class GraphAuthStore {
     runProbe();
   }
 
-  upsertAndActivate(account: GraphAccount): GraphAccount {
-    this.userSelectionEpoch += 1;
+  upsertAndActivate(
+    account: GraphAccount,
+    options: { writeSelection?: boolean } = {}
+  ): GraphAccount {
+    sharedLogin.bumpUserEpoch();
     const prev = this.accounts.find((a) => a.pubkey === account.pubkey);
     const merged: GraphAccount = {
       ...account,
@@ -725,15 +708,17 @@ class GraphAuthStore {
     );
     this.activePubkey = merged.pubkey;
     saveAccounts(this.accounts, this.activePubkey);
-    this.persistSharedSelectionForActive();
+    if (options.writeSelection !== false) {
+      this.persistSharedSelectionForActive();
+    }
     this.emit();
     return merged;
   }
 
   switchAccount(pubkey: string): void {
-    this.userSelectionEpoch += 1;
     const pk = pubkey.toLowerCase();
     if (!this.accounts.some((a) => a.pubkey === pk)) return;
+    sharedLogin.bumpUserEpoch();
     this.activePubkey = pk;
     saveAccounts(this.accounts, this.activePubkey);
     this.persistSharedSelectionForActive();
@@ -741,36 +726,62 @@ class GraphAuthStore {
   }
 
   signOut(pubkey?: string): void {
-    this.userSelectionEpoch += 1;
+    sharedLogin.bumpUserEpoch();
     const target = (pubkey ?? this.activePubkey)?.toLowerCase() ?? null;
     if (!target) return;
+    const targetAccount = this.accounts.find((a) => a.pubkey === target) ?? null;
+    const wasActive = this.activePubkey === target;
     void closeBunkerForPubkey(target);
+    if (targetAccount?.method === "shared") {
+      if (!wasActive) return;
+      this.activePubkey = null;
+      saveAccounts(this.accounts, this.activePubkey);
+      if (sharedLogin.isEnabled()) {
+        void sharedLogin.signOut();
+      }
+      this.emit();
+      return;
+    }
     this.accounts = this.accounts.filter((a) => a.pubkey !== target);
-    if (this.activePubkey === target) {
-      this.activePubkey = this.accounts[0]?.pubkey ?? null;
+    if (wasActive) {
+      this.activePubkey = this.accounts.find((a) => a.method !== "shared")?.pubkey ?? null;
     }
     saveAccounts(this.accounts, this.activePubkey);
-    this.persistSharedSelectionForActive();
+    if (wasActive && !this.activePubkey) {
+      if (sharedLogin.isEnabled()) {
+        void sharedLogin.signOut();
+      }
+    } else {
+      this.persistSharedSelectionForActive();
+    }
     this.emit();
   }
 
-  async signInWithSharedLogin(): Promise<GraphAccount> {
-    this.userSelectionEpoch += 1;
-    const client = getSharedLoginClient();
-    const sharedAccounts = await client.listAccounts({ timeoutMs: 3_500 });
-    this.mergeSharedAccounts(sharedAccounts);
-    const target = sharedAccounts.at(-1);
+  async signInWithSharedLogin(pubkey?: string): Promise<GraphAccount> {
+    const session = await sharedLogin.getSession({ timeoutMs: 3_500 });
+    this.mergeSharedAccounts(session.accounts);
+    const normalized = pubkey?.trim().toLowerCase();
+    const target = normalized
+      ? session.accounts.find((item) => item.pubkey === normalized)
+      : (session.activeAccount ?? session.accounts.at(-1));
     if (!target) {
       throw new Error("No Iris Login profile was found.");
     }
-    const verifiedPubkey = await client.getPublicKey(target.pubkey);
-    return this.upsertAndActivate({
-      pubkey: verifiedPubkey,
-      npub: nip19.npubEncode(verifiedPubkey),
-      method: "shared",
-      name: target.name,
-      createdAt: target.createdAt || Date.now(),
-    });
+    const verifiedPubkey = await sharedLogin.getClient().getPublicKey(target.pubkey);
+    await sharedLogin.selectSharedAccount(
+      verifiedPubkey,
+      target.name ? { name: target.name } : undefined
+    );
+    return this.upsertAndActivate(
+      {
+        pubkey: verifiedPubkey,
+        npub: nip19.npubEncode(verifiedPubkey),
+        method: "shared",
+        name: target.name,
+        createdAt: target.createdAt || Date.now(),
+      },
+      { writeSelection: false }
+    );
   }
 
   async signInWithExtension(): Promise<GraphAccount> {
@@ -782,6 +793,21 @@ class GraphAuthStore {
     const pubkey = (await ext.getPublicKey()).trim().toLowerCase();
     if (!HEX_64.test(pubkey)) {
       throw new Error("Extension returned an invalid public key.");
+    }
+    if (sharedLogin.isEnabled()) {
+      const shared = await sharedLogin.registerExtension({ pubkey });
+      if (shared) {
+        return this.upsertAndActivate(
+          {
+            pubkey: shared.pubkey,
+            npub: shared.npub,
+            method: "shared",
+            name: shared.name,
+            createdAt: shared.createdAt || Date.now(),
+          },
+          { writeSelection: false }
+        );
+      }
     }
     return this.upsertAndActivate({
       pubkey,
@@ -809,11 +835,42 @@ class GraphAuthStore {
     };
     signal?.addEventListener("abort", abortHandler, { once: true });
     try {
-      await signer.connect({ name: "Iris Social Graph" });
+      await signer.sendRequest("connect", [
+        pointer.pubkey,
+        pointer.secret || "",
+        SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
+        JSON.stringify({ name: "Iris Social Graph" }),
+      ]);
       if (signal?.aborted) throw new Error("Cancelled.");
       const userPubkey = (await signer.getPublicKey()).trim().toLowerCase();
       if (!HEX_64.test(userPubkey)) {
         throw new Error("Remote signer returned an invalid public key.");
+      }
+      const clientSecretHex = bytesToHex(clientSecret);
+      const connection = formatSecretFreeBunkerUrl(
+        signer.bp.pubkey || pointer.pubkey,
+        signer.bp.relays.length > 0 ? signer.bp.relays : pointer.relays
+      );
+      if (sharedLogin.isEnabled()) {
+        const shared = await sharedLogin.importRemoteSigner(
+          { pubkey: userPubkey, connection, clientKey: clientSecretHex },
+          { signal }
+        );
+        if (signal?.aborted) throw new Error("Cancelled.");
+        if (shared) {
+          clientSecret.fill(0);
+          await signer.close().catch(() => {});
+          return this.upsertAndActivate(
+            {
+              pubkey: shared.pubkey,
+              npub: shared.npub,
+              method: "shared",
+              name: shared.name,
+              createdAt: shared.createdAt || Date.now(),
+            },
+            { writeSelection: false }
+          );
+        }
       }
       await closeBunkerForPubkey(userPubkey);
       activeBunkers.set(userPubkey, signer);
@@ -822,10 +879,10 @@ class GraphAuthStore {
         npub: nip19.npubEncode(userPubkey),
         method: "nip46",
         bunker: {
-          clientSecretHex: bytesToHex(clientSecret),
+          clientSecretHex,
           pointer: {
-            pubkey: pointer.pubkey.toLowerCase(),
-            relays: [...pointer.relays],
+            pubkey: (signer.bp.pubkey || pointer.pubkey).toLowerCase(),
+            relays: [...(signer.bp.relays.length > 0 ? signer.bp.relays : pointer.relays)],
             secret: null,
           },
         },
@@ -847,6 +904,21 @@ class GraphAuthStore {
     if (parsed.kind === "invalid") {
       throw new Error("Enter a valid nsec, npub, hex key, or bunker:// URI.");
     }
+    if (parsed.account.method === "nsec" && parsed.account.nsec && sharedLogin.isEnabled()) {
+      const shared = await sharedLogin.importNsec(parsed.account.nsec, { signal });
+      if (shared) {
+        return this.upsertAndActivate(
+          {
+            pubkey: shared.pubkey,
+            npub: shared.npub,
+            method: "shared",
+            name: shared.name,
+            createdAt: shared.createdAt || Date.now(),
+          },
+          { writeSelection: false }
+        );
+      }
+    }
     return this.upsertAndActivate(parsed.account);
   }
 
@@ -858,26 +930,21 @@ class GraphAuthStore {
       throw new Error("That looks like a Nostr key. Sign in with it instead.");
     }
     const trimmedName = rawName.slice(0, 80);
-    if (isSharedLoginEnabled()) {
-      let created: SharedLoginAccount | null = null;
-      try {
-        created = await getSharedLoginClient().createAccount({
-          name: trimmedName || undefined,
-        });
-      } catch (err) {
-        if (!isSharedLoginUnavailableError(err)) {
-          throw err;
-        }
-        // Bridge unavailable or timed out: fall back to a local key on this device.
-      }
+    if (sharedLogin.isEnabled()) {
+      const created = await sharedLogin.createAccount({
+        name: trimmedName || undefined,
+      });
       if (created) {
-        const account = this.upsertAndActivate({
-          pubkey: created.pubkey,
-          npub: created.npub,
-          method: "shared",
-          name: trimmedName || created.name,
-          createdAt: created.createdAt || Date.now(),
-        });
+        const account = this.upsertAndActivate(
+          {
+            pubkey: created.pubkey,
+            npub: created.npub,
+            method: "shared",
+            name: trimmedName || created.name,
+            createdAt: created.createdAt || Date.now(),
+          },
+          { writeSelection: false }
+        );
         const profileEvent = trimmedName
           ? await signAccountEvent(account, {
               kind: 0,

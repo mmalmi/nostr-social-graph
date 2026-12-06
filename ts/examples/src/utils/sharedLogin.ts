@@ -1,15 +1,16 @@
 import {
-  applySharedLoginFlag,
-  createSharedLoginClient,
-  DEFAULT_SHARED_LOGIN_ORIGIN,
+  createSharedLoginAppHelper,
   getSharedLoginBackupUrl,
-  isSharedLoginEnabled as isSharedLoginEnabledCore,
   isSharedLoginUnavailableError,
   readSharedLoginSelection,
+  SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   writeSharedLoginSelection,
   type SharedLoginAccount,
+  type SharedLoginAppHelper,
   type SharedLoginClient,
+  type SharedLoginRemoteSignerSession,
   type SharedLoginSelection,
+  type SharedLoginStartupResolution,
   type SharedLoginStorage,
 } from "@iris/identity/sharedLogin";
 
@@ -17,12 +18,15 @@ export {
   getSharedLoginBackupUrl,
   isSharedLoginUnavailableError,
   readSharedLoginSelection,
+  SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   writeSharedLoginSelection,
   type SharedLoginAccount,
+  type SharedLoginAppHelper,
+  type SharedLoginClient,
+  type SharedLoginRemoteSignerSession,
   type SharedLoginSelection,
+  type SharedLoginStartupResolution,
 };
-
-let client: SharedLoginClient | null = null;
 
 function readConfiguredSharedLoginOrigin(): string | undefined {
   const configured = import.meta.env?.VITE_IRIS_LOGIN_ORIGIN;
@@ -31,18 +35,25 @@ function readConfiguredSharedLoginOrigin(): string | undefined {
     : undefined;
 }
 
-function hasConfiguredSharedLoginOrigin(): boolean {
-  return readConfiguredSharedLoginOrigin() !== undefined;
+function createDefaultHelper(): SharedLoginAppHelper {
+  return createSharedLoginAppHelper({
+    origin: readConfiguredSharedLoginOrigin(),
+  });
+}
+
+export let sharedLogin: SharedLoginAppHelper = createDefaultHelper();
+
+export function setSharedLoginForTests(next: SharedLoginAppHelper | null): void {
+  sharedLogin.destroy();
+  sharedLogin = next ?? createDefaultHelper();
 }
 
 export function getSharedLoginOrigin(): string {
-  return readConfiguredSharedLoginOrigin() ?? DEFAULT_SHARED_LOGIN_ORIGIN;
+  return sharedLogin.getOrigin();
 }
 
 export function isSharedLoginEnabled(storage?: SharedLoginStorage | null): boolean {
-  return isSharedLoginEnabledCore(storage, {
-    defaultEnabled: hasConfiguredSharedLoginOrigin() ? true : undefined,
-  });
+  return sharedLogin.isEnabled(storage);
 }
 
 export function initSharedLoginFlag(): boolean {
@@ -50,31 +61,13 @@ export function initSharedLoginFlag(): boolean {
     typeof window !== "undefined" && typeof window.location?.href === "string"
       ? window.location.href
       : "";
-  const result = applySharedLoginFlag({
-    href,
-    defaultEnabled: hasConfiguredSharedLoginOrigin() ? true : undefined,
-  });
-  if (!result.enabled) {
-    destroySharedLoginClient();
-  }
-  return result.enabled;
+  return sharedLogin.initFlag({ href });
 }
 
 export function getSharedLoginClient(): SharedLoginClient {
-  if (!isSharedLoginEnabled()) {
-    throw new Error("Shared login is disabled.");
-  }
-  if (!client) {
-    client = createSharedLoginClient({
-      origin: getSharedLoginOrigin(),
-    });
-  }
-  return client;
+  return sharedLogin.getClient();
 }
 
 export function destroySharedLoginClient(): void {
-  if (client) {
-    client.destroy();
-    client = null;
-  }
+  sharedLogin.destroy();
 }

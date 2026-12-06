@@ -263,7 +263,8 @@
     if (!window.confirm(msg)) return;
     authStore.signOut(account.pubkey);
     onSignedOut?.(account.pubkey);
-    if (authStore.getSnapshot().accounts.length === 0) {
+    const snap = authStore.getSnapshot();
+    if (snap.accounts.length === 0 || !snap.activeAccount) {
       onClose();
     }
   }
@@ -596,17 +597,19 @@
                       </div>
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    onclick={() => handleSignOutAccount(account)}
-                    title={isActive ? "Sign out" : "Remove profile"}
-                    aria-label={isActive ? "Sign out" : "Remove profile"}
-                    class="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
-                  >
-                    <svg viewBox="0 0 20 20" fill="currentColor" class="w-4 h-4" aria-hidden="true">
-                      <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
-                    </svg>
-                  </button>
+                  {#if account.method !== "shared" || isActive}
+                    <button
+                      type="button"
+                      onclick={() => handleSignOutAccount(account)}
+                      title={isActive ? "Sign out" : "Remove profile"}
+                      aria-label={isActive ? "Sign out" : "Remove profile"}
+                      class="inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
+                    >
+                      <svg viewBox="0 0 20 20" fill="currentColor" class="w-4 h-4" aria-hidden="true">
+                        <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+                      </svg>
+                    </button>
+                  {/if}
                 </div>
               {/each}
             </div>
