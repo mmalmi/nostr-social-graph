@@ -545,6 +545,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
             <span className="min-w-0">
               <span className="block text-xs font-medium text-slate-100">
+                3D fly mode
+              </span>
+              <span className="block mt-0.5 text-[11px] text-slate-400">
+                First-person WASD flight and FPS mouse look in 3D view (click empty space or lock mouse, Esc to release).
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-3d-fly-mode-toggle"
+              checked={settings.graph3DFlyMode}
+              onChange={(e) => settingsStore.update({ graph3DFlyMode: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-violet-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-100">
                 Show mute lists &amp; muted by
               </span>
               <span className="block mt-0.5 text-[11px] text-slate-400">

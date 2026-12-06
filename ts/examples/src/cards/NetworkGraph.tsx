@@ -7,7 +7,9 @@ import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { CustomEmoji } from "../ui/CustomEmoji";
 import { GlassCheckboxChip, GlassSelect } from "../ui/GlassControls";
+import { TouchFlightControls } from "../ui/TouchFlightControls";
 import { UserName } from "../ui/UserName";
+import { useHorizontalWheelScroll } from "../hooks/useInfiniteScroll";
 import { hasRealDisplayName } from "../utils/coolName";
 import { subscribeHoveredGraphUser } from "../utils/hoverHighlight";
 import { requestMissingProfiles } from "../utils/liveNostr";
@@ -206,6 +208,7 @@ interface NetworkGraphProps {
   layoutVersion: number;
   ready: boolean;
   leftPanelOpen?: boolean;
+  hasOpenPanel?: boolean;
   mobileSheetState?: MobileSheetState;
   headerLeft?: React.ReactNode;
   headerRight?: React.ReactNode;
@@ -256,6 +259,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   ready,
   leftPanelOpen = false,
   mobileSheetState = "closed",
+  hasOpenPanel = false,
   headerLeft,
   headerRight,
   liveComposerUser = null,
@@ -270,6 +274,7 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const labelCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controlChipsScrollRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<NetworkGraphRenderer | null>(null);
   const layoutWorkerRef = useRef<Worker | null>(null);
   const liveStreamRef = useRef<LiveNostrActivityStream | null>(null);
@@ -298,7 +303,17 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   const showAvatars = settings.showAvatars;
   const showClusterLabels = settings.showClusterLabels;
   const is3D = settings.graphIs3D;
+  const flyMode3D = settings.graph3DFlyMode;
   const liveEnabled = settings.liveEnabled;
+  const [pointerLocked, setPointerLocked] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return (
+      window.matchMedia?.("(pointer: coarse)").matches === true ||
+      (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0)
+    );
+  });
+  useHorizontalWheelScroll(controlChipsScrollRef, true, 28);
   const [isMobileViewport, setIsMobileViewport] = useState(
     () => typeof window !== "undefined" && window.innerWidth < 768
   );
@@ -312,6 +327,10 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         if (mobile && !prev) setMobileLiveOpen(false);
         return mobile;
       });
+      setIsTouchDevice(
+        window.matchMedia?.("(pointer: coarse)").matches === true ||
+          (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0)
+      );
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -388,6 +407,8 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   onFocusLivePostRef.current = onFocusLivePost;
   const onClickBackgroundRef = useRef(onClickBackground);
   onClickBackgroundRef.current = onClickBackground;
+  const hasOpenPanelRef = useRef(hasOpenPanel);
+  hasOpenPanelRef.current = hasOpenPanel;
 
   // Mount WebGL renderer & layout worker once
   useEffect(() => {
@@ -425,8 +446,13 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
       onClustersChange: (clusters) => {
         setClusterCount(clusters.length);
       },
+      onPointerLockChange: (locked) => {
+        setPointerLocked(locked);
+      },
+      canLockPointerOnEmptyClick: () => !hasOpenPanelRef.current,
       onFps: (val) => setFps(val),
     });
+    renderer.set3DFlyMode(settingsStore.getState().graph3DFlyMode);
     rendererRef.current = renderer;
 
     const layoutWorker = new Worker(new URL("../graph/layoutWorker.ts", import.meta.url), {
@@ -475,6 +501,12 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (
+        rendererRef.current?.isPointerLocked() ||
+        rendererRef.current?.wasPointerLockJustExited()
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (spotlight) {
@@ -527,6 +559,14 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
     rendererRef.current?.setMode(is3D);
     layoutWorkerRef.current?.postMessage({ type: "setMode", is3D });
   }, [is3D]);
+
+  useEffect(() => {
+    rendererRef.current?.set3DFlyMode(flyMode3D);
+  }, [flyMode3D]);
+
+  const handleVirtualFlightInput = useCallback((forward: number, right: number, up: number) => {
+    rendererRef.current?.setVirtualMoveInput(forward, right, up);
+  }, []);
 
   useEffect(() => {
     rendererRef.current?.setColorMode(colorMode);
@@ -1213,7 +1253,9 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         title={
           is3D
             ? "Switch to 2D map view (pan & zoom to cursor)"
-            : "Switch to 3D orbit view (drag rotate, pinch/scroll zoom, 2-finger/right-drag pan)"
+            : flyMode3D
+              ? "Switch to 3D fly view (WASD fly, FPS mouse look)"
+              : "Switch to 3D orbit view (drag rotate, pinch/scroll zoom, 2-finger/Shift-drag pan)"
         }
       />
 
@@ -1243,7 +1285,11 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
           <div className="order-2 md:order-3 shrink-0 flex items-center gap-1.5">
             {headerRight}
           </div>
-          <div className="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5">
+          <div
+            ref={controlChipsScrollRef}
+            data-testid="graph-control-chips"
+            className="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5"
+          >
             {controlChips}
           </div>
         </div>
@@ -1703,13 +1749,29 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
         </div>
       )}
 
+      {/* Optional touchscreen 3D Virtual Flight Stick + Altitude Controls (only when 3D Fly Mode is enabled) */}
+      {is3D && flyMode3D && isTouchDevice && !isEmptyGraph && mobileSheetState !== "expanded" && (
+        <TouchFlightControls
+          onMoveInput={handleVirtualFlightInput}
+          className={`absolute left-3 md:left-4 z-20 transition-[bottom] duration-200 ${
+            mobileSheetState === "compact"
+              ? "bottom-[calc(46dvh+0.75rem)] md:bottom-[5.25rem]"
+              : liveFeedOpen
+                ? liveComposerUser && onPostLiveNote
+                  ? "bottom-[15.75rem]"
+                  : "bottom-[13.25rem]"
+                : "bottom-[5.25rem]"
+          }`}
+        />
+      )}
+
       {/* Floating Maps-style Bottom-Right Zoom & Fit Controls */}
       <div
         className={`absolute right-3 md:right-4 z-20 flex-col items-center gap-2 transition-[bottom] duration-200 ${
           mobileSheetState === "expanded"
             ? "hidden md:flex md:bottom-11"
             : mobileSheetState === "compact"
-              ? "flex bottom-[calc(44dvh+0.75rem)] md:bottom-11"
+              ? "flex bottom-[calc(46dvh+0.75rem)] md:bottom-11"
               : "flex bottom-11"
         }`}
       >
@@ -1774,15 +1836,40 @@ const NetworkGraph: React.FC<NetworkGraphProps> = ({
             : ""}
           {fps > 0 ? ` · ${fps} fps` : ""}
         </div>
-        <div className="hidden lg:block glass-control border border-slate-700/55 px-2.5 py-1 rounded-full shrink-0">
-          {spotlight
-            ? "Click again to zoom · Esc to clear"
-            : hasSelection
-              ? "Click again for links · Esc to clear"
-              : is3D
-                ? "Drag rotate · Scroll zoom · Shift/right-drag pan"
-                : "Click select · 2nd links · 3rd zoom · WASD pan"}
-        </div>
+        {is3D && flyMode3D && pointerLocked ? (
+          <div
+            data-testid="fly-pointer-lock-banner"
+            className="hidden md:flex items-center gap-2 glass-control border border-violet-400/55 bg-violet-950/55 text-violet-100 px-3 py-1 rounded-full shrink-0"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-violet-300 animate-pulse" />
+            <span>FPS look active · WASD fly · Space/Q up/down · Esc or right-click to unlock</span>
+          </div>
+        ) : (
+          <div className="hidden lg:flex items-center gap-2 glass-control border border-slate-700/55 px-2.5 py-1 rounded-full shrink-0">
+            <span>
+              {spotlight
+                ? "Click again to zoom · Esc to clear"
+                : hasSelection
+                  ? "Click again for links · Esc to clear"
+                  : is3D
+                    ? flyMode3D
+                      ? "WASD fly · Drag or click canvas for FPS look"
+                      : "Drag rotate · Scroll zoom · Shift/right-drag pan"
+                    : "Click select · 2nd links · 3rd zoom · WASD pan"}
+            </span>
+            {is3D && flyMode3D && !isTouchDevice && (
+              <button
+                type="button"
+                data-testid="fly-lock-mouse-btn"
+                onClick={() => rendererRef.current?.requestPointerLock()}
+                className="pointer-events-auto px-2 py-0.5 rounded-full bg-violet-500/25 hover:bg-violet-500/40 border border-violet-400/45 text-violet-100 text-[10px] font-medium transition-colors cursor-pointer"
+                title="Capture mouse cursor for hands-free FPS mouse look (shortcut: F, Esc to exit)"
+              >
+                Lock mouse
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

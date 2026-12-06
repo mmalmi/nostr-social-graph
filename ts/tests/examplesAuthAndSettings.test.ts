@@ -17,10 +17,22 @@ import {
 } from "../examples/src/utils/settings";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import {
+  compute3DFlyLookStep,
   compute3DOrbitPinchPanStep,
+  compute3DPinchStrafeStep,
   computeCameraZoomBounds,
   planIncrementalGraphPatch,
 } from "../examples/src/graph/webglRenderer";
+import { computeStickAxes } from "../examples/src/ui/TouchFlightControls";
+import {
+  computeMobileSheetMetrics,
+  computeMobileSheetVisual,
+  resolveMobileSheetDetent,
+} from "../examples/src/utils/mobileSheet";
+import {
+  buildHorizontalOverflowMask,
+  computeHorizontalOverflowState,
+} from "../examples/src/hooks/useInfiniteScroll";
 import {
   clearLoadedImageThumbnails,
   decodeBlurhash,
@@ -253,6 +265,7 @@ describe("examples settings store", () => {
     expect(settingsStore.getState().graphDirection).toBe("outbound");
     expect(settingsStore.getState().graphColorMode).toBe("clusters");
     expect(settingsStore.getState().graphIs3D).toBe(false);
+    expect(settingsStore.getState().graph3DFlyMode).toBe(false);
     expect(settingsStore.getState().liveEnabled).toBe(true);
     expect(settingsStore.getState().liveFeedOpen).toBeNull();
 
@@ -266,6 +279,7 @@ describe("examples settings store", () => {
       graphDirection: "mutual",
       graphColorMode: "distance",
       graphIs3D: true,
+      graph3DFlyMode: true,
       liveEnabled: false,
       liveFeedOpen: false,
     });
@@ -279,6 +293,7 @@ describe("examples settings store", () => {
       graphDirection: "mutual",
       graphColorMode: "distance",
       graphIs3D: true,
+      graph3DFlyMode: true,
       liveEnabled: false,
       liveFeedOpen: false,
     });
@@ -1310,5 +1325,125 @@ describe("BlurHash decoder, NIP-92 imeta metadata, and modal placeholders", () =
       isSquareCrop: false,
     });
     clearLoadedImageThumbnails();
+  });
+});
+
+describe("Mobile bottom sheet continuous detents", () => {
+  const metrics = computeMobileSheetMetrics(800); // half=368, full=688
+
+  it("maps visible height continuously without squishing below half and rubber-bands above full", () => {
+    expect(metrics).toEqual({ halfHeight: 368, fullHeight: 688 });
+
+    // Half-to-full grows height 1:1 with zero translateY
+    expect(computeMobileSheetVisual(520, metrics)).toEqual({ heightPx: 520, translateYPx: 0 });
+    expect(computeMobileSheetVisual(688, metrics)).toEqual({ heightPx: 688, translateYPx: 0 });
+
+    // Below half holds halfHeight and slides downward cleanly
+    expect(computeMobileSheetVisual(200, metrics)).toEqual({ heightPx: 368, translateYPx: 168 });
+    expect(computeMobileSheetVisual(0, metrics)).toEqual({ heightPx: 368, translateYPx: 368 });
+
+    // Above full applies gentle rubber-band resistance capped at +36px
+    const over = computeMobileSheetVisual(900, metrics);
+    expect(over.translateYPx).toBe(0);
+    expect(over.heightPx).toBeGreaterThan(688);
+    expect(over.heightPx).toBeLessThanOrEqual(724);
+  });
+
+  it("snaps smoothly to the nearest detent on slow release and honors flick velocity", () => {
+    // Slow release strictly chooses nearest detent
+    expect(
+      resolveMobileSheetDetent({ visibleHeight: 580, velocityY: 0, startDetent: "half", metrics })
+    ).toBe("full");
+    expect(
+      resolveMobileSheetDetent({ visibleHeight: 450, velocityY: 0, startDetent: "full", metrics })
+    ).toBe("half");
+    expect(
+      resolveMobileSheetDetent({ visibleHeight: 150, velocityY: 0, startDetent: "half", metrics })
+    ).toBe("closed");
+
+    // Upward flick from half opens full
+    expect(
+      resolveMobileSheetDetent({ visibleHeight: 420, velocityY: -0.9, startDetent: "half", metrics })
+    ).toBe("full");
+
+    // Moderate downward flick from full steps cleanly to half rather than dismissing abruptly
+    expect(
+      resolveMobileSheetDetent({ visibleHeight: 560, velocityY: 0.9, startDetent: "full", metrics })
+    ).toBe("half");
+
+    // Downward flick from half closes cleanly
+    expect(
+      resolveMobileSheetDetent({ visibleHeight: 310, velocityY: 0.95, startDetent: "half", metrics })
+    ).toBe("closed");
+  });
+});
+
+describe("Horizontal overflow fade helpers", () => {
+  it("reports overflowing side(s) and builds directional CSS linear-gradient masks", () => {
+    expect(
+      computeHorizontalOverflowState({ scrollLeft: 0, clientWidth: 300, scrollWidth: 300 }).side
+    ).toBe("none");
+    expect(buildHorizontalOverflowMask("none")).toBe("");
+
+    expect(
+      computeHorizontalOverflowState({ scrollLeft: 0, clientWidth: 300, scrollWidth: 620 }).side
+    ).toBe("right");
+    expect(buildHorizontalOverflowMask("right", 28)).toBe(
+      "linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%)"
+    );
+
+    expect(
+      computeHorizontalOverflowState({ scrollLeft: 120, clientWidth: 300, scrollWidth: 620 }).side
+    ).toBe("both");
+    expect(buildHorizontalOverflowMask("both", 24)).toBe(
+      "linear-gradient(to right, transparent 0%, #000 24px, #000 calc(100% - 24px), transparent 100%)"
+    );
+
+    expect(
+      computeHorizontalOverflowState({ scrollLeft: 320, clientWidth: 300, scrollWidth: 620 }).side
+    ).toBe("left");
+    expect(buildHorizontalOverflowMask("left", 24)).toBe(
+      "linear-gradient(to right, transparent 0%, #000 24px, #000 100%)"
+    );
+  });
+});
+
+describe("3D Fly Mode FPS look, pinch-strafe, and touch stick helpers", () => {
+  it("maps FPS mouse deltas cleanly and clamps pitch + lock-entry spikes", () => {
+    // Mouse right (+dx) turns right (yaw decreases); mouse up (-dy) looks up (pitch decreases)
+    const rightUp = compute3DFlyLookStep({ yaw: 0, pitch: 0, dx: 50, dy: -40, sensitivity: 0.0025 });
+    expect(rightUp.yaw).toBeLessThan(0);
+    expect(rightUp.pitch).toBeLessThan(0);
+
+    // Extreme single-event spikes are clamped
+    const spike = compute3DFlyLookStep({ yaw: 0, pitch: 0, dx: 900, dy: 900, sensitivity: 0.0025 });
+    expect(Math.abs(spike.yaw)).toBeCloseTo(160 * 0.0025, 5);
+    expect(spike.pitch).toBeCloseTo(160 * 0.0025, 5);
+
+    // Pitch stays safely inside [-1.45, 1.45]
+    const clampedPitch = compute3DFlyLookStep({ yaw: 0, pitch: 1.4, dx: 0, dy: 160, sensitivity: 0.01 });
+    expect(clampedPitch.pitch).toBe(1.45);
+  });
+
+  it("flies along ray and strafes in 3D fly pinch step and computes touch stick deadzone", () => {
+    const basis = { fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
+    const stepped = compute3DPinchStrafeStep({
+      camX: 0,
+      camY: 0,
+      camZ: 400,
+      basis,
+      factor: 0.85,
+      dx: 10,
+      dy: 0,
+      ndcX: 0,
+      ndcY: 0,
+      aspect: 1.5,
+      max3DRadius: 2000,
+    });
+    expect(stepped.camZ).toBeLessThan(400);
+    expect(stepped.camX).toBeLessThan(0);
+
+    expect(computeStickAxes(1, 1, 30, 0.12)).toMatchObject({ forward: 0, right: 0 });
+    expect(computeStickAxes(0, -30, 30, 0.12).forward).toBeCloseTo(1, 3);
   });
 });

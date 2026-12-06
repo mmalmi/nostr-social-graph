@@ -34,6 +34,11 @@ import {
   buildRepostEventDraft,
 } from "./utils/noteParser";
 import { settingsStore, useAppSettings } from "./utils/settings";
+import {
+  computeMobileSheetMetrics,
+  computeMobileSheetVisual,
+  resolveMobileSheetDetent,
+} from "./utils/mobileSheet";
 import { useLiveNetworkStatus } from "./utils/liveNetworkStatus";
 import {
   DEFAULT_SOCIAL_GRAPH_ROOT,
@@ -139,16 +144,64 @@ const Main = () => {
   const [focusedPost, setFocusedPost] = useState<FocusedPostRequest | null>(null);
   const focusPostSeqRef = useRef(0);
   const [menuPage, setMenuPage] = useState<MenuPage>("root");
+  const [viewportSize, setViewportSize] = useState<{ isMobile: boolean; height: number }>(() => ({
+    isMobile: typeof window !== "undefined" ? window.innerWidth < 768 : false,
+    height: typeof window !== "undefined" ? window.innerHeight : 800,
+  }));
   const [sheetExpanded, setSheetExpanded] = useState(false);
-  const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetDragHeight, setSheetDragHeight] = useState<number | null>(null);
   const [sheetDragging, setSheetDragging] = useState(false);
+  const [sheetClosing, setSheetClosing] = useState(false);
+  const [sheetEntered, setSheetEntered] = useState(false);
   const sheetRef = useRef<HTMLElement | null>(null);
   const sheetBodyRef = useRef<HTMLDivElement | null>(null);
   const suppressHandleClickRef = useRef(false);
+  const sheetCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncViewport = () => {
+      const nextHeight = window.visualViewport?.height ?? window.innerHeight;
+      setViewportSize({
+        isMobile: window.innerWidth < 768,
+        height: Math.round(nextHeight),
+      });
+    };
+    window.addEventListener("resize", syncViewport);
+    window.visualViewport?.addEventListener("resize", syncViewport);
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      window.visualViewport?.removeEventListener("resize", syncViewport);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (sheetCloseTimerRef.current !== null) {
+        clearTimeout(sheetCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const sheetMetrics = useMemo(
+    () => computeMobileSheetMetrics(viewportSize.height),
+    [viewportSize.height]
+  );
+
+  const cancelPendingSheetClose = useCallback(() => {
+    if (sheetCloseTimerRef.current !== null) {
+      clearTimeout(sheetCloseTimerRef.current);
+      sheetCloseTimerRef.current = null;
+    }
+    setSheetClosing(false);
+  }, []);
 
   // Open profile overlay automatically whenever a user route is selected; close if route cleared to /
   useEffect(() => {
     if (selectedUser) {
+      cancelPendingSheetClose();
+      setSheetDragHeight(null);
+      setSheetDragging(false);
       setPanelMode((prev) => {
         if (prev !== "profile") setSheetExpanded(false);
         return "profile";
@@ -159,7 +212,7 @@ const Main = () => {
         document.title = "Nostr Social Graph";
       }
     }
-  }, [selectedUser]);
+  }, [selectedUser, cancelPendingSheetClose]);
 
   useEffect(() => {
     const unsubscribe = graphClient.subscribe(setStatus);
@@ -680,22 +733,28 @@ const Main = () => {
   );
 
   const closePanel = useCallback(() => {
+    cancelPendingSheetClose();
+    setSheetDragHeight(null);
+    setSheetDragging(false);
     setFocusedPost(null);
     setPanelMode("none");
     setSheetExpanded(false);
     if (paramSelectedUser) {
       navigate("/");
     }
-  }, [navigate, paramSelectedUser]);
+  }, [cancelPendingSheetClose, navigate, paramSelectedUser]);
 
   const toggleMenu = useCallback(() => {
+    cancelPendingSheetClose();
+    setSheetDragHeight(null);
+    setSheetDragging(false);
     setPanelMode((prev) => {
       if (prev === "menu") return "none";
       setSheetExpanded(false);
       setMenuPage("root");
       return "menu";
     });
-  }, []);
+  }, [cancelPendingSheetClose]);
 
   const navigateMenuPage = useCallback((next: MenuPage) => {
     setMenuPage(next);
@@ -706,41 +765,57 @@ const Main = () => {
     if (window.innerWidth >= 768) {
       setRootCardOpen((v) => !v);
     } else {
+      cancelPendingSheetClose();
+      setSheetDragHeight(null);
+      setSheetDragging(false);
       setPanelMode((prev) => {
         if (prev === "root") return "none";
         setSheetExpanded(false);
         return "root";
       });
     }
-  }, []);
+  }, [cancelPendingSheetClose]);
 
   const finishSheetDrag = useCallback(
-    (dy: number, dtMs: number) => {
-      const velocity = dy / Math.max(16, dtMs);
+    (visibleHeight: number, velocityY: number, startDetent: "half" | "full") => {
+      const nextDetent = resolveMobileSheetDetent({
+        visibleHeight,
+        velocityY,
+        startDetent,
+        metrics: sheetMetrics,
+      });
       setSheetDragging(false);
-      setSheetDragY(0);
-      if (dy > 64 || (dy > 24 && velocity > 0.35)) {
-        if (sheetExpanded && dy < 200 && velocity < 1.1) {
-          setSheetExpanded(false);
-        } else {
+      setSheetDragHeight(null);
+      if (nextDetent === "closed") {
+        cancelPendingSheetClose();
+        setSheetClosing(true);
+        sheetCloseTimerRef.current = setTimeout(() => {
+          sheetCloseTimerRef.current = null;
           closePanel();
-        }
-      } else if (dy < -42 || (dy < -18 && velocity < -0.35)) {
-        setSheetExpanded(true);
+        }, 230);
+      } else {
+        cancelPendingSheetClose();
+        setSheetExpanded(nextDetent === "full");
       }
     },
-    [sheetExpanded, closePanel]
+    [sheetMetrics, cancelPendingSheetClose, closePanel]
   );
 
-  // Mobile bottom-sheet touch drag (from grab handle OR anywhere on card when scrolled to top)
+  // Mobile bottom-sheet touch drag (continuous 1:1 tracking across half/full/close with momentum snap)
   useEffect(() => {
     const el = sheetRef.current;
     if (!el || panelMode === "none") return;
 
     let startX = 0;
     let startY = 0;
-    let startTime = 0;
     let lastY = 0;
+    let lastMoveTime = 0;
+    let velSampleY = 0;
+    let velSampleTime = 0;
+    let velocityY = 0;
+    let startDetent: "half" | "full" = sheetExpanded ? "full" : "half";
+    let startHeight = startDetent === "full" ? sheetMetrics.fullHeight : sheetMetrics.halfHeight;
+    let lastVisibleHeight = startHeight;
     let fromHandle = false;
     let atTop = true;
     let lock: "none" | "sheet" | "scroll" | "horizontal" = "none";
@@ -757,10 +832,17 @@ const Main = () => {
         lock = "horizontal";
         return;
       }
+      const now = performance.now();
       startX = t.clientX;
       startY = t.clientY;
       lastY = t.clientY;
-      startTime = Date.now();
+      lastMoveTime = now;
+      velSampleY = t.clientY;
+      velSampleTime = now;
+      velocityY = 0;
+      startDetent = sheetExpanded ? "full" : "half";
+      startHeight = startDetent === "full" ? sheetMetrics.fullHeight : sheetMetrics.halfHeight;
+      lastVisibleHeight = startHeight;
       atTop = (sheetBodyRef.current?.scrollTop ?? 0) <= 1;
       lock = "none";
     };
@@ -771,7 +853,7 @@ const Main = () => {
       const t = e.touches[0];
       const dx = t.clientX - startX;
       const dy = t.clientY - startY;
-      lastY = t.clientY;
+      const now = performance.now();
 
       if (lock === "none") {
         if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
@@ -784,16 +866,9 @@ const Main = () => {
         } else if (atTop && dy > 8 && Math.abs(dy) > Math.abs(dx)) {
           lock = "sheet";
           setSheetDragging(true);
-        } else if (!sheetExpanded && dy < -10 && Math.abs(dy) > Math.abs(dx)) {
-          const body = sheetBodyRef.current;
-          const canScrollDown = body ? body.scrollHeight > body.clientHeight + 2 : false;
-          if (!canScrollDown) {
-            lock = "sheet";
-            setSheetDragging(true);
-          } else {
-            lock = "scroll";
-            return;
-          }
+        } else if (!sheetExpanded && atTop && dy < -8 && Math.abs(dy) > Math.abs(dx)) {
+          lock = "sheet";
+          setSheetDragging(true);
         } else if (Math.abs(dy) > 8) {
           lock = "scroll";
           return;
@@ -805,16 +880,26 @@ const Main = () => {
       if (lock === "sheet") {
         e.preventDefault();
         suppressHandleClickRef.current = true;
-        const offset = dy >= 0 ? dy : sheetExpanded ? dy * 0.15 : Math.max(-90, dy * 0.45);
-        setSheetDragY(offset);
+        const dtSample = now - velSampleTime;
+        if (dtSample >= 16) {
+          velocityY = (t.clientY - velSampleY) / dtSample;
+          if (dtSample >= 48) {
+            velSampleY = lastY;
+            velSampleTime = lastMoveTime;
+          }
+        }
+        lastY = t.clientY;
+        lastMoveTime = now;
+        lastVisibleHeight = startHeight - dy;
+        setSheetDragHeight(lastVisibleHeight);
       }
     };
 
     const onTouchEnd = () => {
       if (lock === "sheet") {
-        const dy = lastY - startY;
-        const dt = Date.now() - startTime;
-        finishSheetDrag(dy, dt);
+        const pausedMs = performance.now() - lastMoveTime;
+        const releaseVelocity = pausedMs > 90 ? 0 : velocityY;
+        finishSheetDrag(lastVisibleHeight, releaseVelocity, startDetent);
         setTimeout(() => {
           suppressHandleClickRef.current = false;
         }, 120);
@@ -832,7 +917,7 @@ const Main = () => {
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, [panelMode, sheetExpanded, finishSheetDrag]);
+  }, [panelMode, sheetExpanded, sheetMetrics, finishSheetDrag]);
 
   // Also support mouse/pen pointer drag on mobile-width viewports (grab handle or non-interactive sheet header)
   const handleSheetPointerDown = useCallback(
@@ -845,15 +930,21 @@ const Main = () => {
       if (!fromHandle && !atTop) return;
 
       const startY = e.clientY;
-      const startTime = Date.now();
+      const startDetent: "half" | "full" = sheetExpanded ? "full" : "half";
+      const startHeight = startDetent === "full" ? sheetMetrics.fullHeight : sheetMetrics.halfHeight;
       let dragging = false;
       let lastY = startY;
+      let lastMoveTime = performance.now();
+      let velSampleY = startY;
+      let velSampleTime = lastMoveTime;
+      let velocityY = 0;
+      let lastVisibleHeight = startHeight;
 
       const onMove = (ev: PointerEvent) => {
         const dy = ev.clientY - startY;
-        lastY = ev.clientY;
+        const now = performance.now();
         if (!dragging) {
-          if (fromHandle ? Math.abs(dy) > 5 : dy > 6) {
+          if (fromHandle ? Math.abs(dy) > 5 : dy > 6 || (!sheetExpanded && dy < -6)) {
             dragging = true;
             suppressHandleClickRef.current = true;
             setSheetDragging(true);
@@ -861,8 +952,18 @@ const Main = () => {
             return;
           }
         }
-        const offset = dy >= 0 ? dy : sheetExpanded ? dy * 0.15 : Math.max(-90, dy * 0.45);
-        setSheetDragY(offset);
+        const dtSample = now - velSampleTime;
+        if (dtSample >= 16) {
+          velocityY = (ev.clientY - velSampleY) / dtSample;
+          if (dtSample >= 48) {
+            velSampleY = lastY;
+            velSampleTime = lastMoveTime;
+          }
+        }
+        lastY = ev.clientY;
+        lastMoveTime = now;
+        lastVisibleHeight = startHeight - dy;
+        setSheetDragHeight(lastVisibleHeight);
       };
 
       const onUp = () => {
@@ -870,7 +971,9 @@ const Main = () => {
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
         if (dragging) {
-          finishSheetDrag(lastY - startY, Date.now() - startTime);
+          const pausedMs = performance.now() - lastMoveTime;
+          const releaseVelocity = pausedMs > 90 ? 0 : velocityY;
+          finishSheetDrag(lastVisibleHeight, releaseVelocity, startDetent);
           setTimeout(() => {
             suppressHandleClickRef.current = false;
           }, 120);
@@ -881,7 +984,7 @@ const Main = () => {
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [sheetExpanded, finishSheetDrag]
+    [sheetExpanded, sheetMetrics, finishSheetDrag]
   );
 
   const rootResolvedName = resolveDisplayName(
@@ -891,8 +994,38 @@ const Main = () => {
   );
 
   const activeProfilePubKey = selectedUser ?? normalizedViewAs;
+  const mobileSheetVisible =
+    panelMode !== "none" && (panelMode !== "profile" || selectedUser !== null);
+
+  useEffect(() => {
+    if (!mobileSheetVisible || !viewportSize.isMobile) {
+      setSheetEntered(false);
+      return;
+    }
+    const raf = requestAnimationFrame(() => setSheetEntered(true));
+    return () => cancelAnimationFrame(raf);
+  }, [mobileSheetVisible, viewportSize.isMobile]);
+
   const mobileSheetState: MobileSheetState =
-    panelMode === "none" ? "closed" : sheetExpanded ? "expanded" : "compact";
+    !mobileSheetVisible || sheetClosing ? "closed" : sheetExpanded ? "expanded" : "compact";
+  const mobileSheetTargetVisibleHeight =
+    sheetClosing || !sheetEntered
+      ? 0
+      : sheetDragHeight !== null
+        ? sheetDragHeight
+        : sheetExpanded
+          ? sheetMetrics.fullHeight
+          : sheetMetrics.halfHeight;
+  const mobileSheetVisual = computeMobileSheetVisual(mobileSheetTargetVisibleHeight, sheetMetrics);
+  const mobileSheetStyle: React.CSSProperties | undefined = viewportSize.isMobile
+    ? {
+        height: `${mobileSheetVisual.heightPx}px`,
+        transform: `translate3d(0, ${mobileSheetVisual.translateYPx}px, 0)`,
+        transition: sheetDragging
+          ? "none"
+          : "height 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1)",
+      }
+    : undefined;
 
   const headerLeft = (
     <SearchBox
@@ -1191,6 +1324,7 @@ const Main = () => {
           layoutVersion={status.layoutVersion}
           ready={status.ready}
           leftPanelOpen={panelMode === "profile" || panelMode === "menu"}
+          hasOpenPanel={panelMode !== "none" || rootCardOpen}
           mobileSheetState={mobileSheetState}
           headerLeft={headerLeft}
           headerRight={headerRight}
@@ -1223,25 +1357,22 @@ const Main = () => {
                   ? "Menu"
                   : MENU_PAGE_TITLES[menuPage]
           }
-          style={sheetDragY !== 0 ? { transform: `translateY(${Math.round(sheetDragY)}px)` } : undefined}
+          data-sheet-detent={sheetClosing ? "closed" : sheetExpanded ? "full" : "half"}
+          style={mobileSheetStyle}
           className={`fixed z-30 flex flex-col glass-panel overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)] ${
-            sheetDragging
-              ? "transition-none select-none"
-              : "transition-[transform,max-height] duration-200 ease-out"
-          } ${
-            sheetExpanded ? "max-h-[82dvh]" : "max-h-[44dvh]"
+            sheetDragging ? "select-none" : ""
           } ${
             panelMode === "root"
               ? "md:hidden"
               : panelMode === "profile"
-                ? `md:inset-x-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:max-h-none ${
+                ? `md:inset-x-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto md:max-h-none ${
                     liveCardExpanded
                       ? signedInAccount && canWrite
                         ? "md:bottom-[15.25rem]"
                         : "md:bottom-[13rem]"
                       : "md:bottom-[5.75rem]"
                   } md:rounded-2xl md:border md:pb-0 md:!transform-none`
-                : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] ${
+                : `md:inset-x-auto md:bottom-auto md:left-4 md:top-[4.5rem] md:w-[320px] xl:w-[348px] md:h-auto ${
                     liveCardExpanded
                       ? signedInAccount && canWrite
                         ? "md:max-h-[calc(100dvh-19.75rem)]"
