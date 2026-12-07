@@ -690,33 +690,8 @@
         </div>
       </div>
     </div>
-    <div class="flex items-center gap-1.5 shrink-0">
-      {#if !showFollowButton && cardPubKey !== normalizedCurrentUser}
-        <button
-          type="button"
-          disabled={!hasFollows}
-          class={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
-            hasFollows
-              ? "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white cursor-pointer"
-              : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
-          }`}
-          onclick={viewAsSelectedUser}
-          title={hasFollows
-            ? "View graph from this user's perspective (also refreshes follow list)"
-            : "No follow list found for this user"}
-        >
-          View as
-        </button>
-      {:else if !showFollowButton && !isDefaultRoot}
-        <button
-          type="button"
-          class="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
-          onclick={onResetToDefault}
-        >
-          Reset
-        </button>
-      {/if}
-      {#if onClose}
+    {#if onClose}
+      <div class="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onclick={onClose}
@@ -730,8 +705,8 @@
             />
           </svg>
         </button>
-      {/if}
-    </div>
+      </div>
+    {/if}
   </div>
 
   <div
@@ -741,9 +716,9 @@
       ? "flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:auto] px-4 py-3 flex flex-col gap-3"
       : "flex flex-col gap-4"}
   >
-    {#if showFollowButton}
-      <div class="flex flex-col gap-1.5 select-none">
-        <div class="flex items-center gap-2 flex-wrap">
+    <div class="flex flex-col gap-1.5 select-none">
+      <div class="flex items-center gap-2 flex-wrap">
+        {#if showFollowButton}
           <button
             type="button"
             data-testid="profile-follow-btn"
@@ -767,43 +742,68 @@
           >
             {isSignedInFollowing ? (followHovered ? "Unfollow" : "Following") : "Follow"}
           </button>
-
-          {#if cardPubKey !== normalizedCurrentUser}
-            <button
-              type="button"
-              disabled={!hasFollows}
-              class={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
-                hasFollows
-                  ? "bg-slate-800/70 hover:bg-slate-700/80 border-slate-600/65 text-slate-100 cursor-pointer"
-                  : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
-              }`}
-              onclick={viewAsSelectedUser}
-              title={hasFollows
-                ? "View graph from this user's perspective"
-                : "No follow list found for this user"}
-            >
-              View as
-            </button>
-          {:else if !isDefaultRoot}
-            <button
-              type="button"
-              class="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
-              onclick={onResetToDefault}
-            >
-              Reset view
-            </button>
-          {/if}
-        </div>
-        {#if followError}
-          <div
-            role="alert"
-            class="rounded-xl bg-rose-500/15 border border-rose-400/40 px-2.5 py-1.5 text-[11px] text-rose-200"
-          >
-            {followError}
-          </div>
         {/if}
+
+        {#if cardPubKey !== normalizedCurrentUser}
+          <button
+            type="button"
+            disabled={!hasFollows}
+            class={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
+              hasFollows
+                ? showFollowButton
+                  ? "bg-slate-800/70 hover:bg-slate-700/80 border-slate-600/65 text-slate-100 cursor-pointer"
+                  : "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white cursor-pointer"
+                : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
+            }`}
+            onclick={viewAsSelectedUser}
+            title={hasFollows
+              ? "View graph from this user's perspective (also refreshes follow list)"
+              : "No follow list found for this user"}
+          >
+            View as
+          </button>
+        {:else if !isDefaultRoot}
+          <button
+            type="button"
+            class="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
+            onclick={onResetToDefault}
+          >
+            Reset view
+          </button>
+        {/if}
+
+        <a
+          href={`https://social.iris.to/${npub}`}
+          data-testid="profile-open-iris-btn"
+          title="Open profile on social.iris.to"
+          class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-full border border-slate-600/65 bg-slate-800/70 hover:bg-slate-700/80 text-xs font-semibold text-slate-100 backdrop-blur-md transition-colors"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span>Iris</span>
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            class="w-3.5 h-3.5 shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              fill-rule="evenodd"
+              d="M5.22 14.78a.75.75 0 001.06 0l7.22-7.22v5.69a.75.75 0 001.5 0v-7.5a.75.75 0 00-.75-.75h-7.5a.75.75 0 000 1.5h5.69l-7.22 7.22a.75.75 0 000 1.06z"
+              clip-rule="evenodd"
+            />
+          </svg>
+        </a>
       </div>
-    {/if}
+      {#if showFollowButton && followError}
+        <div
+          role="alert"
+          class="rounded-xl bg-rose-500/15 border border-rose-400/40 px-2.5 py-1.5 text-[11px] text-rose-200"
+        >
+          {followError}
+        </div>
+      {/if}
+    </div>
 
     <!-- Constant-height profile bio & website slot to eliminate layout shift across users -->
     <div data-testid="profile-about-box" class="flex flex-col gap-1">
@@ -925,7 +925,127 @@
           {/if}
         {/if}
       </div>
+    {/if}
 
+    <div class="flex flex-wrap items-center gap-2 select-none">
+      <button
+        type="button"
+        data-testid="profile-tip-btn"
+        onclick={() =>
+          handleOpenZap({
+            recipientPubKey: cardPubKey,
+            recipientName: displaySummary?.profile.name,
+            recipientNip05: displaySummary?.profile.nip05,
+            recipientPicture: displaySummary?.profile.picture,
+            recipientDistance: displaySummary?.distance,
+            recipientMutualCount: displaySummary?.followedByFriendsCount,
+          })}
+        title="Send a Lightning tip"
+        class="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-full glass-btn text-xs font-medium text-amber-200 hover:text-amber-100 cursor-pointer"
+      >
+        <svg
+          viewBox="0 0 16 17"
+          fill="currentColor"
+          class="w-3.5 h-3.5 text-amber-400 shrink-0"
+          aria-hidden="true"
+        >
+          <path
+            fill-rule="evenodd"
+            clip-rule="evenodd"
+            d="M8.93212 1.2218C9.2036 1.33964 9.36488 1.62235 9.32818 1.91602L8.75518 6.5L12.8852 6.49999C13.0458 6.49996 13.2086 6.49993 13.3415 6.51197C13.4673 6.52336 13.708 6.55347 13.9168 6.72221C14.1559 6.91539 14.2928 7.20776 14.2882 7.51507C14.2841 7.78351 14.1531 7.98776 14.0814 8.09164C14.0055 8.20149 13.9013 8.32648 13.7984 8.44989L7.84547 15.5935C7.65601 15.8208 7.33934 15.896 7.06786 15.7782C6.79638 15.6604 6.6351 15.3776 6.6718 15.084L7.2448 10.5L3.11481 10.5C2.95415 10.5 2.79142 10.5001 2.65847 10.488C2.53273 10.4766 2.29195 10.4465 2.08314 10.2778C1.84409 10.0846 1.70715 9.79223 1.71178 9.48492C1.71583 9.21648 1.84684 9.01223 1.91859 8.90835C1.99445 8.79851 2.09866 8.67351 2.20153 8.55011C2.20663 8.54399 2.21172 8.53788 2.21681 8.53178L8.15451 1.40654C8.34397 1.17918 8.66064 1.10395 8.93212 1.2218Z"
+          />
+        </svg>
+        <span>Tip</span>
+      </button>
+      <button
+        bind:this={shareTriggerEl}
+        type="button"
+        data-testid="profile-share-btn"
+        onclick={() => {
+          if (canNativeShare) {
+            shareMenuOpen = !shareMenuOpen;
+          } else {
+            void copyProfileLink();
+          }
+        }}
+        aria-expanded={canNativeShare ? shareMenuOpen : undefined}
+        title={canNativeShare ? "Share profile" : `Copy link (${shareUrl})`}
+        class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
+      >
+        {#if linkCopied}
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            class="w-3.5 h-3.5 text-emerald-400 shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              fill-rule="evenodd"
+              d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
+              clip-rule="evenodd"
+            />
+          </svg>
+        {:else}
+          <svg
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            class="w-3.5 h-3.5 opacity-80 shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              d="M12 2.58582L18.2071 8.79292L16.7929 10.2071L13 6.41424V16H11V6.41424L7.20711 10.2071L5.79289 8.79292L12 2.58582ZM3 18V14H5V18C5 18.5523 5.44772 19 6 19H18C18.5523 19 19 18.5523 19 18V14H21V18C21 19.6569 19.6569 21 18 21H6C4.34315 21 3 19.6569 3 18Z"
+            />
+          </svg>
+        {/if}
+        <span class="inline-grid">
+          <span class={`col-start-1 row-start-1 ${linkCopied ? "invisible" : ""}`}>Share</span>
+          <span class={`col-start-1 row-start-1 text-center ${linkCopied ? "" : "invisible"}`}>
+            Copied
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        onclick={copyNpub}
+        title={`Copy ${npub}`}
+        class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
+      >
+        <span class="inline-grid">
+          <span class={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>Copy ID</span>
+          <span class={`col-start-1 row-start-1 text-center ${copied ? "" : "invisible"}`}>
+            Copied
+          </span>
+        </span>
+        {#if copied}
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            class="w-3.5 h-3.5 text-emerald-400 shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              fill-rule="evenodd"
+              d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
+              clip-rule="evenodd"
+            />
+          </svg>
+        {:else}
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            class="w-3.5 h-3.5 opacity-65 shrink-0"
+            aria-hidden="true"
+          >
+            <path d="M7 3.5A1.5 1.5 0 018.5 2h6A1.5 1.5 0 0116 3.5v8a1.5 1.5 0 01-1.5 1.5h-6A1.5 1.5 0 017 11.5v-8z" />
+            <path
+              d="M4.5 6A1.5 1.5 0 003 7.5v8A1.5 1.5 0 004.5 17h6a1.5 1.5 0 001.5-1.5V14h-1.5v1.5h-6v-8H6V6H4.5z"
+            />
+          </svg>
+        {/if}
+      </button>
+    </div>
+
+    {#if displaySummary}
       <!-- Connections / Graph by follow distance strips with unified Shuffle -->
       <div class="flex flex-col gap-2.5 pt-1.5 border-t border-slate-800/75 select-none">
         <div class="flex items-center justify-between gap-2 min-h-[22px]">
@@ -1080,144 +1200,6 @@
         <div class="skeleton h-12 w-full rounded-xl"></div>
       </div>
     {/if}
-
-    <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/75 select-none">
-      <a
-        href={`https://social.iris.to/${npub}`}
-        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-btn-primary text-xs font-medium"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        <span>Open on Iris</span>
-        <svg
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          class="w-3.5 h-3.5 shrink-0"
-          aria-hidden="true"
-        >
-          <path
-            fill-rule="evenodd"
-            d="M5.22 14.78a.75.75 0 001.06 0l7.22-7.22v5.69a.75.75 0 001.5 0v-7.5a.75.75 0 00-.75-.75h-7.5a.75.75 0 000 1.5h5.69l-7.22 7.22a.75.75 0 000 1.06z"
-            clip-rule="evenodd"
-          />
-        </svg>
-      </a>
-      <button
-        type="button"
-        data-testid="profile-tip-btn"
-        onclick={() =>
-          handleOpenZap({
-            recipientPubKey: cardPubKey,
-            recipientName: displaySummary?.profile.name,
-            recipientNip05: displaySummary?.profile.nip05,
-            recipientPicture: displaySummary?.profile.picture,
-            recipientDistance: displaySummary?.distance,
-            recipientMutualCount: displaySummary?.followedByFriendsCount,
-          })}
-        title="Send a Lightning tip"
-        class="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-full glass-btn text-xs font-medium text-amber-200 hover:text-amber-100 cursor-pointer"
-      >
-        <svg
-          viewBox="0 0 16 17"
-          fill="currentColor"
-          class="w-3.5 h-3.5 text-amber-400 shrink-0"
-          aria-hidden="true"
-        >
-          <path
-            fill-rule="evenodd"
-            clip-rule="evenodd"
-            d="M8.93212 1.2218C9.2036 1.33964 9.36488 1.62235 9.32818 1.91602L8.75518 6.5L12.8852 6.49999C13.0458 6.49996 13.2086 6.49993 13.3415 6.51197C13.4673 6.52336 13.708 6.55347 13.9168 6.72221C14.1559 6.91539 14.2928 7.20776 14.2882 7.51507C14.2841 7.78351 14.1531 7.98776 14.0814 8.09164C14.0055 8.20149 13.9013 8.32648 13.7984 8.44989L7.84547 15.5935C7.65601 15.8208 7.33934 15.896 7.06786 15.7782C6.79638 15.6604 6.6351 15.3776 6.6718 15.084L7.2448 10.5L3.11481 10.5C2.95415 10.5 2.79142 10.5001 2.65847 10.488C2.53273 10.4766 2.29195 10.4465 2.08314 10.2778C1.84409 10.0846 1.70715 9.79223 1.71178 9.48492C1.71583 9.21648 1.84684 9.01223 1.91859 8.90835C1.99445 8.79851 2.09866 8.67351 2.20153 8.55011C2.20663 8.54399 2.21172 8.53788 2.21681 8.53178L8.15451 1.40654C8.34397 1.17918 8.66064 1.10395 8.93212 1.2218Z"
-          />
-        </svg>
-        <span>Tip</span>
-      </button>
-      <button
-        bind:this={shareTriggerEl}
-        type="button"
-        data-testid="profile-share-btn"
-        onclick={() => {
-          if (canNativeShare) {
-            shareMenuOpen = !shareMenuOpen;
-          } else {
-            void copyProfileLink();
-          }
-        }}
-        aria-expanded={canNativeShare ? shareMenuOpen : undefined}
-        title={canNativeShare ? "Share profile" : `Copy link (${shareUrl})`}
-        class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
-      >
-        {#if linkCopied}
-          <svg
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            class="w-3.5 h-3.5 text-emerald-400 shrink-0"
-            aria-hidden="true"
-          >
-            <path
-              fill-rule="evenodd"
-              d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
-              clip-rule="evenodd"
-            />
-          </svg>
-        {:else}
-          <svg
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            class="w-3.5 h-3.5 opacity-80 shrink-0"
-            aria-hidden="true"
-          >
-            <path
-              d="M12 2.58582L18.2071 8.79292L16.7929 10.2071L13 6.41424V16H11V6.41424L7.20711 10.2071L5.79289 8.79292L12 2.58582ZM3 18V14H5V18C5 18.5523 5.44772 19 6 19H18C18.5523 19 19 18.5523 19 18V14H21V18C21 19.6569 19.6569 21 18 21H6C4.34315 21 3 19.6569 3 18Z"
-            />
-          </svg>
-        {/if}
-        <span class="inline-grid">
-          <span class={`col-start-1 row-start-1 ${linkCopied ? "invisible" : ""}`}>Share</span>
-          <span class={`col-start-1 row-start-1 text-center ${linkCopied ? "" : "invisible"}`}>
-            Copied
-          </span>
-        </span>
-      </button>
-      <button
-        type="button"
-        onclick={copyNpub}
-        title={`Copy ${npub}`}
-        class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full glass-btn text-xs font-medium cursor-pointer"
-      >
-        <span class="inline-grid">
-          <span class={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>Copy ID</span>
-          <span class={`col-start-1 row-start-1 text-center ${copied ? "" : "invisible"}`}>
-            Copied
-          </span>
-        </span>
-        {#if copied}
-          <svg
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            class="w-3.5 h-3.5 text-emerald-400 shrink-0"
-            aria-hidden="true"
-          >
-            <path
-              fill-rule="evenodd"
-              d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.414 0l-3.5-3.5a1 1 0 111.414-1.42L8.5 12.086l6.79-6.796a1 1 0 011.414 0z"
-              clip-rule="evenodd"
-            />
-          </svg>
-        {:else}
-          <svg
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            class="w-3.5 h-3.5 opacity-65 shrink-0"
-            aria-hidden="true"
-          >
-            <path d="M7 3.5A1.5 1.5 0 018.5 2h6A1.5 1.5 0 0116 3.5v8a1.5 1.5 0 01-1.5 1.5h-6A1.5 1.5 0 017 11.5v-8z" />
-            <path
-              d="M4.5 6A1.5 1.5 0 003 7.5v8A1.5 1.5 0 004.5 17h6a1.5 1.5 0 001.5-1.5V14h-1.5v1.5h-6v-8H6V6H4.5z"
-            />
-          </svg>
-        {/if}
-      </button>
-    </div>
 
     <UserPostsFeed
       pubKey={cardPubKey}
