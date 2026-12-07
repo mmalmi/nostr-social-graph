@@ -542,6 +542,31 @@ impl SocialGraph {
         users
     }
 
+    /// Return connected users in follow-distance order (optionally bounded by
+    /// `up_to_distance`), excluding anyone overmuted at `overmute_threshold`.
+    pub fn non_overmuted_users_in_distance_order(
+        &self,
+        up_to_distance: Option<u32>,
+        overmute_threshold: f64,
+    ) -> Vec<String> {
+        let mut distances: Vec<u32> = self.users_by_follow_distance.keys().copied().collect();
+        distances.sort_unstable();
+        let mut users = Vec::new();
+        for distance in distances {
+            if up_to_distance.is_some_and(|max_distance| distance > max_distance) {
+                break;
+            }
+            if let Some(ids) = self.users_by_follow_distance.get(&distance) {
+                users.extend(
+                    ids.iter()
+                        .filter(|&&id| !self.is_overmuted_id(id, overmute_threshold))
+                        .filter_map(|&id| self.ids.str_owned(id).ok()),
+                );
+            }
+        }
+        users
+    }
+
     pub fn remove_muted_not_followed_users(&mut self) -> usize {
         let has_followers: HashSet<u32> = self
             .followed_by_user

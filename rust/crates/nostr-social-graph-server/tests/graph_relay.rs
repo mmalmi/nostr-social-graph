@@ -29,6 +29,34 @@ fn allowed_pubkeys_follow_graph_distance() {
 }
 
 #[test]
+fn allowed_pubkeys_exclude_overmuted_users() {
+    let mut graph = SocialGraph::new(ADAM);
+    for ev in [
+        event(ADAM, 3, 1_000, vec![BOB, FIATJAF, SNOWDEN]),
+        event(ADAM, 10_000, 1_001, vec![SNOWDEN]),
+        event(FIATJAF, 3, 1_002, vec![SIRIUS]),
+        event(SIRIUS, 3, 1_003, vec![CHARLIE]),
+        event(BOB, 10_000, 1_004, vec![CHARLIE]),
+    ] {
+        graph.handle_event(&ev, true, 1.0);
+    }
+
+    assert!(graph.is_overmuted(SNOWDEN, 1.0));
+    assert!(graph.is_overmuted(CHARLIE, 1.0));
+
+    let pubkeys = allowed_pubkeys_from_graph(&graph, None);
+    assert_eq!(
+        pubkeys.into_iter().collect::<Vec<_>>(),
+        vec![
+            ADAM.to_string(),
+            FIATJAF.to_string(),
+            BOB.to_string(),
+            SIRIUS.to_string(),
+        ]
+    );
+}
+
+#[test]
 fn event_filter_only_accepts_allowed_kinds_and_pubkeys() {
     let keys = Keys::generate();
     let other = Keys::generate();

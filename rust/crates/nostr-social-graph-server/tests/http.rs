@@ -131,6 +131,38 @@ async fn allowlist_endpoint_honors_max_distance() {
 }
 
 #[tokio::test]
+async fn allowlist_endpoint_excludes_overmuted_users() {
+    let tempdir = TempDir::new().unwrap();
+    let profile_data_path = tempdir.path().join("profileData.large.json");
+    let profile_index_path = tempdir.path().join("profileIndex.json");
+    fs::write(&profile_data_path, b"[]").unwrap();
+    fs::write(&profile_index_path, br#"{"version":1}"#).unwrap();
+
+    let mut graph = SocialGraph::new(ADAM);
+    graph.handle_event(&event(ADAM, 3, 1_000, vec![FIATJAF, SNOWDEN]), true, 1.0);
+    graph.handle_event(&event(ADAM, 10_000, 1_001, vec![SNOWDEN]), true, 1.0);
+    graph.handle_event(&event(FIATJAF, 3, 1_100, vec![SIRIUS]), true, 1.0);
+
+    let profiles = ProfileStore::load_or_default(&profile_data_path).unwrap();
+    let app = build_router(AppState::for_tests(graph, profiles, profile_index_path));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/allowlist")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let allowlist = String::from_utf8(body.to_vec()).unwrap();
+    assert_eq!(allowlist, format!("{ADAM}\n{FIATJAF}\n{SIRIUS}\n"));
+}
+
+#[tokio::test]
 async fn profile_data_endpoint_applies_no_pictures_and_byte_limits() {
     let tempdir = TempDir::new().unwrap();
     let profile_data_path = tempdir.path().join("profileData.large.json");

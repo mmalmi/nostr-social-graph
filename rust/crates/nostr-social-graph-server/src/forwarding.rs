@@ -381,7 +381,12 @@ pub(crate) fn refresh_allowlist(graph: &nostr_social_graph::SocialGraph) -> Resu
         return Ok(());
     };
     let temporary = path.with_extension("tmp");
-    let mut contents = graph.users_in_distance_order(None).join("\n");
+    let mut contents = graph
+        .non_overmuted_users_in_distance_order(
+            None,
+            crate::relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+        )
+        .join("\n");
     contents.push('\n');
     std::fs::write(&temporary, contents)?;
     std::fs::rename(temporary, path)?;

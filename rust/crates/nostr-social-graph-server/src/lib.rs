@@ -1296,7 +1296,10 @@ async fn social_graph_binary(
 
 fn allowlist_text(graph: &SocialGraph, max_distance: Option<u32>) -> String {
     let mut body = String::new();
-    for pubkey in graph.users_in_distance_order(max_distance) {
+    for pubkey in graph.non_overmuted_users_in_distance_order(
+        max_distance,
+        relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+    ) {
         body.push_str(&pubkey);
         body.push('\n');
     }

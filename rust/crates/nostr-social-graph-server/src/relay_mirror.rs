@@ -158,12 +158,14 @@ impl RelayMirrorConfig {
     }
 }
 
+pub const DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD: f64 = 1.0;
+
 pub fn allowed_pubkeys_from_graph(
     graph: &SocialGraph,
     max_distance: Option<u32>,
 ) -> BTreeSet<String> {
     graph
-        .users_in_distance_order(max_distance)
+        .non_overmuted_users_in_distance_order(max_distance, DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD)
         .into_iter()
         .collect()
 }

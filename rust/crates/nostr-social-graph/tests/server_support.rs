@@ -46,6 +46,66 @@ fn users_are_returned_in_distance_order() {
 }
 
 #[test]
+fn non_overmuted_users_in_distance_order_excludes_overmuted_and_unconnected_users() {
+    const UNCONNECTED: &str = "fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321";
+
+    let mut graph = SocialGraph::new(ADAM);
+    graph.handle_event(
+        &event(ADAM, 3, 1_000, vec![FIATJAF, SNOWDEN, BOB, DIANA]),
+        true,
+        1.0,
+    );
+    graph.handle_event(&event(ADAM, 10_000, 1_001, vec![DIANA]), true, 1.0);
+    graph.handle_event(&event(FIATJAF, 3, 1_002, vec![SIRIUS, CHARLIE]), true, 1.0);
+    graph.handle_event(
+        &event(SNOWDEN, 10_000, 1_003, vec![SIRIUS, CHARLIE]),
+        true,
+        1.0,
+    );
+    graph.handle_event(
+        &event(BOB, 10_000, 1_004, vec![CHARLIE, UNCONNECTED]),
+        true,
+        1.0,
+    );
+
+    assert!(graph.is_overmuted(DIANA, 1.0));
+    assert!(graph.is_overmuted(CHARLIE, 1.0));
+    assert!(!graph.is_overmuted(SIRIUS, 1.0));
+
+    assert_eq!(
+        graph.users_in_distance_order(None),
+        vec![
+            ADAM.to_string(),
+            FIATJAF.to_string(),
+            SNOWDEN.to_string(),
+            BOB.to_string(),
+            DIANA.to_string(),
+            SIRIUS.to_string(),
+            CHARLIE.to_string(),
+        ]
+    );
+    assert_eq!(
+        graph.non_overmuted_users_in_distance_order(Some(1), 1.0),
+        vec![
+            ADAM.to_string(),
+            FIATJAF.to_string(),
+            SNOWDEN.to_string(),
+            BOB.to_string(),
+        ]
+    );
+    assert_eq!(
+        graph.non_overmuted_users_in_distance_order(None, 1.0),
+        vec![
+            ADAM.to_string(),
+            FIATJAF.to_string(),
+            SNOWDEN.to_string(),
+            BOB.to_string(),
+            SIRIUS.to_string(),
+        ]
+    );
+}
+
+#[test]
 fn cleanup_removes_muted_users_without_followers() {
     let mut graph = SocialGraph::new(ADAM);
     graph.handle_event(&event(ADAM, 3, 1_000, vec![FIATJAF]), true, 1.0);
