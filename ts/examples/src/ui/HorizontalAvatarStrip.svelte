@@ -84,6 +84,7 @@
 
   let items = $state<RelationUserItem[]>([]);
   let hasMore = $state(false);
+  let loadedResetKey = $state("");
   let loading = $state(false);
   let hovered = $state<RelationUserItem | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
@@ -94,6 +95,24 @@
   let genVal = 0;
   let lastLoadedResetKey = "";
   let pubKeyIndex = new Map<string, number>();
+
+  // Synchronously read cached first page before $effect commits so prefetched or previously
+  // visited profiles render their avatar strips on Frame 0 with zero empty-strip pop-in.
+  const syncCachedPage = $derived(
+    ready && totalCount > 0 && loadedResetKey !== resetKey ? getCachedFirstPage?.() : undefined
+  );
+  const visibleItems = $derived(
+    loadedResetKey === resetKey
+      ? items
+      : syncCachedPage
+        ? dedupeItems([], syncCachedPage.items)
+        : []
+  );
+  const visibleHasMore = $derived(
+    loadedResetKey === resetKey
+      ? hasMore
+      : Boolean(syncCachedPage && syncCachedPage.hasMore && syncCachedPage.items.length > 0)
+  );
 
   function dedupeItems(base: RelationUserItem[], incoming: RelationUserItem[]): RelationUserItem[] {
     const seen = new Set<string>();
@@ -123,7 +142,7 @@
     pubKeyIndex = idxMap;
   });
 
-  async function loadMore(reset = false) {
+  async function loadMore(reset = false, targetResetKey = lastLoadedResetKey) {
     if (!ready) return;
     if (!reset && (loadingFlag || !hasMoreFlag)) return;
     const myGen = reset ? ++genVal : genVal;
@@ -140,6 +159,9 @@
       hasMoreFlag = nextHasMore;
       hasMore = nextHasMore;
       items = reset ? dedupeItems([], page.items) : dedupeItems(items, page.items);
+      if (reset) {
+        loadedResetKey = targetResetKey;
+      }
     } catch (err) {
       console.warn("Failed to load avatar strip page:", err);
       if (myGen === genVal && !reset) {
@@ -165,6 +187,7 @@
       offsetVal = 0;
       hasMoreFlag = false;
       lastLoadedResetKey = "";
+      loadedResetKey = "";
       hovered = null;
       items = [];
       hasMore = false;
@@ -188,12 +211,13 @@
       hasMoreFlag = cached.hasMore && cached.items.length > 0;
       items = dedupeItems([], cached.items);
       hasMore = hasMoreFlag;
+      loadedResetKey = rk;
       return;
     }
     offsetVal = 0;
     hasMoreFlag = false;
     untrack(() => {
-      void loadMore(true);
+      void loadMore(true, rk);
     });
   });
 
@@ -264,7 +288,7 @@
       }}
       class={stripClassName}
     >
-      {#each items as user (user.pubKey)}
+      {#each visibleItems as user (user.pubKey)}
         {@const appPath = `/${encodeNpub(user.pubKey)}`}
         {@const isActive =
           normalizedSelected !== undefined && user.pubKey.toLowerCase() === normalizedSelected}
@@ -274,12 +298,13 @@
           title={tileTitle(user, includeBioInTitle)}
           onmouseenter={() => {
             hovered = user;
-            graphClient.prefetchProfileSummary(user.pubKey);
+            graphClient.prefetchProfileCard(user.pubKey);
           }}
           onfocus={() => {
             hovered = user;
-            graphClient.prefetchProfileSummary(user.pubKey);
+            graphClient.prefetchProfileCard(user.pubKey);
           }}
+          onpointerdown={() => graphClient.prefetchProfileCard(user.pubKey)}
           class={`relative shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
             isActive ? "ring-2 ring-violet-400 ring-offset-1 ring-offset-[#0d1220]" : ""
           }`}
@@ -305,20 +330,22 @@
           {/if}
         </a>
       {/each}
-      {#if hasMore}
+      {#if visibleHasMore}
         <div
           use:infiniteScrollSentinel={{
             root: scrollEl,
-            enabled: totalCount > 0 && hasMore,
+            enabled: totalCount > 0 && visibleHasMore,
             axis: "horizontal",
             prefetchPx: 160,
-            recheckKey: `${items.length}:${loading ? 1 : 0}`,
+            recheckKey: `${visibleItems.length}:${loading ? 1 : 0}`,
             onLoadMore: () => void loadMore(false),
           }}
           class="shrink-0 w-6 h-8 flex items-center justify-center"
         >
           {#if loading}
-            <span class="loading-spinner loading-xs text-slate-400"></span>
+            <span class="delayed-loading inline-flex">
+              <span class="loading-spinner loading-xs text-slate-400"></span>
+            </span>
           {/if}
         </div>
       {/if}

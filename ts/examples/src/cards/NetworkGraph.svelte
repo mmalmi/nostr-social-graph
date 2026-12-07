@@ -210,7 +210,7 @@
         const d = graphData;
         if (!d || !d.pubKeys[index]) return;
         const pk = d.pubKeys[index];
-        graphClient.prefetchProfileSummary(pk);
+        graphClient.prefetchProfileCard(pk);
         const alreadyChecked =
           d.profileChecked?.[index] === 1 || graphClient.isProfileRecentlyChecked(pk);
         if (
@@ -759,6 +759,18 @@
               }
             },
             onStats: (stats) => {
+              const prev = untrack(() => liveStats);
+              if (
+                prev &&
+                prev.mode === stats.mode &&
+                prev.connectedRelays === stats.connectedRelays &&
+                prev.totalRelays === stats.totalRelays &&
+                prev.peerCount === stats.peerCount &&
+                prev.totalMatched === stats.totalMatched &&
+                prev.p2pMatched === stats.p2pMatched
+              ) {
+                return;
+              }
               liveStats = stats;
             },
           });
@@ -1258,13 +1270,13 @@
 
 <div class="relative h-full w-full overflow-hidden bg-[#090b13] text-slate-100 select-none">
   <!-- Full-viewport interactive WebGL + Canvas2D overlay -->
-  <div bind:this={containerEl} class="absolute inset-0">
+  <div bind:this={containerEl} class="absolute inset-0 isolate [contain:strict]">
     <canvas bind:this={glCanvasEl} class="absolute inset-0 block w-full h-full"></canvas>
     <canvas bind:this={labelCanvasEl} class="absolute inset-0 block w-full h-full touch-none"></canvas>
   </div>
 
   <!-- Floating Google-Maps / Iris-Maps style Top Bar (1-row desktop, 2-row mobile) -->
-  <div class="pointer-events-none absolute top-0 inset-x-0 z-40 pt-[max(0.65rem,env(safe-area-inset-top))] md:pt-3.5 px-3 md:px-4">
+  <div class="pointer-events-none absolute top-0 inset-x-0 z-40 pt-[max(0.65rem,env(safe-area-inset-top))] md:pt-3.5 px-3 md:px-4 [contain:layout_style] will-change-transform [transform:translateZ(0)]">
     <div class="flex flex-wrap md:flex-nowrap items-center gap-x-2 gap-y-2 md:gap-2.5">
       <div class="order-1 flex-1 min-w-0 md:flex-none md:w-[320px] xl:w-[348px] md:shrink-0">
         {@render headerLeft?.()}
@@ -1275,7 +1287,7 @@
       <div
         use:horizontalWheelScroll={{ active: true, fadePx: 28 }}
         data-testid="graph-control-chips"
-        class="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5"
+        class="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 [contain:layout_style]"
       >
         <GlassSelect
           ariaLabel="Follow distance limit"
@@ -1549,7 +1561,7 @@
   <div
     class={`${hideOnMobileSheet} pointer-events-none absolute bottom-2.5 left-3 md:left-4 right-3 md:right-4 z-10 items-center justify-between gap-2 text-[11px] text-slate-400`}
   >
-    <div class="glass-control border border-slate-700/55 px-2.5 py-1 rounded-full truncate">
+    <div class="glass-control border border-slate-700/55 px-2.5 py-1 rounded-full truncate tabular-nums [contain:layout_style]">
       {meta.nodeCount.toLocaleString()} stars · {formatCompact(meta.edgeCount)} links{#if colorMode === "clusters" && clusterCount > 1}{" · "}{clusterCount} clusters{/if}{#if liveActive && liveStats}{#if liveStats.connectedRelays > 0}{" · "}{liveStats.connectedRelays} relays{/if}{#if liveStats.peerCount > 0}{" · "}{liveStats.peerCount} P2P{/if}{#if liveStats.totalMatched > 0}{" · "}{liveStats.totalMatched} live{/if}{/if}{#if fps > 0}{" · "}{fps} fps{/if}
     </div>
     {#if is3D && flyMode3D && pointerLocked}

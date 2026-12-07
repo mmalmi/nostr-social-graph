@@ -158,8 +158,8 @@
             !liveActive
               ? "bg-slate-500"
               : liveConnected
-                ? "bg-emerald-400 animate-pulse"
-                : "bg-amber-400 animate-pulse"
+                ? "bg-emerald-400"
+                : "bg-amber-400"
           }`}
         ></span>
         <span class={liveEnabled ? "text-slate-100" : "text-slate-400"}>Live</span>

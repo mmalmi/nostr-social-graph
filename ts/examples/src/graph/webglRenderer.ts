@@ -1594,6 +1594,7 @@ export class NetworkGraphRenderer {
   private startTime = performance.now();
   private fpsFrames = 0;
   private fpsLastCheck = performance.now();
+  private lastReportedFps = -1;
   private destroyed = false;
   private webglDirty = true;
   private gpuBuffersDirty = false;
@@ -1640,9 +1641,8 @@ export class NetworkGraphRenderer {
     try {
       const gl = this.glCanvas.getContext("webgl", {
         antialias: true,
-        alpha: true,
+        alpha: false,
         powerPreference: "high-performance",
-        premultipliedAlpha: true,
       });
       if (!gl) return;
       this.gl = gl;
@@ -6424,7 +6424,10 @@ export class NetworkGraphRenderer {
         const fps = Math.round((this.fpsFrames * 1000) / (now - this.fpsLastCheck));
         this.fpsFrames = 0;
         this.fpsLastCheck = now;
-        this.callbacks.onFps?.(fps);
+        if (fps !== this.lastReportedFps) {
+          this.lastReportedFps = fps;
+          this.callbacks.onFps?.(fps);
+        }
       }
     };
     this.rafId = requestAnimationFrame(frame);
@@ -6625,6 +6628,9 @@ export class NetworkGraphRenderer {
       const avEntry = lblBox ? null : this.pickAvatarEntry(px, py);
       this.downHitIndex = lblBox ? lblBox.idx : avEntry ? avEntry.idx : -1;
       this.downHitLiveEvent = lblBox?.liveOverlay?.eventContext ?? avEntry?.eventContext;
+      if (this.downHitIndex >= 0) {
+        this.callbacks.onHoverNode?.(this.downHitIndex, px, py, -1, "");
+      }
       this.autoRotate = false;
       this.animatingCamera = false;
       el.setPointerCapture(e.pointerId);

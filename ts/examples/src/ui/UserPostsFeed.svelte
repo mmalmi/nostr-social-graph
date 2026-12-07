@@ -1205,7 +1205,7 @@
   </div>
 
   {#if initialLoading}
-    <div class="flex flex-col gap-2">
+    <div data-testid="profile-posts-loading" class="delayed-loading flex flex-col gap-2 min-h-[160px]" role="status">
       <div class="rounded-xl glass-card p-3 flex flex-col gap-2">
         <div class="h-2.5 w-24 rounded bg-slate-700/50 animate-pulse"></div>
         <div class="h-3 w-full rounded bg-slate-700/40 animate-pulse"></div>
@@ -1296,7 +1296,7 @@
           class="py-1.5 text-center text-[11px] text-slate-500"
         >
           {#if isStreamLoading}
-            Loading older…
+            <span class="delayed-loading">Loading older…</span>
           {:else if autoFetchPaused}
             <button
               type="button"

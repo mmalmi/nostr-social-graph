@@ -19,6 +19,10 @@
   import type { MediaModalItem } from "../utils/mediaModal";
   import type { FocusedPostRequest } from "../utils/noteEngagementCache";
   import { parseNoteContent } from "../utils/noteParser";
+  import {
+    areExploreBucketsEqual,
+    areProfileSummariesEqual,
+  } from "../utils/profileStability";
   import { settingsStore } from "../utils/settings";
   import { appSettings } from "../utils/stores";
   import { graphClient } from "../worker/graphClient";
@@ -113,7 +117,9 @@
   let aboutExpanded = $state(false);
   let aboutOverflows = $state(false);
   let shuffleSeed = $state(0);
-  let followingShuffleSeed = $state(randomNonZeroSeed());
+  let followingShuffleSeed = $state(
+    untrack(() => graphClient.getDefaultFollowingSeed(pubKey.toLowerCase()))
+  );
   let moreDegreesExpanded = $state(false);
   let lastResetPubKey = untrack(() => pubKey.toLowerCase());
   let lastResetCurrentUser = untrack(() => currentUser.toLowerCase());
@@ -167,6 +173,22 @@
   const missingFollows = $derived(summaryMatchesUser && activeSummary!.followingCount === 0);
   const isViewingAsUser = $derived(cardPubKey === normalizedCurrentUser);
 
+  // Synchronously consult main-thread graph hints (visual subgraph / strips / search / cached summary)
+  // so distance badges, checkmarks, View-as state, and Connections counts render on Frame 0.
+  const knownGraphHint = $derived(ready ? graphClient.getKnownGraphHint(cardPubKey) : undefined);
+  const effectiveDistance = $derived(
+    displaySummary?.distance ?? knownGraphHint?.distance ?? (isViewingAsUser ? 0 : undefined)
+  );
+  const effectiveFollowedByFriendsCount = $derived(
+    displaySummary?.followedByFriendsCount ?? knownGraphHint?.followedByFriendsCount ?? 0
+  );
+  const effectiveFollowingCount = $derived(
+    displaySummary?.followingCount ?? knownGraphHint?.followingCount
+  );
+  const effectiveFollowerCount = $derived(
+    displaySummary?.followerCount ?? knownGraphHint?.followerCount
+  );
+
   // Synchronously merge best-known main-thread profile (live kind 0 > worker summary > cached strip/graph/search)
   // so avatar, name, about, and website render on Frame 0 with zero placeholder flash.
   const knownProfile = $derived(graphClient.getKnownProfile(cardPubKey));
@@ -208,7 +230,7 @@
     copied = false;
     aboutExpanded = false;
     shuffleSeed = 0;
-    followingShuffleSeed = randomNonZeroSeed(untrack(() => followingShuffleSeed));
+    followingShuffleSeed = graphClient.getDefaultFollowingSeed(pk);
     moreDegreesExpanded = false;
     mediaModal = null;
     zapTarget = null;
@@ -245,13 +267,19 @@
     let cancelled = false;
     const cached = graphClient.getCachedExploreSummary();
     if (cached) {
-      distanceState = { root, buckets: cached };
+      const prev = untrack(() => distanceState);
+      if (prev?.root !== root || !areExploreBucketsEqual(prev.buckets, cached)) {
+        distanceState = { root, buckets: cached };
+      }
     }
     graphClient
       .getExploreSummary(0, false)
       .then((buckets) => {
         if (!cancelled) {
-          distanceState = { root, buckets };
+          const prev = untrack(() => distanceState);
+          if (prev?.root !== root || !areExploreBucketsEqual(prev.buckets, buckets)) {
+            distanceState = { root, buckets };
+          }
         }
       })
       .catch((err) => console.warn("Failed to load follow distances:", err));
@@ -275,13 +303,15 @@
     const pk = normalizedPubKey;
     let cancelled = false;
     const cached = graphClient.getCachedProfileSummary(pk);
-    if (cached) {
+    if (cached && !areProfileSummariesEqual(untrack(() => summary), cached)) {
       summary = cached;
     }
     graphClient
       .getProfileSummary(pk)
       .then((res) => {
-        if (!cancelled) summary = res;
+        if (!cancelled && !areProfileSummariesEqual(untrack(() => summary), res)) {
+          summary = res;
+        }
       })
       .catch((err) => console.warn("Failed to load profile summary:", err));
     return () => {
@@ -378,7 +408,16 @@
     aboutOverflows = el.scrollHeight > el.clientHeight + 1 || raw.includes("\n");
   });
 
-  const hasFollows = $derived(displaySummary !== null && displaySummary.followingCount > 0);
+  const hasFollows = $derived(
+    effectiveFollowingCount !== undefined && effectiveFollowingCount > 0
+  );
+  const knownZeroFollows = $derived(
+    effectiveFollowingCount !== undefined && effectiveFollowingCount === 0
+  );
+  const canRenderConnectionsStrips = $derived(
+    displaySummary !== null ||
+      (effectiveFollowingCount !== undefined && effectiveFollowerCount !== undefined)
+  );
   const normalizedSignedIn = $derived(signedInPubKey?.toLowerCase() ?? null);
   const showFollowButton = $derived(
     Boolean(normalizedSignedIn && canWrite && onToggleFollow && cardPubKey !== normalizedSignedIn)
@@ -466,6 +505,7 @@
 
   // Distance-graph derived lists (for viewing-as root profile).
   const activeDistanceBuckets = $derived.by(() => {
+    void ready;
     void graphVersion;
     if (isViewingAsUser && distanceState?.root === normalizedCurrentUser) {
       return distanceState.buckets;
@@ -505,22 +545,22 @@
   );
 
   const canShuffle = $derived(
-    displaySummary !== null &&
-      (displaySummary.followingCount > 1 ||
-        displaySummary.followerCount > 1 ||
-        (showDistanceGraph && reachableDistanceBuckets!.some((b) => b.count > 1)) ||
-        ($appSettings.showMutes &&
-          (displaySummary.mutedCount > 1 || displaySummary.mutedByCount > 1)))
+    (effectiveFollowingCount ?? 0) > 1 ||
+      (effectiveFollowerCount ?? 0) > 1 ||
+      (showDistanceGraph && reachableDistanceBuckets!.some((b) => b.count > 1)) ||
+      (displaySummary !== null &&
+        $appSettings.showMutes &&
+        (displaySummary.mutedCount > 1 || displaySummary.mutedByCount > 1))
   );
 
   const feedAuthor = $derived(
-    displaySummary
+    displaySummary || knownGraphHint
       ? {
           name: headerName,
           nip05: headerNip05,
           picture: headerPicture,
-          distance: displaySummary.distance,
-          mutualCount: displaySummary.followedByFriendsCount,
+          distance: effectiveDistance,
+          mutualCount: effectiveFollowedByFriendsCount,
         }
       : undefined
   );
@@ -665,14 +705,14 @@
           name={headerName || undefined}
           nip05={headerNip05}
           picture={headerPicture}
-          distance={displaySummary?.distance}
-          followedByFriendsCount={displaySummary?.followedByFriendsCount}
+          distance={effectiveDistance}
+          followedByFriendsCount={effectiveFollowedByFriendsCount}
           lookupIfMissing={displaySummary !== null}
           loading="eager"
         />
       </button>
       <div class="min-w-0">
-        <div class="text-base sm:text-lg truncate">
+        <div class="text-base sm:text-lg truncate min-h-[28px] leading-7">
           {#if hasKnownIdentity || summaryMatchesUser}
             <UserName
               pubKey={cardPubKey}
@@ -685,7 +725,7 @@
             />
           {:else}
             <span
-              class="inline-block h-4 w-32 rounded bg-slate-800/75 align-middle"
+              class="delayed-loading inline-block h-4 w-32 rounded bg-slate-800/75 align-middle"
               aria-hidden="true"
             ></span>
           {/if}
@@ -734,12 +774,12 @@
               followHovered = false;
               onToggleFollow?.(cardPubKey, !isSignedInFollowing);
             }}
-            class={`inline-flex items-center justify-center gap-1.5 min-w-[92px] px-3.5 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer ${
+            class={`inline-flex items-center justify-center gap-1.5 min-w-[92px] px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${
               isSignedInFollowing
                 ? followHovered
                   ? "bg-rose-500/25 border-rose-400/60 text-rose-100"
-                  : "bg-slate-800/75 border-slate-500/70 text-slate-100"
-                : "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white"
+                  : "bg-slate-800/80 border-slate-500/70 text-slate-100"
+                : "bg-violet-500/35 hover:bg-violet-500/45 border-violet-400/60 text-white"
             }`}
           >
             {isSignedInFollowing ? (followHovered ? "Unfollow" : "Following") : "Follow"}
@@ -749,16 +789,19 @@
         {#if cardPubKey !== normalizedCurrentUser}
           <button
             type="button"
-            disabled={!hasFollows}
-            class={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold backdrop-blur-md transition-colors ${
-              hasFollows
+            disabled={knownZeroFollows}
+            aria-disabled={!hasFollows ? "true" : undefined}
+            class={`inline-flex items-center justify-center gap-1.5 min-w-[74px] px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors ${
+              !knownZeroFollows
                 ? showFollowButton
-                  ? "bg-slate-800/70 hover:bg-slate-700/80 border-slate-600/65 text-slate-100 cursor-pointer"
-                  : "bg-violet-500/30 hover:bg-violet-500/40 border-violet-400/60 text-white cursor-pointer"
+                  ? "bg-slate-800/80 hover:bg-slate-700/90 border-slate-600/65 text-slate-100 cursor-pointer"
+                  : "bg-violet-500/35 hover:bg-violet-500/45 border-violet-400/60 text-white cursor-pointer"
                 : "bg-slate-800/45 border-slate-700/55 text-slate-400 opacity-60 cursor-not-allowed"
             }`}
-            onclick={viewAsSelectedUser}
-            title={hasFollows
+            onclick={() => {
+              if (hasFollows) viewAsSelectedUser();
+            }}
+            title={!knownZeroFollows
               ? "View graph from this user's perspective (also refreshes follow list)"
               : "No follow list found for this user"}
           >
@@ -767,7 +810,7 @@
         {:else if !isDefaultRoot}
           <button
             type="button"
-            class="px-3 py-1.5 rounded-full bg-slate-800/65 hover:bg-slate-700/75 border border-slate-600/65 text-xs font-medium text-slate-200 backdrop-blur-md transition-colors cursor-pointer"
+            class="px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/65 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
             onclick={onResetToDefault}
           >
             Reset view
@@ -778,7 +821,7 @@
           href={`https://social.iris.to/${npub}`}
           data-testid="profile-open-iris-btn"
           title="Open profile on social.iris.to"
-          class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-full border border-slate-600/65 bg-slate-800/70 hover:bg-slate-700/80 text-xs font-semibold text-slate-100 backdrop-blur-md transition-colors"
+          class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-full border border-slate-600/65 bg-slate-800/80 hover:bg-slate-700/90 text-xs font-semibold text-slate-100 transition-colors"
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -851,32 +894,32 @@
       </div>
     </div>
 
-    {#if displaySummary}
-      <!-- Compact relationship & distance badges -->
-      {@const profileDistanceLabel = formatProfileDistanceLabel(
-        displaySummary.distance,
-        displaySummary.followedByFriendsCount,
-        viewingAsSignedIn
-      )}
-      <div class="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px] select-none">
+    <!-- Always reserve the 24px relationship & distance badge slot so Tip/Share/Copy never shift -->
+    <div class="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px] select-none">
+      {#if effectiveDistance !== undefined}
+        {@const profileDistanceLabel = formatProfileDistanceLabel(
+          effectiveDistance,
+          effectiveFollowedByFriendsCount,
+          viewingAsSignedIn
+        )}
         {#if profileDistanceLabel}
           <div
             data-testid="profile-distance-badge"
             class="inline-flex items-center gap-1.5 text-xs text-slate-200"
           >
             <Badge
-              distance={displaySummary.distance}
-              followedByFriendsCount={displaySummary.followedByFriendsCount}
+              distance={effectiveDistance}
+              followedByFriendsCount={effectiveFollowedByFriendsCount}
               size={15}
             />
             <span>{profileDistanceLabel}</span>
           </div>
-        {:else if displaySummary.distance < 1000}
+        {:else if effectiveDistance < 1000}
           <div
             data-testid="profile-distance-badge"
             class="px-2.5 py-0.5 rounded-full bg-slate-800/65 border border-slate-700/70 text-[11px] text-slate-200"
           >
-            Distance: <b class="text-white">{displaySummary.distance}°</b>
+            Distance: <b class="text-white">{effectiveDistance}°</b>
           </div>
         {:else}
           <div
@@ -886,15 +929,17 @@
             Outside follow graph
           </div>
         {/if}
+      {/if}
 
-        {#if !viewingAsSignedIn && normalizedSignedIn && cardPubKey !== normalizedSignedIn && isSignedInFollowing}
-          <div
-            class="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200"
-          >
-            → You follow
-          </div>
-        {/if}
+      {#if !viewingAsSignedIn && normalizedSignedIn && cardPubKey !== normalizedSignedIn && isSignedInFollowing}
+        <div
+          class="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200"
+        >
+          → You follow
+        </div>
+      {/if}
 
+      {#if displaySummary}
         {#if viewingAsSignedIn && displaySummary.pubKey !== normalizedCurrentUser && displaySummary.isFollowingRoot}
           <div
             class="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] font-medium text-amber-200"
@@ -933,8 +978,8 @@
             </div>
           {/if}
         {/if}
-      </div>
-    {/if}
+      {/if}
+    </div>
 
     <div class="flex flex-wrap items-center gap-2 select-none">
       <button
@@ -1054,112 +1099,123 @@
       </button>
     </div>
 
-    {#if displaySummary}
-      <!-- Connections / Graph by follow distance strips with unified Shuffle -->
-      <div class="flex flex-col gap-2.5 pt-1.5 border-t border-slate-800/75 select-none">
-        <div class="flex items-center justify-between gap-2 min-h-[22px]">
-          <span class="uppercase text-[11px] text-slate-400 font-semibold tracking-wider">
-            {isViewingAsUser ? "Graph by follow distance" : "Connections"}
-          </span>
-          {#if canShuffle}
-            <button
-              type="button"
-              data-testid="profile-shuffle-btn"
-              onclick={handleShuffle}
-              title="Shuffle lists"
-              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
+    <!-- Connections / Graph by follow distance strips with unified Shuffle (constant outer frame) -->
+    <div class="flex flex-col gap-2.5 pt-1.5 border-t border-slate-800/75 select-none">
+      <div class="flex items-center justify-between gap-2 min-h-[22px]">
+        <span class="uppercase text-[11px] text-slate-400 font-semibold tracking-wider">
+          {isViewingAsUser ? "Graph by follow distance" : "Connections"}
+        </span>
+        {#if canShuffle}
+          <button
+            type="button"
+            data-testid="profile-shuffle-btn"
+            onclick={handleShuffle}
+            title="Shuffle lists"
+            class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/65 hover:bg-slate-700/80 border border-slate-600/50 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              class="w-3 h-3 opacity-85 shrink-0"
+              aria-hidden="true"
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                class="w-3 h-3 opacity-85 shrink-0"
-                aria-hidden="true"
-              >
-                <path
-                  d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"
-                />
-              </svg>
-              <span>Shuffle</span>
-            </button>
-          {/if}
-        </div>
+              <path
+                d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"
+              />
+            </svg>
+            <span>Shuffle</span>
+          </button>
+        {/if}
+      </div>
 
-        {#if showDistanceGraph}
-          <div data-testid="profile-distance-section" class="flex flex-col gap-2.5">
-            {#each primaryDistanceBuckets as b (b.andAbove ? `${b.distance}+` : b.distance)}
+      {#if showDistanceGraph}
+        <div data-testid="profile-distance-section" class="flex flex-col gap-2.5">
+          {#each primaryDistanceBuckets as b (b.andAbove ? `${b.distance}+` : b.distance)}
+            <DistanceAvatarStrip
+              distance={b.distance}
+              andAbove={b.andAbove}
+              count={b.count}
+              pubKey={cardPubKey}
+              {layoutVersion}
+              shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
+              {ready}
+            />
+          {/each}
+          {#if moreDegreesExpanded}
+            {#each extraDistanceBuckets as b (b.andAbove ? `${b.distance}+` : b.distance)}
               <DistanceAvatarStrip
                 distance={b.distance}
                 andAbove={b.andAbove}
                 count={b.count}
-                pubKey={displaySummary.pubKey}
+                pubKey={cardPubKey}
                 {layoutVersion}
                 shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
                 {ready}
               />
             {/each}
-            {#if moreDegreesExpanded}
-              {#each extraDistanceBuckets as b (b.andAbove ? `${b.distance}+` : b.distance)}
-                <DistanceAvatarStrip
-                  distance={b.distance}
-                  andAbove={b.andAbove}
-                  count={b.count}
-                  pubKey={displaySummary.pubKey}
-                  {layoutVersion}
-                  shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
-                  {ready}
-                />
-              {/each}
-            {/if}
-            {#if extraDistanceBuckets.length > 0}
-              <button
-                type="button"
-                data-testid="profile-more-degrees-toggle"
-                aria-expanded={moreDegreesExpanded}
-                onclick={() => {
-                  moreDegreesExpanded = !moreDegreesExpanded;
-                }}
-                class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-800/45 hover:bg-slate-800/75 border border-slate-700/50 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
-              >
-                <span class="font-medium">
-                  {moreDegreesExpanded
-                    ? "Show fewer degrees"
-                    : `More degrees (${extraDegreesRange})`}
-                </span>
-                <span class="inline-flex items-center gap-1.5 text-slate-400 tabular-nums shrink-0">
-                  {#if !moreDegreesExpanded}
-                    <span>{extraDegreesCount.toLocaleString()}</span>
-                  {/if}
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    class={`w-3.5 h-3.5 transition-transform duration-150 ${
-                      moreDegreesExpanded ? "rotate-180" : ""
-                    }`}
-                    aria-hidden="true"
-                  >
-                    <path
-                      fill-rule="evenodd"
-                      d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-                      clip-rule="evenodd"
-                    />
-                  </svg>
-                </span>
-              </button>
-            {/if}
+          {/if}
+          {#if extraDistanceBuckets.length > 0}
+            <button
+              type="button"
+              data-testid="profile-more-degrees-toggle"
+              aria-expanded={moreDegreesExpanded}
+              onclick={() => {
+                moreDegreesExpanded = !moreDegreesExpanded;
+              }}
+              class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-800/45 hover:bg-slate-800/75 border border-slate-700/50 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
+            >
+              <span class="font-medium">
+                {moreDegreesExpanded
+                  ? "Show fewer degrees"
+                  : `More degrees (${extraDegreesRange})`}
+              </span>
+              <span class="inline-flex items-center gap-1.5 text-slate-400 tabular-nums shrink-0">
+                {#if !moreDegreesExpanded}
+                  <span>{extraDegreesCount.toLocaleString()}</span>
+                {/if}
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  class={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    moreDegreesExpanded ? "rotate-180" : ""
+                  }`}
+                  aria-hidden="true"
+                >
+                  <path
+                    fill-rule="evenodd"
+                    d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                    clip-rule="evenodd"
+                  />
+                </svg>
+              </span>
+            </button>
+          {/if}
+        </div>
+      {:else if canRenderConnectionsStrips && !isViewingAsUser}
+        <FollowAvatarStrip
+          testId="profile-following-strip"
+          pubKey={cardPubKey}
+          relation="following"
+          label="Following"
+          totalCount={effectiveFollowingCount ?? 0}
+          {layoutVersion}
+          shuffleSeed={followingShuffleSeed}
+          {ready}
+        />
+      {:else if !isViewingAsUser}
+        <div
+          data-testid="profile-connections-loading"
+          class="flex flex-col gap-2.5 min-h-[154px]"
+          aria-hidden="true"
+        >
+          <div class="delayed-loading flex flex-col gap-2.5">
+            <div class="skeleton h-[72px] w-full rounded-xl"></div>
+            <div class="skeleton h-[72px] w-full rounded-xl"></div>
           </div>
-        {:else}
-          <FollowAvatarStrip
-            testId="profile-following-strip"
-            pubKey={displaySummary.pubKey}
-            relation="following"
-            label="Following"
-            totalCount={displaySummary.followingCount}
-            {layoutVersion}
-            shuffleSeed={followingShuffleSeed}
-            {ready}
-          />
-        {/if}
+        </div>
+      {/if}
 
+      {#if canRenderConnectionsStrips}
         <div
           class={showDistanceGraph
             ? "flex flex-col gap-2.5 pt-2.5 border-t border-slate-800/70"
@@ -1167,15 +1223,15 @@
         >
           <FollowAvatarStrip
             testId="profile-followers-strip"
-            pubKey={displaySummary.pubKey}
+            pubKey={cardPubKey}
             relation="followers"
             label="Known followers"
-            totalCount={displaySummary.followerCount}
+            totalCount={effectiveFollowerCount ?? 0}
             {layoutVersion}
             {shuffleSeed}
             {ready}
           />
-          {#if $appSettings.showMutes}
+          {#if displaySummary && $appSettings.showMutes}
             <FollowAvatarStrip
               testId="profile-mute-list-strip"
               pubKey={displaySummary.pubKey}
@@ -1198,17 +1254,24 @@
             />
           {/if}
         </div>
-      </div>
-    {:else}
-      <div class="flex flex-col gap-3 min-h-[168px]">
-        <div class="flex gap-2">
-          <div class="skeleton h-6 w-28 rounded-full"></div>
-          <div class="skeleton h-6 w-36 rounded-full"></div>
+      {:else if isViewingAsUser && showDistanceGraph}
+        <div
+          class="flex flex-col gap-2.5 pt-2.5 border-t border-slate-800/70 min-h-[82px]"
+          aria-hidden="true"
+        ></div>
+      {:else if isViewingAsUser && !showDistanceGraph}
+        <div
+          data-testid="profile-connections-loading"
+          class="flex flex-col gap-2.5 min-h-[154px]"
+          aria-hidden="true"
+        >
+          <div class="delayed-loading flex flex-col gap-2.5">
+            <div class="skeleton h-[72px] w-full rounded-xl"></div>
+            <div class="skeleton h-[72px] w-full rounded-xl"></div>
+          </div>
         </div>
-        <div class="skeleton h-12 w-full rounded-xl"></div>
-        <div class="skeleton h-12 w-full rounded-xl"></div>
-      </div>
-    {/if}
+      {/if}
+    </div>
 
     <UserPostsFeed
       pubKey={cardPubKey}

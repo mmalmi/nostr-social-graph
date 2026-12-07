@@ -28,6 +28,7 @@
     type CardRoute,
   } from "./utils/cardRouteStack";
   import { resolveDisplayName } from "./utils/coolName";
+  import { areProfileSummariesEqual } from "./utils/profileStability";
   import {
     emitLocalListAction,
     emitLocalPostedNote,
@@ -429,17 +430,23 @@
     }
   });
 
-  // Load top-right root profile summary.
+  // Load top-right root profile summary (without churning object references on unrelated live updates).
   $effect(() => {
     const _v = statusVersion;
     void _v;
     if (!statusReady) return;
     const rootPk = normalizedViewAs;
     let cancelled = false;
+    const cached = graphClient.getCachedProfileSummary(rootPk);
+    if (cached && !areProfileSummariesEqual(untrack(() => rootProfile), cached)) {
+      rootProfile = cached;
+    }
     graphClient
       .getProfileSummary(rootPk)
       .then((res) => {
-        if (!cancelled) rootProfile = res;
+        if (!cancelled && !areProfileSummariesEqual(untrack(() => rootProfile), res)) {
+          rootProfile = res;
+        }
       })
       .catch(() => {});
     return () => {
@@ -1276,6 +1283,7 @@
           <button
             type="button"
             data-testid="topbar-account-btn"
+            onpointerdown={() => graphClient.prefetchProfileCard(signedInAccount.pubkey)}
             onclick={() => toggleProfileCard(signedInAccount.pubkey)}
             class={`pointer-events-auto inline-flex items-center gap-2 h-10 md:h-11 px-1.5 md:pl-1.5 md:pr-3 rounded-full border transition-colors cursor-pointer text-left select-none ${
               panelMode === "card" && selectedUser === signedInAccount.pubkey
@@ -1315,6 +1323,7 @@
           <button
             type="button"
             data-testid="topbar-account-btn"
+            onpointerdown={() => graphClient.prefetchProfileCard(signedInAccount.pubkey)}
             onclick={() => toggleProfileCard(signedInAccount.pubkey)}
             aria-expanded={panelMode === "card" && selectedUser === signedInAccount.pubkey}
             class={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-3 transition-colors cursor-pointer text-left select-none ${
@@ -1359,6 +1368,7 @@
           <button
             type="button"
             data-testid="topbar-viewing-as-toggle"
+            onpointerdown={() => graphClient.prefetchProfileCard(normalizedViewAs)}
             onclick={() => toggleProfileCard(normalizedViewAs)}
             aria-expanded={panelMode === "card" && selectedUser === normalizedViewAs}
             class={`pointer-events-auto flex items-center gap-2 h-10 md:h-11 rounded-full border px-1.5 md:pl-1.5 md:pr-3 transition-colors cursor-pointer text-left select-none ${
@@ -1414,7 +1424,7 @@
           : MENU_PAGE_TITLES[menuPage]}
       data-sheet-detent={sheetClosing ? "closed" : sheetExpanded ? "full" : "half"}
       style={mobileSheetStyleAttr}
-      class={`fixed z-30 flex flex-col glass-panel overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)] ${
+      class={`fixed z-30 flex flex-col glass-panel overflow-hidden inset-x-0 bottom-0 rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)] will-change-transform md:will-change-auto ${
         sheetDragging ? "select-none" : ""
       } ${
         panelMode === "card"

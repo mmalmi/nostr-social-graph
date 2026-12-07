@@ -214,8 +214,9 @@
           }`}
           onmouseenter={() => {
             setHoveredGraphUser(result.pubKey);
-            graphClient.prefetchProfileSummary(result.pubKey);
+            graphClient.prefetchProfileCard(result.pubKey);
           }}
+          onpointerdown={() => graphClient.prefetchProfileCard(result.pubKey)}
           onmouseleave={() => clearHoveredGraphUser(result.pubKey)}
           onclick={() => handleSelect(result.pubKey)}
         >

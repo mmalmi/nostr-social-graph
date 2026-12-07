@@ -3,6 +3,7 @@ import mobileGraphUrl from "../../../data/socialGraph.bin?url";
 import profileDataUrl from "../../../data/profileData.json?url";
 import expandedMeta from "../utils/expandedGraphMeta.json";
 import { settingsStore } from "../utils/settings";
+import { deriveExploreBucketsFromSizeByDistance } from "../utils/profileStability";
 import type {
   ApplyEventsDiffResult,
   ExploreBucket,
@@ -26,6 +27,17 @@ export const DEFAULT_SOCIAL_GRAPH_ROOT = expandedMeta.root;
 type Listener = (status: GraphStatusSnapshot) => void;
 type ProfileListener = (profile: ProfileEntry) => void;
 
+export interface KnownGraphHint {
+  distance?: number;
+  followedByFriendsCount?: number;
+  followingCount?: number;
+  followerCount?: number;
+}
+
+function randomNonZeroSeed(): number {
+  return ((Math.random() * 0xffffffff) >>> 0) || 1;
+}
+
 class GraphWorkerClient {
   private worker: Worker;
   private nextId = 1;
@@ -43,11 +55,19 @@ class GraphWorkerClient {
     names: string[];
     nip05s: string[];
     pictures: (string | undefined)[];
+    distances: Uint8Array;
+    followingCounts: Uint32Array;
+    followerCounts: Uint32Array;
+    mutualFriendCounts: Uint32Array;
   } | null = null;
+  private graphHints = new Map<string, KnownGraphHint>();
+  private defaultFollowingSeeds = new Map<string, number>();
   private summaryCache = new Map<string, ProfileSummary>();
   private inFlightSummaries = new Map<string, Promise<ProfileSummary>>();
   private firstRelationsCache = new Map<string, RelationsPage>();
+  private inFlightRelations = new Set<string>();
   private firstDistancePageCache = new Map<string, RelationsPage>();
+  private inFlightDistancePages = new Set<string>();
   private exploreSummaryCache: ExploreBucket[] | null = null;
   private socialGraphMemberCache = new Map<string, boolean>();
   private cacheKeyPrefix = "";
@@ -95,10 +115,13 @@ class GraphWorkerClient {
         }
         if (nextLayoutPrefix !== this.layoutCacheKeyPrefix) {
           this.layoutCacheKeyPrefix = nextLayoutPrefix;
+          this.graphHints.clear();
           this.summaryCache.clear();
           this.inFlightSummaries.clear();
           this.firstRelationsCache.clear();
+          this.inFlightRelations.clear();
           this.firstDistancePageCache.clear();
+          this.inFlightDistancePages.clear();
           this.exploreSummaryCache = null;
         }
         this.currentStatus = msg.status;
@@ -148,6 +171,83 @@ class GraphWorkerClient {
       if (oldest !== undefined) this.knownProfiles.delete(oldest);
     }
     this.knownProfiles.set(pk, merged);
+  }
+
+  private rememberGraphHint(pubKey: string, hint: KnownGraphHint): void {
+    const pk = pubKey?.toLowerCase();
+    if (!pk || !this.layoutCacheKeyPrefix) return;
+    const prev = this.graphHints.get(pk);
+    const merged: KnownGraphHint = {
+      distance: hint.distance ?? prev?.distance,
+      followedByFriendsCount: hint.followedByFriendsCount ?? prev?.followedByFriendsCount,
+      followingCount: hint.followingCount ?? prev?.followingCount,
+      followerCount: hint.followerCount ?? prev?.followerCount,
+    };
+    if (!prev && this.graphHints.size >= 16_000) {
+      const oldest = this.graphHints.keys().next().value;
+      if (oldest !== undefined) this.graphHints.delete(oldest);
+    }
+    this.graphHints.set(pk, merged);
+  }
+
+  /**
+   * Synchronous best-known graph relationship hints (distance, mutual count, follow/follower counts)
+   * collected from cached summaries, strips, search hits, and the active visual subgraph so
+   * ProfileCard renders distance badges and button states on Frame 0 without layout shift.
+   */
+  getKnownGraphHint(pubKey: string): KnownGraphHint | undefined {
+    const pk = pubKey.toLowerCase();
+    const cachedSummary = this.getCachedProfileSummary(pk);
+    if (cachedSummary) {
+      return {
+        distance: cachedSummary.distance,
+        followedByFriendsCount: cachedSummary.followedByFriendsCount,
+        followingCount: cachedSummary.followingCount,
+        followerCount: cachedSummary.followerCount,
+      };
+    }
+    const hint = this.graphHints.get(pk);
+    const vsp = this.visualSubgraphProfiles;
+    const idx = vsp?.indexByPubKey.get(pk);
+    if (idx === undefined && !hint) return undefined;
+    if (idx === undefined) return hint;
+    const vgDist = vsp!.distances[idx];
+    const vgMutual = vsp!.mutualFriendCounts[idx];
+    const vgFollowing = vsp!.followingCounts[idx];
+    const vgFollower = vsp!.followerCounts[idx];
+    if (!hint) {
+      return {
+        distance: vgDist,
+        followedByFriendsCount: vgMutual,
+        followingCount: vgFollowing,
+        followerCount: vgFollower,
+      };
+    }
+    return {
+      distance: hint.distance ?? vgDist,
+      followedByFriendsCount: hint.followedByFriendsCount ?? vgMutual,
+      followingCount: hint.followingCount ?? vgFollowing,
+      followerCount: hint.followerCount ?? vgFollower,
+    };
+  }
+
+  /**
+   * Per-session random shuffle seed for a user's initial Following strip so pointerdown/hover
+   * prefetching warms the exact first page that ProfileCard will request on mount while still
+   * shuffling freshly across sessions.
+   */
+  getDefaultFollowingSeed(pubKey: string): number {
+    const pk = pubKey.toLowerCase();
+    let seed = this.defaultFollowingSeeds.get(pk);
+    if (seed === undefined) {
+      if (this.defaultFollowingSeeds.size >= 256) {
+        const oldest = this.defaultFollowingSeeds.keys().next().value;
+        if (oldest !== undefined) this.defaultFollowingSeeds.delete(oldest);
+      }
+      seed = randomNonZeroSeed();
+      this.defaultFollowingSeeds.set(pk, seed);
+    }
+    return seed;
   }
 
   getCachedProfile(pubKey: string): ProfileEntry | undefined {
@@ -202,6 +302,61 @@ class GraphWorkerClient {
     void this.getProfileSummary(pk).catch(() => {});
   }
 
+  /**
+   * Warm ProfileSummary and the first avatar strips on hover or touch pointerdown so
+   * ProfileCard opens on Frame 0 with counts, badges, and strip avatars already cached.
+   */
+  prefetchProfileCard(pubKey: string): void {
+    if (!this.currentStatus.ready || !this.layoutCacheKeyPrefix) return;
+    const pk = pubKey.toLowerCase();
+    this.prefetchProfileSummary(pk);
+    const seed = this.getDefaultFollowingSeed(pk);
+    const rootPk = this.currentStatus.root.toLowerCase();
+    if (pk === rootPk) {
+      this.prefetchFirstDistancePage(1, false, seed);
+      this.prefetchFirstDistancePage(2, false, 0);
+      this.prefetchFirstDistancePage(3, false, 0);
+      this.prefetchFirstRelationsPage(pk, "followers", 0);
+    } else {
+      this.prefetchFirstRelationsPage(pk, "following", seed);
+      this.prefetchFirstRelationsPage(pk, "followers", 0);
+    }
+  }
+
+  private prefetchFirstRelationsPage(
+    pubKey: string,
+    relation: RelationKind,
+    shuffleSeed: number
+  ): void {
+    const prefix = this.layoutCacheKeyPrefix;
+    if (!prefix) return;
+    const key = `${prefix}:${pubKey}:${relation}:${shuffleSeed}`;
+    if (this.firstRelationsCache.has(key) || this.inFlightRelations.has(key)) return;
+    this.inFlightRelations.add(key);
+    void this.getRelationsPage(pubKey, relation, 0, 32, shuffleSeed)
+      .catch(() => {})
+      .finally(() => {
+        this.inFlightRelations.delete(key);
+      });
+  }
+
+  private prefetchFirstDistancePage(
+    distance: number,
+    andAbove: boolean,
+    shuffleSeed: number
+  ): void {
+    const prefix = this.layoutCacheKeyPrefix;
+    if (!prefix) return;
+    const key = `${prefix}:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}`;
+    if (this.firstDistancePageCache.has(key) || this.inFlightDistancePages.has(key)) return;
+    this.inFlightDistancePages.add(key);
+    void this.getDistanceUsersPage(distance, 0, 24, shuffleSeed, andAbove)
+      .catch(() => {})
+      .finally(() => {
+        this.inFlightDistancePages.delete(key);
+      });
+  }
+
   getCachedFirstRelationsPage(
     pubKey: string,
     relation: RelationKind,
@@ -225,8 +380,13 @@ class GraphWorkerClient {
   }
 
   getCachedExploreSummary(): ExploreBucket[] | undefined {
-    if (!this.layoutCacheKeyPrefix || !this.exploreSummaryCache) return undefined;
-    return this.exploreSummaryCache;
+    if (!this.layoutCacheKeyPrefix) return undefined;
+    if (this.exploreSummaryCache) return this.exploreSummaryCache;
+    if (this.currentStatus.ready) {
+      const derived = deriveExploreBucketsFromSizeByDistance(this.currentStatus.stats.sizeByDistance);
+      if (derived.length > 0) return derived;
+    }
+    return undefined;
   }
 
   private call<T>(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<T> {
@@ -290,6 +450,12 @@ class GraphWorkerClient {
     const promise = this.call<ProfileSummary>({ type: "getProfileSummary", pubKey: pk })
       .then((res) => {
         this.rememberKnownProfile(res.profile);
+        this.rememberGraphHint(res.pubKey, {
+          distance: res.distance,
+          followedByFriendsCount: res.followedByFriendsCount,
+          followingCount: res.followingCount,
+          followerCount: res.followerCount,
+        });
         for (const f of res.followedByFriends) this.rememberKnownProfile(f);
         for (const m of res.mutedByFriends) this.rememberKnownProfile(m);
         if (prefix && prefix === this.layoutCacheKeyPrefix) {
@@ -328,7 +494,14 @@ class GraphWorkerClient {
       limit,
       shuffleSeed,
     });
-    for (const item of res.items) this.rememberKnownProfile(item);
+    for (const item of res.items) {
+      this.rememberKnownProfile(item);
+      this.rememberGraphHint(item.pubKey, {
+        distance: item.distance,
+        followedByFriendsCount: item.followedByFriendsCount,
+        followerCount: item.followerCount,
+      });
+    }
     if (offset === 0 && prefix && prefix === this.layoutCacheKeyPrefix) {
       if (this.firstRelationsCache.size >= 96) {
         const oldest = this.firstRelationsCache.keys().next().value;
@@ -355,7 +528,14 @@ class GraphWorkerClient {
       limit,
       shuffleSeed,
     });
-    for (const item of res.items) this.rememberKnownProfile(item);
+    for (const item of res.items) {
+      this.rememberKnownProfile(item);
+      this.rememberGraphHint(item.pubKey, {
+        distance: item.distance,
+        followedByFriendsCount: item.followedByFriendsCount,
+        followerCount: item.followerCount,
+      });
+    }
     if (offset === 0 && prefix && prefix === this.layoutCacheKeyPrefix) {
       if (this.firstDistancePageCache.size >= 48) {
         const oldest = this.firstDistancePageCache.keys().next().value;
@@ -387,7 +567,14 @@ class GraphWorkerClient {
 
   async search(query: string, limit = 10): Promise<SearchHit[]> {
     const hits = await this.call<SearchHit[]>({ type: "search", query, limit });
-    for (const h of hits) this.rememberKnownProfile(h);
+    for (const h of hits) {
+      this.rememberKnownProfile(h);
+      this.rememberGraphHint(h.pubKey, {
+        distance: h.distance,
+        followedByFriendsCount: h.followedByFriendsCount,
+        followerCount: h.followerCount,
+      });
+    }
     return hits;
   }
 
@@ -421,6 +608,10 @@ class GraphWorkerClient {
       names: payload.names,
       nip05s: payload.nip05s,
       pictures: payload.pictures,
+      distances: payload.distances,
+      followingCounts: payload.followingCounts,
+      followerCounts: payload.followerCounts,
+      mutualFriendCounts: payload.mutualFriendCounts,
     };
     return payload;
   }

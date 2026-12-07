@@ -703,4 +703,267 @@ test.describe("examples web app E2E", () => {
     await ctx.close();
     expect(pageErrors).toEqual([]);
   });
+
+  test("prevents mobile header backdrop flicker and profile card load shifts/skeleton flash", async ({
+    browser,
+  }) => {
+    const pageErrors: string[] = [];
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    });
+    const page = await ctx.newPage();
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const diag = {
+        headerMutations: 0,
+        layoutShifts: [] as Array<{ value: number }>,
+      };
+      (window as unknown as Record<string, unknown>).__antiFlickerDiag = diag;
+      try {
+        const po = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as Array<
+            PerformanceEntry & { hadRecentInput?: boolean; value?: number }
+          >) {
+            if (!entry.hadRecentInput && typeof entry.value === "number") {
+              diag.layoutShifts.push({ value: entry.value });
+            }
+          }
+        });
+        po.observe({ type: "layout-shift", buffered: true });
+      } catch {
+        // Ignore if PerformanceObserver layout-shift is unavailable.
+      }
+    });
+
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () =>
+        /[1-9][0-9,]*\s+stars/.test(document.body.innerText || "") &&
+        !(document.body.innerText || "").includes("Building subgraph"),
+      null,
+      { timeout: 25_000 }
+    );
+    await page.waitForTimeout(1_000);
+
+    // 1. Header buttons must avoid backdrop-filter over live WebGL / mask-image scrollers,
+    //    isolate the top bar on its own compositor layer, and avoid idle DOM churn.
+    const headerState = await page.evaluate(() => {
+      const chips = document.querySelector('[data-testid="graph-control-chips"]');
+      const topBar = chips?.closest(".z-40");
+      const topBarCs = topBar ? getComputedStyle(topBar) : null;
+      const buttons = Array.from(topBar?.querySelectorAll("button") || []).map((btn) => ({
+        testid: btn.getAttribute("data-testid"),
+        backdropFilter: getComputedStyle(btn).backdropFilter,
+      }));
+      if (topBar) {
+        const diag = (window as unknown as Record<string, { headerMutations: number }>)
+          .__antiFlickerDiag;
+        const mo = new MutationObserver((records) => {
+          diag.headerMutations += records.length;
+        });
+        mo.observe(topBar, {
+          attributes: true,
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+        (window as unknown as Record<string, unknown>).__headerAntiFlickerMo = mo;
+      }
+      return {
+        hasTopBar: Boolean(topBar),
+        willChange: topBarCs?.willChange || "",
+        transform: topBarCs?.transform || "",
+        buttons,
+      };
+    });
+
+    expect(headerState.hasTopBar).toBe(true);
+    expect(headerState.willChange).toContain("transform");
+    expect(headerState.transform).not.toBe("none");
+    expect(headerState.buttons.length).toBeGreaterThanOrEqual(6);
+    expect(headerState.buttons.every((b) => b.backdropFilter === "none")).toBe(true);
+
+    await page.waitForTimeout(3_000);
+    const idleResult = await page.evaluate(() => {
+      (
+        (window as unknown as Record<string, MutationObserver>).__headerAntiFlickerMo
+      )?.disconnect();
+      const diag = (
+        window as unknown as Record<
+          string,
+          { headerMutations: number; layoutShifts: Array<{ value: number }> }
+        >
+      ).__antiFlickerDiag;
+      return {
+        headerMutations: diag.headerMutations,
+        shiftsBeforeProfile: diag.layoutShifts.length,
+      };
+    });
+    expect(idleResult.headerMutations).toBe(0);
+
+    // 2. Root ProfileCard must open directly with distance strips (never flashing Following strip)
+    //    and keep delayed-loading skeletons invisible during fast loads.
+    await page.evaluate(() => {
+      const frames: Array<{
+        hasDistanceSection: boolean;
+        hasFollowingStrip: boolean;
+        distBadge: string | null;
+        visibleSkeletons: number;
+      }> = [];
+      (window as unknown as Record<string, unknown>).__rootFrames = frames;
+      const snap = () => {
+        const card = document.querySelector('aside [data-card-active="true"]');
+        if (!card) return;
+        const visibleSkeletons = Array.from(
+          card.querySelectorAll(".skeleton, .animate-pulse")
+        ).filter((el) => {
+          const wrapper = el.closest(".delayed-loading") || el;
+          return Number(getComputedStyle(wrapper).opacity) > 0.05;
+        }).length;
+        const entry = {
+          hasDistanceSection: Boolean(card.querySelector('[data-testid="profile-distance-section"]')),
+          hasFollowingStrip: Boolean(card.querySelector('[data-testid="profile-following-strip"]')),
+          distBadge:
+            card.querySelector('[data-testid="profile-distance-badge"]')?.textContent?.trim() ||
+            null,
+          visibleSkeletons,
+        };
+        const prev = frames[frames.length - 1];
+        if (!prev || JSON.stringify(prev) !== JSON.stringify(entry)) {
+          frames.push(entry);
+        }
+      };
+      const mo = new MutationObserver(snap);
+      mo.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
+      (window as unknown as Record<string, unknown>).__rootMo = mo;
+    });
+
+    await page.click('[data-testid="topbar-viewing-as-toggle"]');
+    await page.waitForSelector('[data-card-active="true"] [data-testid="profile-distance-2-strip"] a');
+    await page.waitForTimeout(800);
+
+    const rootResult = await page.evaluate(() => {
+      ((window as unknown as Record<string, MutationObserver>).__rootMo)?.disconnect();
+      const aside = document.querySelector("aside");
+      return {
+        frames: (
+          window as unknown as Record<
+            string,
+            Array<{
+              hasDistanceSection: boolean;
+              hasFollowingStrip: boolean;
+              distBadge: string | null;
+              visibleSkeletons: number;
+            }>
+          >
+        ).__rootFrames,
+        asideBackdropFilter: aside ? getComputedStyle(aside).backdropFilter : "",
+      };
+    });
+
+    expect(rootResult.asideBackdropFilter).toBe("none");
+    expect(rootResult.frames.length).toBeGreaterThanOrEqual(1);
+    expect(rootResult.frames.every((f) => f.hasDistanceSection && !f.hasFollowingStrip)).toBe(true);
+    expect(rootResult.frames.every((f) => Boolean(f.distBadge))).toBe(true);
+    expect(rootResult.frames.every((f) => f.visibleSkeletons === 0)).toBe(true);
+
+    // 3. Opening a cold (unprefetched) ProfileCard must keep Tip/Share/Copy and Posts anchored
+    //    without vertical shifts or visible skeleton flash.
+    await page.evaluate(() => {
+      const frames: Array<{
+        routeKey: string;
+        distBadge: string | null;
+        tipTop: number | null;
+        postsTop: number | null;
+        visibleSkeletons: number;
+      }> = [];
+      (window as unknown as Record<string, unknown>).__coldFrames = frames;
+      const snap = () => {
+        const card = document.querySelector('aside [data-card-active="true"]');
+        if (!card) return;
+        const tipBtn = card.querySelector('[data-testid="profile-tip-btn"]');
+        const posts = card.querySelector('[data-testid="profile-posts-section"]');
+        const visibleSkeletons = Array.from(
+          card.querySelectorAll(".skeleton, .animate-pulse")
+        ).filter((el) => {
+          const wrapper = el.closest(".delayed-loading") || el;
+          return Number(getComputedStyle(wrapper).opacity) > 0.05;
+        }).length;
+        const entry = {
+          routeKey: card.getAttribute("data-card-route-key") || "",
+          distBadge:
+            card.querySelector('[data-testid="profile-distance-badge"]')?.textContent?.trim() ||
+            null,
+          tipTop: tipBtn ? Math.round(tipBtn.getBoundingClientRect().top) : null,
+          postsTop: posts ? Math.round(posts.getBoundingClientRect().top) : null,
+          visibleSkeletons,
+        };
+        const prev = frames[frames.length - 1];
+        if (!prev || JSON.stringify(prev) !== JSON.stringify(entry)) {
+          frames.push(entry);
+        }
+      };
+      const mo = new MutationObserver(snap);
+      mo.observe(document.querySelector("aside")!, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
+      (window as unknown as Record<string, unknown>).__coldMo = mo;
+      snap();
+    });
+
+    await page
+      .locator('[data-card-active="true"] [data-testid="profile-distance-2-strip"] a')
+      .nth(2)
+      .dispatchEvent("click");
+    await page.waitForSelector('[data-card-active="true"] [data-testid="profile-following-strip"] a');
+    await page.waitForTimeout(800);
+
+    const coldResult = await page.evaluate(() => {
+      ((window as unknown as Record<string, MutationObserver>).__coldMo)?.disconnect();
+      const diag = (
+        window as unknown as Record<string, { layoutShifts: Array<{ value: number }> }>
+      ).__antiFlickerDiag;
+      const frames = (
+        window as unknown as Record<
+          string,
+          Array<{
+            routeKey: string;
+            distBadge: string | null;
+            tipTop: number | null;
+            postsTop: number | null;
+            visibleSkeletons: number;
+          }>
+        >
+      ).__coldFrames;
+      return {
+        frames,
+        totalShifts: diag.layoutShifts.length,
+      };
+    });
+
+    const initialRoute = coldResult.frames[0]?.routeKey;
+    const nextCardFrames = coldResult.frames.filter((f) => f.routeKey && f.routeKey !== initialRoute);
+    expect(nextCardFrames.length).toBeGreaterThanOrEqual(1);
+    expect(nextCardFrames.every((f) => Boolean(f.distBadge))).toBe(true);
+    expect(nextCardFrames.every((f) => f.visibleSkeletons === 0)).toBe(true);
+    expect(new Set(nextCardFrames.map((f) => f.tipTop)).size).toBe(1);
+    expect(new Set(nextCardFrames.map((f) => f.postsTop)).size).toBe(1);
+    expect(coldResult.totalShifts).toBe(idleResult.shiftsBeforeProfile);
+
+    await ctx.close();
+    expect(pageErrors).toEqual([]);
+  });
 });

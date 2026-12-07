@@ -677,7 +677,7 @@
             </summary>
             <div class="mt-2.5 flex flex-col gap-1.5">
               {#if loadingRanking[group.key]}
-                <div class="text-[11px] text-slate-400 py-1">Loading profiles…</div>
+                <div class="delayed-loading text-[11px] text-slate-400 py-1">Loading profiles…</div>
               {:else if (topProfiles[group.key]?.length ?? 0) === 0}
                 <div class="text-[11px] text-slate-400 py-1">No profiles yet.</div>
               {:else}
@@ -686,7 +686,11 @@
                   <a
                     href={routerHref(entryPath)}
                     use:routeLink={entryPath}
-                    onmouseenter={() => setHoveredGraphUser(entry.pubKey)}
+                    onmouseenter={() => {
+                      setHoveredGraphUser(entry.pubKey);
+                      graphClient.prefetchProfileCard(entry.pubKey);
+                    }}
+                    onpointerdown={() => graphClient.prefetchProfileCard(entry.pubKey)}
                     onmouseleave={() => clearHoveredGraphUser(entry.pubKey)}
                     class="flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 hover:bg-slate-800/70 transition-colors"
                   >

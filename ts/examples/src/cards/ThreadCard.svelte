@@ -966,7 +966,7 @@
   >
     <div bind:this={innerContentEl} class="flex flex-col gap-2.5">
       {#if loadingMain && !mainEvent}
-        <div class="rounded-xl glass-card p-3.5 flex flex-col gap-2.5">
+        <div data-testid="thread-main-loading" class="delayed-loading rounded-xl glass-card p-3.5 flex flex-col gap-2.5" role="status">
           <div class="flex items-center gap-2">
             <div class="w-7 h-7 rounded-full bg-slate-700/60 animate-pulse"></div>
             <div class="h-3 w-28 rounded bg-slate-700/60 animate-pulse"></div>

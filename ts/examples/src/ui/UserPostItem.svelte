@@ -41,6 +41,7 @@
     type NoteEngagementSummary,
   } from "../utils/noteParser";
   import { routeLink, routerHref } from "../utils/router";
+  import { graphClient } from "../worker/graphClient";
 
   const INITIAL_VISIBLE_REPLIES = 5;
 
@@ -189,7 +190,7 @@
   } ${highlighted ? "ring-2 ring-violet-400/80 bg-violet-500/15" : ""}`}
 >
   {#if contextBadge}
-    <div class="flex items-center gap-1.5 text-[10.5px] text-slate-400 -mb-0.5">
+    <div class="flex h-4 leading-4 items-center gap-1.5 text-[10.5px] text-slate-400 -mb-0.5">
       {#if contextBadge.kind === "repost"}
         <svg viewBox="0 0 20 20" fill="currentColor" class="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true">
           <path
@@ -242,12 +243,16 @@
     </div>
   {/if}
 
-  <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+  <div class="flex h-[22px] leading-[22px] items-center justify-between gap-2 text-[11px] text-slate-400">
     <a
       href={routerHref(authorPath)}
       use:routeLink={authorPath}
       data-testid="profile-post-author"
-      onmouseenter={() => setHoveredGraphUser(authorPubKey)}
+      onmouseenter={() => {
+        setHoveredGraphUser(authorPubKey);
+        graphClient.prefetchProfileCard(authorPubKey);
+      }}
+      onpointerdown={() => graphClient.prefetchProfileCard(authorPubKey)}
       onmouseleave={() => clearHoveredGraphUser(authorPubKey)}
       class="flex items-center gap-1.5 min-w-0 flex-1 group"
     >
