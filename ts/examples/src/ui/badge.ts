@@ -1,3 +1,32 @@
+export type SocialDistanceIndicator =
+  | { kind: "checkmark"; tone: "blue" | "gold" | "gray"; color: string }
+  | { kind: "number"; distance: number; label: string }
+  | { kind: "none" };
+
+export const SOCIAL_BADGE_COLORS = {
+  blue: "#0a84ff",
+  gold: "#d4a017",
+  gray: "#8e8e93",
+} as const;
+
+export function getSocialDistanceIndicator(
+  distance: number | undefined,
+  followedByFriendsCount = 0
+): SocialDistanceIndicator {
+  if (typeof distance !== "number" || !Number.isFinite(distance) || distance < 0 || distance >= 1000) {
+    return { kind: "none" };
+  }
+  const d = Math.trunc(distance);
+  if (d === 0 || d === 1) {
+    return { kind: "checkmark", tone: "blue", color: SOCIAL_BADGE_COLORS.blue };
+  }
+  if (d === 2) {
+    const tone = followedByFriendsCount > 10 ? "gold" : "gray";
+    return { kind: "checkmark", tone, color: SOCIAL_BADGE_COLORS[tone] };
+  }
+  return { kind: "number", distance: d, label: `${d}°` };
+}
+
 export function formatDistanceTooltip(distance: number, followedByFriendsCount = 0): string {
   if (distance === 0) return "Viewing as (0°)";
   if (distance === 1) return "Following (1°)";
@@ -10,6 +39,6 @@ export function formatDistanceTooltip(distance: number, followedByFriendsCount =
   return "Outside follow graph";
 }
 
-export function shouldShowDistancePill(distance: number): boolean {
-  return distance >= 0 && distance < 1000;
+export function shouldShowDistancePill(distance: number | undefined): boolean {
+  return typeof distance === "number" && Number.isFinite(distance) && distance >= 0 && distance < 1000;
 }

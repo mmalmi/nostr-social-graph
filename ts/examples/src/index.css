@@ -160,12 +160,6 @@
   }
 }
 
-/* Match @iris/svelte-ui SocialDistanceBadge 0°/1° self/following checkmarks to the violet palette */
-span.iris-social-distance-badge.self.self,
-span.iris-social-distance-badge.following.following {
-  background: #8b5cf6;
-}
-
 @keyframes spin {
   to {
     transform: rotate(360deg);

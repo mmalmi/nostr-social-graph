@@ -54,7 +54,12 @@ import {
 } from "../examples/src/utils/hoverHighlight";
 import { LiveWhisperThrottle } from "../examples/src/utils/liveWhisperThrottle";
 import { buildMediaModalSlides, wrapMediaIndex } from "../examples/src/utils/mediaModal";
-import { formatDistanceTooltip, shouldShowDistancePill } from "../examples/src/ui/badge";
+import {
+  formatDistanceTooltip,
+  getSocialDistanceIndicator,
+  shouldShowDistancePill,
+  SOCIAL_BADGE_COLORS,
+} from "../examples/src/ui/badge";
 import {
   buildReactionEventDraft,
   buildReplyEventDraft,
@@ -1222,13 +1227,47 @@ describe("Social-graph engagement filtering & DistancePill", () => {
     expect(summary.zapCount).toBe(1);
   });
 
-  it("DistancePill hides unconnected users instead of showing an infinity icon", () => {
+  it("DistancePill uses blue/gold/gray checkmarks for 0–2°, numbers for 3°+, and hides unconnected users", () => {
     expect(shouldShowDistancePill(1000)).toBe(false);
     expect(shouldShowDistancePill(undefined)).toBe(false);
     expect(formatDistanceTooltip(1000)).not.toContain("∞");
 
     expect(shouldShowDistancePill(2)).toBe(true);
     expect(formatDistanceTooltip(2)).toContain("2°");
+
+    // 0° / 1° -> blue checkmark; 2° -> gray (<=10 mutual) or gold (>10 mutual); 3°+ -> number
+    expect(getSocialDistanceIndicator(0)).toEqual({
+      kind: "checkmark",
+      tone: "blue",
+      color: SOCIAL_BADGE_COLORS.blue,
+    });
+    expect(getSocialDistanceIndicator(1)).toEqual({
+      kind: "checkmark",
+      tone: "blue",
+      color: SOCIAL_BADGE_COLORS.blue,
+    });
+    expect(getSocialDistanceIndicator(2, 4)).toEqual({
+      kind: "checkmark",
+      tone: "gray",
+      color: SOCIAL_BADGE_COLORS.gray,
+    });
+    expect(getSocialDistanceIndicator(2, 11)).toEqual({
+      kind: "checkmark",
+      tone: "gold",
+      color: SOCIAL_BADGE_COLORS.gold,
+    });
+    expect(getSocialDistanceIndicator(3, 0)).toEqual({
+      kind: "number",
+      distance: 3,
+      label: "3°",
+    });
+    expect(getSocialDistanceIndicator(4, 0)).toEqual({
+      kind: "number",
+      distance: 4,
+      label: "4°",
+    });
+    expect(getSocialDistanceIndicator(1000)).toEqual({ kind: "none" });
+    expect(getSocialDistanceIndicator(undefined)).toEqual({ kind: "none" });
   });
 });
 

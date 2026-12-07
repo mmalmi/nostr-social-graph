@@ -1,5 +1,6 @@
 import type { VisualGraphPayload } from "../worker/protocol";
 import { formatDisplayName, hasRealDisplayName } from "../utils/coolName";
+import { getSocialDistanceIndicator, type SocialDistanceIndicator } from "../ui/badge";
 import { AvatarCache } from "./avatarCache";
 import {
   VIEWPORT_PREFETCH_MAX_BATCH,
@@ -5344,11 +5345,80 @@ export class NetworkGraphRenderer {
 
     const placed: [number, number, number, number][] = [];
 
-    // 4. Individual visible node name pills (with small circular avatar + hover/click hitboxes; hover never opens new labels)
+    // 4. Individual visible node name pills (with small circular avatar + hover/click hitboxes; hover never opens bare-star popups)
     const REGULAR_LABEL_FONT = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     const PLACEHOLDER_LABEL_FONT = "italic 500 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
+    const DIST_BADGE_FONT = "700 9.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
     ctx.font = REGULAR_LABEL_FONT;
     ctx.textBaseline = "middle";
+
+    const getNodeDistanceIndicator = (idx: number): SocialDistanceIndicator => {
+      const rawDist = data.distances[idx];
+      return getSocialDistanceIndicator(
+        rawDist >= 255 ? 1000 : rawDist,
+        data.mutualFriendCounts[idx] ?? 0
+      );
+    };
+
+    const measureDistanceIndicator = (ind: SocialDistanceIndicator): number => {
+      if (ind.kind === "checkmark") return 13;
+      if (ind.kind === "number") {
+        const wKey = `d:${ind.label}`;
+        let tw = this.labelWidthCache.get(wKey);
+        if (tw === undefined) {
+          ctx.font = DIST_BADGE_FONT;
+          tw = ctx.measureText(ind.label).width;
+          if (this.labelWidthCache.size > 1024) this.labelWidthCache.clear();
+          this.labelWidthCache.set(wKey, tw);
+        }
+        return Math.ceil(tw + 15);
+      }
+      return 0;
+    };
+
+    const drawDistanceIndicator = (x: number, centerY: number, ind: SocialDistanceIndicator): void => {
+      if (ind.kind === "checkmark") {
+        const r = 6.2;
+        const cx = x + r;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, centerY, r, 0, Math.PI * 2);
+        ctx.fillStyle = ind.color;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(cx - 2.7, centerY + 0.15);
+        ctx.lineTo(cx - 0.75, centerY + 2.15);
+        ctx.lineTo(cx + 2.9, centerY - 2.05);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.65;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.restore();
+      } else if (ind.kind === "number") {
+        const badgeW = measureDistanceIndicator(ind);
+        const badgeH = 14;
+        const by = centerY - badgeH * 0.5;
+        ctx.save();
+        ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.32)";
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.roundRect(x, by, badgeW, badgeH, badgeH * 0.5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = DISTANCE_PALETTE_CSS[Math.min(ind.distance, DISTANCE_PALETTE_CSS.length - 1)];
+        ctx.beginPath();
+        ctx.arc(x + 6, centerY, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = DIST_BADGE_FONT;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "rgba(241, 245, 249, 0.95)";
+        ctx.fillText(ind.label, x + 10.5, centerY + 0.5);
+        ctx.restore();
+      }
+    };
 
     const drawnLabelIndices = new Set<number>();
     let deferredHoveredPaint: (() => void) | null = null;
@@ -5419,11 +5489,18 @@ export class NetworkGraphRenderer {
       const miniImg = showMiniAvatar && pic ? this.avatarCache.getOrLoad(pic, priority ? 880 : 220) : null;
 
       const anchorR = pinnedMeta ? pinnedMeta.anchorR : drawnR > 0 ? drawnR : this.screenR[idx];
+      const isLabelHoveredNow =
+        idx === this.hoveredIndex ||
+        idx === this.hoveredLabelIndex ||
+        idx === this.externalHoverIndex;
+      const hoverIndicator = isLabelHoveredNow ? getNodeDistanceIndicator(idx) : { kind: "none" as const };
+      const hoverIndicatorW = measureDistanceIndicator(hoverIndicator);
+      const hoverIndicatorSpace = hoverIndicatorW > 0 ? 5 + hoverIndicatorW : 0;
       const boxH = showMiniAvatar ? 22 : 19;
       const pillRadius = boxH * 0.5;
       const padLeft = (showMiniAvatar ? 23 : 7) + relSpace;
       const padRight = 8;
-      const boxW = padLeft + textW + padRight;
+      const boxW = padLeft + textW + hoverIndicatorSpace + padRight;
 
       const overlapsPlaced = (cx: number, cy: number): boolean => {
         for (let i = 0; i < placed.length; i++) {
@@ -5588,6 +5665,9 @@ export class NetworkGraphRenderer {
             ? "#ffffff"
             : "rgba(235, 242, 255, 0.92)";
         ctx.fillText(label, boxX + padLeft, ly + 0.5);
+        if (hoverIndicator.kind !== "none") {
+          drawDistanceIndicator(boxX + padLeft + textW + 5, ly, hoverIndicator);
+        }
         ctx.restore();
       };
 
@@ -5742,6 +5822,74 @@ export class NetworkGraphRenderer {
     const paintHovered = deferredHoveredPaint as (() => void) | null;
     if (paintHovered) {
       paintHovered();
+    }
+
+    // Hovering any drawn circular avatar that doesn't already have a label pill shows a crisp
+    // name + social-graph indicator pill cleanly centered below the avatar (flipping above near bottom edge).
+    if (
+      this.hoveredIndex >= 0 &&
+      this.hoveredIndex < N &&
+      avatarDrawnRadius.has(this.hoveredIndex) &&
+      !drawnLabelIndices.has(this.hoveredIndex)
+    ) {
+      const hi = this.hoveredIndex;
+      const sz = this.screenZ[hi];
+      if (sz >= -1 && sz <= 1) {
+        const sx = this.screenX[hi];
+        const sy = this.screenY[hi];
+        const avR = avatarDrawnRadius.get(hi)!;
+        const isPlaceholder = !hasRealDisplayName(data.names[hi], data.nip05s[hi]);
+        const rawLabel = formatDisplayName(data.names[hi], data.pubKeys[hi], data.nip05s[hi]);
+        const label = truncateCodePoints(rawLabel, 24);
+        const labelFont = isPlaceholder ? PLACEHOLDER_LABEL_FONT : REGULAR_LABEL_FONT;
+        const widthKey = isPlaceholder ? `i:${label}` : label;
+        let textW = this.labelWidthCache.get(widthKey);
+        if (textW === undefined) {
+          ctx.font = labelFont;
+          textW = ctx.measureText(label).width;
+          if (this.labelWidthCache.size > 1024) this.labelWidthCache.clear();
+          this.labelWidthCache.set(widthKey, textW);
+        }
+
+        const ind = getNodeDistanceIndicator(hi);
+        const indW = measureDistanceIndicator(ind);
+        const indSpace = indW > 0 ? 5 + indW : 0;
+        const padX = 9;
+        const boxH = 22;
+        const boxW = padX + textW + indSpace + padX;
+        const pillRadius = boxH * 0.5;
+        const boxX = Math.max(8, Math.min(this.width - boxW - 8, sx - boxW * 0.5));
+        const belowY = sy + avR + 9;
+        const boxY =
+          belowY + boxH <= this.height - 8
+            ? belowY
+            : Math.max(8, sy - avR - boxH - 9);
+        const ly = boxY + boxH * 0.5;
+
+        ctx.save();
+        ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 2;
+        ctx.fillStyle = "rgba(15, 22, 42, 0.95)";
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.font = labelFont;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = isPlaceholder ? "rgba(210, 222, 240, 0.90)" : "#ffffff";
+        ctx.fillText(label, boxX + padX, ly + 0.5);
+        if (ind.kind !== "none") {
+          drawDistanceIndicator(boxX + padX + textW + 5, ly, ind);
+        }
+        ctx.restore();
+      }
     }
 
     // 3D void-return indicator: when facing empty space, point along the shortest turn back to the graph.
