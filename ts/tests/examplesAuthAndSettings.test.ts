@@ -56,6 +56,7 @@ import { LiveWhisperThrottle } from "../examples/src/utils/liveWhisperThrottle";
 import { buildMediaModalSlides, wrapMediaIndex } from "../examples/src/utils/mediaModal";
 import {
   formatDistanceTooltip,
+  formatProfileDistanceLabel,
   getSocialDistanceIndicator,
   shouldShowDistancePill,
   SOCIAL_BADGE_COLORS,
@@ -1261,6 +1262,18 @@ describe("Social-graph engagement filtering & DistancePill", () => {
       distance: 3,
       label: "3°",
     });
+
+    // Profile descriptive labels for distance <= 2 (blue/gold/gray checkmark row)
+    expect(formatProfileDistanceLabel(0, 0, true)).toBe("You");
+    expect(formatProfileDistanceLabel(0, 0, false)).toBe("Viewing as");
+    expect(formatProfileDistanceLabel(1, 0, true)).toBe("Following");
+    expect(formatProfileDistanceLabel(1, 0, false)).toBe("Followed in this view");
+    expect(formatProfileDistanceLabel(2, 1, true)).toBe("Followed by 1 person you follow");
+    expect(formatProfileDistanceLabel(2, 14, true)).toBe("Followed by 14 people you follow");
+    expect(formatProfileDistanceLabel(2, 0, true)).toBe("Followed by people you follow");
+    expect(formatProfileDistanceLabel(2, 5, false)).toBe("Followed by 5 people in this view");
+    expect(formatProfileDistanceLabel(3, 0, true)).toBeNull();
+    expect(formatProfileDistanceLabel(1000, 0, true)).toBeNull();
     expect(getSocialDistanceIndicator(4, 0)).toEqual({
       kind: "number",
       distance: 4,

@@ -39,6 +39,27 @@ export function formatDistanceTooltip(distance: number, followedByFriendsCount =
   return "Outside follow graph";
 }
 
+export function formatProfileDistanceLabel(
+  distance: number,
+  followedByFriendsCount = 0,
+  viewingAsSignedIn = true
+): string | null {
+  if (!Number.isFinite(distance) || distance < 0) return null;
+  const d = Math.trunc(distance);
+  if (d === 0) return viewingAsSignedIn ? "You" : "Viewing as";
+  if (d === 1) return viewingAsSignedIn ? "Following" : "Followed in this view";
+  if (d === 2) {
+    if (followedByFriendsCount > 0) {
+      const noun = followedByFriendsCount === 1 ? "person" : "people";
+      return viewingAsSignedIn
+        ? `Followed by ${followedByFriendsCount.toLocaleString()} ${noun} you follow`
+        : `Followed by ${followedByFriendsCount.toLocaleString()} ${noun} in this view`;
+    }
+    return viewingAsSignedIn ? "Followed by people you follow" : "Followed in this view";
+  }
+  return null;
+}
+
 export function shouldShowDistancePill(distance: number | undefined): boolean {
   return typeof distance === "number" && Number.isFinite(distance) && distance >= 0 && distance < 1000;
 }

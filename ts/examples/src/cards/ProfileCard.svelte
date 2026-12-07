@@ -4,6 +4,8 @@
   import { copyToClipboard } from "@iris/svelte-ui/clipboard";
   import { untrack } from "svelte";
   import Avatar from "../ui/Avatar.svelte";
+  import Badge from "../ui/Badge.svelte";
+  import { formatProfileDistanceLabel } from "../ui/badge";
   import DistanceAvatarStrip from "../ui/DistanceAvatarStrip.svelte";
   import FollowAvatarStrip from "../ui/FollowAvatarStrip.svelte";
   import MediaModal from "../ui/MediaModal.svelte";
@@ -851,15 +853,34 @@
 
     {#if displaySummary}
       <!-- Compact relationship & distance badges -->
+      {@const profileDistanceLabel = formatProfileDistanceLabel(
+        displaySummary.distance,
+        displaySummary.followedByFriendsCount,
+        viewingAsSignedIn
+      )}
       <div class="flex flex-row flex-wrap gap-1.5 items-center min-h-[24px] select-none">
-        {#if displaySummary.distance < 1000}
+        {#if profileDistanceLabel}
           <div
+            data-testid="profile-distance-badge"
+            class="inline-flex items-center gap-1.5 text-xs text-slate-200"
+          >
+            <Badge
+              distance={displaySummary.distance}
+              followedByFriendsCount={displaySummary.followedByFriendsCount}
+              size={15}
+            />
+            <span>{profileDistanceLabel}</span>
+          </div>
+        {:else if displaySummary.distance < 1000}
+          <div
+            data-testid="profile-distance-badge"
             class="px-2.5 py-0.5 rounded-full bg-slate-800/65 border border-slate-700/70 text-[11px] text-slate-200"
           >
             Distance: <b class="text-white">{displaySummary.distance}°</b>
           </div>
         {:else}
           <div
+            data-testid="profile-distance-badge"
             class="px-2.5 py-0.5 rounded-full bg-slate-800/55 border border-slate-700/60 text-[11px] text-slate-400"
           >
             Outside follow graph
@@ -874,19 +895,7 @@
           </div>
         {/if}
 
-        {#if viewingAsSignedIn && displaySummary.pubKey !== normalizedCurrentUser && displaySummary.isFollowedByRoot && displaySummary.isFollowingRoot}
-          <div
-            class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[11px] font-medium text-emerald-200"
-          >
-            ↔ Mutual follow
-          </div>
-        {:else if viewingAsSignedIn && displaySummary.pubKey !== normalizedCurrentUser && displaySummary.isFollowedByRoot}
-          <div
-            class="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200"
-          >
-            → You follow
-          </div>
-        {:else if viewingAsSignedIn && displaySummary.isFollowingRoot}
+        {#if viewingAsSignedIn && displaySummary.pubKey !== normalizedCurrentUser && displaySummary.isFollowingRoot}
           <div
             class="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-[11px] font-medium text-amber-200"
           >
