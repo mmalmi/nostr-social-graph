@@ -543,25 +543,38 @@ impl SocialGraph {
     }
 
     /// Return connected users in follow-distance order (optionally bounded by
-    /// `up_to_distance`), excluding anyone overmuted at `overmute_threshold`.
+    /// `up_to_distance`), excluding anyone overmuted at `overmute_threshold`
+    /// as well as accounts reachable only through overmuted intermediaries.
     pub fn non_overmuted_users_in_distance_order(
         &self,
         up_to_distance: Option<u32>,
         overmute_threshold: f64,
     ) -> Vec<String> {
-        let mut distances: Vec<u32> = self.users_by_follow_distance.keys().copied().collect();
-        distances.sort_unstable();
+        let mut visited: HashSet<u32> = HashSet::new();
+        let mut queue: VecDeque<(u32, u32)> = VecDeque::new();
         let mut users = Vec::new();
-        for distance in distances {
-            if up_to_distance.is_some_and(|max_distance| distance > max_distance) {
-                break;
+
+        visited.insert(self.root);
+        queue.push_back((self.root, 0));
+
+        while let Some((user, distance)) = queue.pop_front() {
+            if let Ok(pubkey) = self.ids.str_owned(user) {
+                users.push(pubkey);
             }
-            if let Some(ids) = self.users_by_follow_distance.get(&distance) {
-                users.extend(
-                    ids.iter()
-                        .filter(|&&id| !self.is_overmuted_id(id, overmute_threshold))
-                        .filter_map(|&id| self.ids.str_owned(id).ok()),
-                );
+            if up_to_distance.is_some_and(|max_distance| distance >= max_distance) {
+                continue;
+            }
+            if let Some(followed) = self.followed_by_user.get(&user) {
+                let next_distance = distance + 1;
+                for &target in followed {
+                    if !visited.insert(target) {
+                        continue;
+                    }
+                    if self.is_overmuted_id(target, overmute_threshold) {
+                        continue;
+                    }
+                    queue.push_back((target, next_distance));
+                }
             }
         }
         users

@@ -103,6 +103,30 @@ fn non_overmuted_users_in_distance_order_excludes_overmuted_and_unconnected_user
             SIRIUS.to_string(),
         ]
     );
+
+    // Accounts followed only by an overmuted hub must also be excluded from the allowlist.
+    let overmuted_child = "88".repeat(32);
+    let overmuted_grandchild = "99".repeat(32);
+    graph.handle_event(
+        &event(CHARLIE, 3, 1_005, vec![overmuted_child.as_str()]),
+        true,
+        0.0,
+    );
+    graph.handle_event(
+        &event(
+            overmuted_child.as_str(),
+            3,
+            1_006,
+            vec![overmuted_grandchild.as_str()],
+        ),
+        true,
+        0.0,
+    );
+    assert!(!graph.is_overmuted(&overmuted_child, 1.0));
+    assert!(graph.users_in_distance_order(None).contains(&overmuted_child));
+    let filtered = graph.non_overmuted_users_in_distance_order(None, 1.0);
+    assert!(!filtered.contains(&overmuted_child));
+    assert!(!filtered.contains(&overmuted_grandchild));
 }
 
 #[test]
