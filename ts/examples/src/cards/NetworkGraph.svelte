@@ -36,6 +36,7 @@
   } from "../utils/liveNostr";
   import { LiveWhisperThrottle } from "../utils/liveWhisperThrottle";
   import {
+    defaultGraphNodeLimit,
     GRAPH_NODE_LIMIT_OPTIONS,
     INFINITE_GRAPH_NODE_LIMIT,
     settingsStore,
@@ -55,11 +56,6 @@
     { value: "clusters", label: "Clusters" },
     { value: "distance", label: "Distance" },
   ];
-
-  function defaultNodeLimit(): number {
-    if (typeof window !== "undefined" && window.innerWidth < 768) return 5000;
-    return 25000;
-  }
 
   function formatCompact(n: number): string {
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -167,7 +163,7 @@
   });
 
   const showDistance = $derived($appSettings.graphMaxDistance);
-  const nodeLimit = $derived($appSettings.graphNodeLimit ?? defaultNodeLimit());
+  const nodeLimit = $derived($appSettings.graphNodeLimit ?? defaultGraphNodeLimit());
   const colorMode = $derived($appSettings.graphColorMode);
   const showAvatars = $derived($appSettings.showAvatars);
   const showClusterLabels = $derived($appSettings.showClusterLabels);
@@ -1054,7 +1050,9 @@
         ? "∞"
         : opt >= 1_000_000 && opt % 1_000_000 === 0
           ? `${opt / 1_000_000}M`
-          : formatCompact(opt),
+          : opt >= 1_000 && opt % 1_000 === 0
+            ? `${opt / 1_000}k`
+            : formatCompact(opt),
   }));
 
   function setShowDistance(next: number) {

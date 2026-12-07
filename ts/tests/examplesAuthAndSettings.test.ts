@@ -11,6 +11,7 @@ import {
 } from "../examples/src/utils/auth";
 import {
   DEFAULT_GRAPH_RELAYS,
+  defaultGraphNodeLimit,
   INFINITE_GRAPH_NODE_LIMIT,
   normalizeAppSettings,
   normalizeRelayUrl,
@@ -295,10 +296,15 @@ describe("examples settings store", () => {
       liveFeedOpen: false,
     });
 
-    // High & unlimited node limits are accepted during settings normalization
-    for (const limit of [250000, 500000, 1000000, INFINITE_GRAPH_NODE_LIMIT]) {
+    // Compact node limit ladder (1k, 10k, 50k, 100k, 500k, ∞) & device-aware defaults
+    for (const limit of [1000, 10000, 50000, 100000, 500000, INFINITE_GRAPH_NODE_LIMIT]) {
       expect(normalizeAppSettings({ graphNodeLimit: limit }).graphNodeLimit).toBe(limit);
     }
+    expect(defaultGraphNodeLimit({ innerWidth: 390, hardwareConcurrency: 4, deviceMemory: 4 })).toBe(10000);
+    expect(defaultGraphNodeLimit({ innerWidth: 390, hardwareConcurrency: 6 })).toBe(50000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 4 })).toBe(50000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 8 })).toBe(50000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 2, deviceMemory: 2 })).toBe(10000);
 
     // Invalid display values fall back safely during normalization (legacy keys ignored)
     const fallbackNorm = normalizeAppSettings({
