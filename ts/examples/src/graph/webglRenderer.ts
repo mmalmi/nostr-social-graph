@@ -1986,6 +1986,10 @@ export class NetworkGraphRenderer {
     }
     this.topLabelIndices = selectTopHubs(hubCandidates, data.rootIndex, data.distances, data.followerCounts, 64);
     this.topAvatarIndices = selectTopHubs(avatarCandidates, data.rootIndex, data.distances, data.followerCounts, 140);
+    if (N <= 15_000 && avatarCandidates.length > 1) {
+      const followers = data.followerCounts;
+      avatarCandidates.sort((a, b) => followers[b] - followers[a]);
+    }
     this.pictureNodeIndices = Uint32Array.from(avatarCandidates);
     this.liveAddedPictureNodes = [];
     this.liveAddedPictureSet.clear();
@@ -2135,6 +2139,10 @@ export class NetworkGraphRenderer {
     }
     this.topLabelIndices = selectTopHubs(hubCandidates, nextData.rootIndex, nextData.distances, nextData.followerCounts, 64);
     this.topAvatarIndices = selectTopHubs(avatarCandidates, nextData.rootIndex, nextData.distances, nextData.followerCounts, 140);
+    if (N <= 15_000 && avatarCandidates.length > 1) {
+      const followers = nextData.followerCounts;
+      avatarCandidates.sort((a, b) => followers[b] - followers[a]);
+    }
     this.pictureNodeIndices = Uint32Array.from(avatarCandidates);
     this.liveAddedPictureNodes = [];
     this.liveAddedPictureSet.clear();
@@ -2188,6 +2196,20 @@ export class NetworkGraphRenderer {
       }
     }
     this.activeComets = remappedComets;
+
+    // Preserve active avatar animations across live graph patches so visible avatars
+    // never vanish or restart their fade-in when node indices shift.
+    if (this.avatarAnim.size > 0) {
+      const remappedAvatars = new Map<number, { r: number; alpha: number; img: HTMLImageElement }>();
+      for (const [oldIdx, state] of this.avatarAnim) {
+        const pk = prevData.pubKeys[oldIdx]?.toLowerCase();
+        const ni = pk ? this.pubKeyToIndex.get(pk) : undefined;
+        if (ni !== undefined) {
+          remappedAvatars.set(ni, state);
+        }
+      }
+      this.avatarAnim = remappedAvatars;
+    }
 
     // Remap selection, spotlight, and hover without losing user context
     this.selectedIndex = prevSelectedPk ? (this.pubKeyToIndex.get(prevSelectedPk) ?? -1) : -1;
@@ -2439,6 +2461,8 @@ export class NetworkGraphRenderer {
               for (let i = 0; i < data.nodeCount; i++) {
                 if (data.pictures[i]) allPics.push(i);
               }
+              const followers = data.followerCounts;
+              allPics.sort((a, b) => followers[b] - followers[a]);
               this.pictureNodeIndices = Uint32Array.from(allPics);
             } else {
               this.spatialDirty = true;
@@ -3914,6 +3938,31 @@ export class NetworkGraphRenderer {
       }
     }
 
+    // Order each cell's picture nodes by follower count descending so fair per-cell
+    // viewport sampling always evaluates the highest-prominence stars in every region.
+    const followers = data.followerCounts;
+    for (let ci = 0; ci < picNonEmpty.length; ci++) {
+      const c = picNonEmpty[ci];
+      const start = picOffsets[c];
+      const end = picOffsets[c + 1];
+      const len = end - start;
+      if (len <= 1) continue;
+      if (len <= 24) {
+        for (let a = start + 1; a < end; a++) {
+          const v = picNodes[a];
+          const fv = followers[v];
+          let b = a - 1;
+          while (b >= start && followers[picNodes[b]] < fv) {
+            picNodes[b + 1] = picNodes[b];
+            b--;
+          }
+          picNodes[b + 1] = v;
+        }
+      } else {
+        picNodes.subarray(start, end).sort((a, b) => followers[b] - followers[a]);
+      }
+    }
+
     this.spatialDim = dim;
     this.spatialMinX = minX;
     this.spatialMinY = minY;
@@ -3980,6 +4029,12 @@ export class NetworkGraphRenderer {
     if (this.showAvatars) {
       for (let i = 0; i < this.topAvatarIndices.length; i++) {
         this.projectSingleNode(this.topAvatarIndices[i], hw, hh, nodeScale);
+      }
+      const nodeCount = this.data.nodeCount;
+      for (const idx of this.avatarAnim.keys()) {
+        if (idx >= 0 && idx < nodeCount) {
+          this.projectSingleNode(idx, hw, hh, nodeScale);
+        }
       }
     }
     this.fullProjectionDirty = true;
@@ -4830,6 +4885,16 @@ export class NetworkGraphRenderer {
       }
       considerNode(data.rootIndex, zoomRatio > 1.2 ? smoothstep(1.2, 1.75, zoomRatio) : 0, 500);
 
+      // Keep currently visible on-screen avatars locked in while zooming closer instead of
+      // dropping them for newly-eligible neighbors or restarting their fade-in.
+      if (this.avatarAnim.size > 0) {
+        for (const [idx, state] of this.avatarAnim) {
+          if (state.alpha < 0.12) continue;
+          if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(idx)) continue;
+          considerNode(idx, 0, 85);
+        }
+      }
+
       // Zoomed-in hubs & nearby stars fade smoothly from stars into round 2D avatars (also while flying inside 3D!)
       if (zoomRatio > 1.15 || isSparseViewport || this.is3D || this.spotlightIndex >= 0) {
         const minZoomRawR = isSparseViewport || zoomRatio > 2.4 ? 0.75 : zoomRatio > 1.5 ? 1.4 : 1.8;
@@ -4869,97 +4934,145 @@ export class NetworkGraphRenderer {
           if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(idx)) continue;
           considerNode(idx, 0, 100 - i * 0.4);
         }
-        if (candidates.length < 110) {
-          if (N <= 15_000) {
-            const pics = this.pictureNodeIndices;
-            for (let k = 0; k < pics.length; k++) {
-              const i = pics[k];
-              if (!this.is3D && this.rawScreenR[i] < minZoomRawR) continue;
-              if (this.is3D && this.rawScreenR[i] < 3.8) continue;
-              if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
-              considerNode(i, 0, 30);
-              if (candidates.length >= 140) break;
-            }
-          } else if (this.spotlightIndex === -1 && pos.length >= N * 3) {
-            // Query only spatial grid cells inside the visible viewport (2D) or close 3D frustum
-            this.ensureSpatialIndex();
-            const hw = this.width * 0.5;
-            const hh = this.height * 0.5;
-            const nodeScale = this.getNodePointScale();
-            const picOffsets = this.spatialPicOffsets;
-            const picNodes = this.spatialPicNodes;
-            const dim = this.spatialDim;
-            const dimMinus1 = dim - 1;
-            const scanCap = 2800;
-            const rawCap = 40_000;
-            let scanned = 0;
-            let rawVisited = 0;
+        if (N <= 15_000) {
+          const pics = this.pictureNodeIndices;
+          for (let k = 0; k < pics.length; k++) {
+            const i = pics[k];
+            if (!this.is3D && this.rawScreenR[i] < minZoomRawR) continue;
+            if (this.is3D && this.rawScreenR[i] < 3.8) continue;
+            if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
+            considerNode(i, 0, 30);
+            if (candidates.length >= 1_200) break;
+          }
+        } else if (this.spotlightIndex === -1 && pos.length >= N * 3) {
+          // Query spatial grid cells fairly across the ENTIRE visible viewport (center-outward in 2D,
+          // near-depth-first in 3D) with no premature bottom-row cutoff so zooming closer enriches
+          // avatars evenly without ever wiping visible stars in other regions of the screen.
+          this.ensureSpatialIndex();
+          const hw = this.width * 0.5;
+          const hh = this.height * 0.5;
+          const nodeScale = this.getNodePointScale();
+          const picOffsets = this.spatialPicOffsets;
+          const picNodes = this.spatialPicNodes;
+          const dim = this.spatialDim;
+          const dimMinus1 = dim - 1;
+          const scanCap = 3_600;
+          const rawCap = 60_000;
+          let scanned = 0;
+          let rawVisited = 0;
 
-            if (!this.is3D) {
-              if (zoomRatio > 1.2 || isSparseViewport) {
-                const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWX - this.spatialMinX) * this.spatialInvW)));
-                const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWX - this.spatialMinX) * this.spatialInvW)));
-                const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWY - this.spatialMinY) * this.spatialInvH)));
-                const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWY - this.spatialMinY) * this.spatialInvH)));
-                for (let gy = gy0; gy <= gy1 && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; gy++) {
-                  const row = gy * dim;
-                  for (let gx = gx0; gx <= gx1 && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; gx++) {
-                    const c = row + gx;
-                    const start = picOffsets[c];
-                    const end = picOffsets[c + 1];
-                    for (let k = start; k < end && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; k++) {
-                      const idx = picNodes[k];
-                      rawVisited++;
-                      const o = idx * 3;
-                      if (pos[o] < minWX || pos[o] > maxWX || pos[o + 1] < minWY || pos[o + 1] > maxWY) {
-                        continue;
-                      }
-                      scanned++;
-                      if (seen.has(idx)) continue;
-                      this.projectSingleNode(idx, hw, hh, nodeScale);
-                      if (this.rawScreenR[idx] < minZoomRawR) continue;
-                      considerNode(idx, 0, 30);
-                    }
-                  }
+          if (!this.is3D) {
+            if (zoomRatio > 1.2 || isSparseViewport) {
+              const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWX - this.spatialMinX) * this.spatialInvW)));
+              const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWX - this.spatialMinX) * this.spatialInvW)));
+              const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWY - this.spatialMinY) * this.spatialInvH)));
+              const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWY - this.spatialMinY) * this.spatialInvH)));
+
+              const visCells: { cell: number; distSq: number }[] = [];
+              let totalInCells = 0;
+              for (let gy = gy0; gy <= gy1; gy++) {
+                const row = gy * dim;
+                const ccy = this.spatialMinY + (gy + 0.5) * this.spatialCellH;
+                const dy = ccy - this.targetY;
+                for (let gx = gx0; gx <= gx1; gx++) {
+                  const c = row + gx;
+                  const count = picOffsets[c + 1] - picOffsets[c];
+                  if (count <= 0) continue;
+                  const ccx = this.spatialMinX + (gx + 0.5) * this.spatialCellW;
+                  const dx = ccx - this.targetX;
+                  visCells.push({ cell: c, distSq: dx * dx + dy * dy });
+                  totalInCells += count;
                 }
               }
-            } else {
-              // 3D: only cells close enough that a node could exceed rawR >= 3.8px can bloom into an avatar
-              const maxAvatarDepth = (this.maxNodeSize * nodeScale) / (3.8 * 2);
-              const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
-              const frustumTan = tanHalfFov * Math.hypot(aspect, 1);
-              const { fx, fy, fz } = this.getCameraBasis();
-              const cellR = this.spatialCellRadius;
-              const dimSq = dim * dim;
-              const picCells = this.spatialPicNonEmptyCells;
-              for (let ci = 0; ci < picCells.length && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; ci++) {
-                const c = picCells[ci];
-                const gz = Math.floor(c / dimSq);
-                const rem = c - gz * dimSq;
-                const gy = Math.floor(rem / dim);
-                const gx = rem - gy * dim;
-                const ccx = this.spatialMinX + (gx + 0.5) * this.spatialCellW;
-                const ccy = this.spatialMinY + (gy + 0.5) * this.spatialCellH;
-                const ccz = this.spatialMinZ + (gz + 0.5) * this.spatialCellD;
-                const vx = ccx - this.camX;
-                const vy = ccy - this.camY;
-                const vz = ccz - this.camZ;
-                const t = vx * fx + vy * fy + vz * fz;
-                if (t < -cellR || t - cellR > maxAvatarDepth) continue;
-                const perpSq = vx * vx + vy * vy + vz * vz - t * t;
-                const coneR = Math.max(0, t) * frustumTan + cellR;
-                if (perpSq > coneR * coneR) continue;
+              if (visCells.length > 1) {
+                visCells.sort((a, b) => a.distSq - b.distSq);
+              }
+              const perCellCap =
+                totalInCells <= scanCap
+                  ? scanCap
+                  : Math.max(24, Math.ceil(scanCap / Math.max(1, visCells.length)));
+
+              for (let ci = 0; ci < visCells.length && scanned < scanCap && rawVisited < rawCap; ci++) {
+                const c = visCells[ci].cell;
                 const start = picOffsets[c];
                 const end = picOffsets[c + 1];
-                for (let k = start; k < end && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; k++) {
+                let cellAccepted = 0;
+                for (
+                  let k = start;
+                  k < end && cellAccepted < perCellCap && scanned < scanCap && rawVisited < rawCap;
+                  k++
+                ) {
                   const idx = picNodes[k];
                   rawVisited++;
+                  const o = idx * 3;
+                  if (pos[o] < minWX || pos[o] > maxWX || pos[o + 1] < minWY || pos[o + 1] > maxWY) {
+                    continue;
+                  }
+                  scanned++;
                   if (seen.has(idx)) continue;
                   this.projectSingleNode(idx, hw, hh, nodeScale);
-                  if (this.rawScreenR[idx] < 3.8) continue;
-                  scanned++;
+                  if (this.rawScreenR[idx] < minZoomRawR) continue;
+                  cellAccepted++;
                   considerNode(idx, 0, 30);
                 }
+              }
+            }
+          } else {
+            // 3D: sort close frustum cells nearest-first so approaching stars always bloom smoothly
+            const maxAvatarDepth = (this.maxNodeSize * nodeScale) / (3.8 * 2);
+            const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
+            const frustumTan = tanHalfFov * Math.hypot(aspect, 1);
+            const { fx, fy, fz } = this.getCameraBasis();
+            const cellR = this.spatialCellRadius;
+            const dimSq = dim * dim;
+            const picCells = this.spatialPicNonEmptyCells;
+            const frustumCells: { cell: number; nearDepth: number; depth: number }[] = [];
+            let totalInCells = 0;
+            for (let ci = 0; ci < picCells.length; ci++) {
+              const c = picCells[ci];
+              const gz = Math.floor(c / dimSq);
+              const rem = c - gz * dimSq;
+              const gy = Math.floor(rem / dim);
+              const gx = rem - gy * dim;
+              const ccx = this.spatialMinX + (gx + 0.5) * this.spatialCellW;
+              const ccy = this.spatialMinY + (gy + 0.5) * this.spatialCellH;
+              const ccz = this.spatialMinZ + (gz + 0.5) * this.spatialCellD;
+              const vx = ccx - this.camX;
+              const vy = ccy - this.camY;
+              const vz = ccz - this.camZ;
+              const t = vx * fx + vy * fy + vz * fz;
+              if (t < -cellR || t - cellR > maxAvatarDepth) continue;
+              const perpSq = vx * vx + vy * vy + vz * vz - t * t;
+              const coneR = Math.max(0, t) * frustumTan + cellR;
+              if (perpSq > coneR * coneR) continue;
+              frustumCells.push({ cell: c, nearDepth: Math.max(0, t - cellR), depth: t });
+              totalInCells += picOffsets[c + 1] - picOffsets[c];
+            }
+            if (frustumCells.length > 1) {
+              frustumCells.sort((a, b) => a.nearDepth - b.nearDepth || a.depth - b.depth);
+            }
+            const perCellCap =
+              totalInCells <= scanCap
+                ? scanCap
+                : Math.max(24, Math.ceil(scanCap / Math.max(1, frustumCells.length)));
+            for (let ci = 0; ci < frustumCells.length && scanned < scanCap && rawVisited < rawCap; ci++) {
+              const c = frustumCells[ci].cell;
+              const start = picOffsets[c];
+              const end = picOffsets[c + 1];
+              let cellAccepted = 0;
+              for (
+                let k = start;
+                k < end && cellAccepted < perCellCap && scanned < scanCap && rawVisited < rawCap;
+                k++
+              ) {
+                const idx = picNodes[k];
+                rawVisited++;
+                if (seen.has(idx)) continue;
+                this.projectSingleNode(idx, hw, hh, nodeScale);
+                if (this.rawScreenR[idx] < 3.8) continue;
+                scanned++;
+                cellAccepted++;
+                considerNode(idx, 0, 30);
               }
             }
           }
@@ -4967,12 +5080,13 @@ export class NetworkGraphRenderer {
       }
 
       candidates.sort((a, b) => b.score - a.score);
-      const maxAvatars = this.width < 640 ? 40 : 68;
+      const maxAvatars = this.width < 640 ? 48 : 80;
       const targetMap = new Map<number, { img: HTMLImageElement; radius: number; alpha: number; z: number }>();
 
       let activeSlots = 0;
-      for (let i = 0; i < candidates.length && activeSlots < maxAvatars; i++) {
-        const c = candidates[i];
+      let cursor = 0;
+      for (; cursor < candidates.length && activeSlots < maxAvatars; cursor++) {
+        const c = candidates[cursor];
         const picUrl = data.pictures[c.idx]!;
         if (this.avatarCache.isFailed(picUrl)) continue;
         activeSlots++;
@@ -4981,6 +5095,21 @@ export class NetworkGraphRenderer {
           const dimmed = this.nodeHighlights[c.idx] < -0.5;
           targetMap.set(c.idx, {
             img,
+            radius: c.radius,
+            alpha: (dimmed ? 0.22 : 1.0) * c.fade,
+            z: c.z,
+          });
+        }
+      }
+      // Never evict an already-visible avatar while a higher-ranked replacement is still downloading.
+      if (targetMap.size < maxAvatars && this.avatarAnim.size > 0) {
+        for (; cursor < candidates.length && targetMap.size < maxAvatars; cursor++) {
+          const c = candidates[cursor];
+          const prevAnim = this.avatarAnim.get(c.idx);
+          if (!prevAnim || prevAnim.alpha < 0.12) continue;
+          const dimmed = this.nodeHighlights[c.idx] < -0.5;
+          targetMap.set(c.idx, {
+            img: prevAnim.img,
             radius: c.radius,
             alpha: (dimmed ? 0.22 : 1.0) * c.fade,
             z: c.z,

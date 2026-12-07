@@ -7,7 +7,7 @@ import {
 // graph Canvas2D overlay. Strictly routes all external images through imgproxy.iris.to
 // (matching iris-social / iris-kit) with zero fallback to raw third-party origins.
 
-const MAX_CACHED = 200;
+const MAX_CACHED = 600;
 const MAX_CONCURRENT = 6;
 const MAX_FAILED = 512;
 const FAILED_COOLDOWN_MS = 30_000;
