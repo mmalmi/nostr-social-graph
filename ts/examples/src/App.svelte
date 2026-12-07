@@ -1017,6 +1017,7 @@
     let startHeight = startDetent === "full" ? metrics.fullHeight : metrics.halfHeight;
     let lastVisibleHeight = startHeight;
     let fromHandle = false;
+    let inHorizontalScroller = false;
     let atTop = true;
     let lock: "none" | "sheet" | "scroll" | "horizontal" = "none";
 
@@ -1027,10 +1028,7 @@
       const t = e.touches[0];
       const target = e.target as HTMLElement | null;
       fromHandle = Boolean(target?.closest("[data-sheet-handle]"));
-      if (!fromHandle && target?.closest(".overflow-x-auto")) {
-        lock = "horizontal";
-        return;
-      }
+      inHorizontalScroller = !fromHandle && Boolean(target?.closest(".overflow-x-auto"));
       const now = performance.now();
       startX = t.clientX;
       startY = t.clientY;
@@ -1055,6 +1053,10 @@
       const now = performance.now();
 
       if (lock === "none") {
+        if (inHorizontalScroller && Math.abs(dx) > 6 && Math.abs(dx) >= Math.abs(dy)) {
+          lock = "horizontal";
+          return;
+        }
         if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
           lock = "horizontal";
           return;
@@ -1123,14 +1125,17 @@
     if (e.pointerType === "touch" || e.button !== 0 || window.innerWidth >= 768) return;
     const target = e.target as HTMLElement | null;
     const fromHandle = Boolean(target?.closest("[data-sheet-handle]"));
-    if (!fromHandle && target?.closest("button, a, input, select, .overflow-x-auto")) return;
+    if (!fromHandle && target?.closest("button, a, input, select")) return;
+    const inHorizontalScroller = !fromHandle && Boolean(target?.closest(".overflow-x-auto"));
     const atTop = (sheetBodyEl?.scrollTop ?? 0) <= 1;
     if (!fromHandle && !atTop) return;
 
+    const startX = e.clientX;
     const startY = e.clientY;
     const startDetent: "half" | "full" = sheetExpanded ? "full" : "half";
     const startHeight = startDetent === "full" ? sheetMetrics.fullHeight : sheetMetrics.halfHeight;
     let dragging = false;
+    let cancelled = false;
     let lastY = startY;
     let lastMoveTime = performance.now();
     let velSampleY = startY;
@@ -1139,10 +1144,20 @@
     let lastVisibleHeight = startHeight;
 
     const onMove = (ev: PointerEvent) => {
+      if (cancelled) return;
+      const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       const now = performance.now();
       if (!dragging) {
-        if (fromHandle ? Math.abs(dy) > 5 : dy > 6 || (!sheetExpanded && dy < -6)) {
+        if (inHorizontalScroller && Math.abs(dx) > 6 && Math.abs(dx) >= Math.abs(dy)) {
+          cancelled = true;
+          return;
+        }
+        if (
+          fromHandle
+            ? Math.abs(dy) > 5
+            : (dy > 6 || (!sheetExpanded && dy < -6)) && Math.abs(dy) > Math.abs(dx)
+        ) {
           dragging = true;
           suppressHandleClick = true;
           sheetDragging = true;

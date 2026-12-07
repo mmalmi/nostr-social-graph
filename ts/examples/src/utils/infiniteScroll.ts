@@ -50,9 +50,30 @@ export interface HorizontalWheelScrollParams {
 }
 
 /**
- * Svelte action: non-passive wheel listener + dynamic overflow edge fadeout mask
- * for horizontal scrollers. Converts vertical wheel deltas to horizontal scroll
- * without scrolling parent cards and fades overflowing horizontal edge(s).
+ * Resolve horizontal scroll delta for a wheel event over a horizontal scroller.
+ * Only genuinely horizontal gestures (`|deltaX| > |deltaY|`) or explicit `Shift + wheel`
+ * are captured; vertical scrolls return `0` so they propagate naturally to vertical ancestors.
+ */
+export function resolveHorizontalWheelDelta(event: {
+  deltaX: number;
+  deltaY: number;
+  shiftKey?: boolean;
+}): number {
+  const absX = Math.abs(event.deltaX);
+  const absY = Math.abs(event.deltaY);
+  if (event.shiftKey && absY > 0 && absX === 0) {
+    return event.deltaY;
+  }
+  if (absX > 0 && absX > absY) {
+    return event.deltaX;
+  }
+  return 0;
+}
+
+/**
+ * Svelte action: wheel listener + dynamic overflow edge fadeout mask
+ * for horizontal scrollers. Captures horizontal wheel / Shift+wheel gestures
+ * without blocking vertical scroll propagation to parent containers.
  */
 export function horizontalWheelScroll(
   el: HTMLElement,
@@ -96,9 +117,10 @@ export function horizontalWheelScroll(
 
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + 1) return;
+      const delta = resolveHorizontalWheelDelta(e);
+      if (delta === 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
       el.scrollLeft += delta;
       syncOverflowFade();
     };

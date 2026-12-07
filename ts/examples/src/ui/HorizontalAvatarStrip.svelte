@@ -78,7 +78,7 @@
     includeBioInTitle = true,
     className = "flex flex-col gap-1",
     headerClassName = "flex items-center justify-between gap-2 min-h-[18px] w-full overflow-hidden",
-    stripClassName = "flex items-center gap-2 overflow-x-auto overscroll-contain no-scrollbar py-2 px-1.5 min-h-[50px]",
+    stripClassName = "flex items-center gap-2 overflow-x-auto overscroll-x-contain no-scrollbar py-2 px-1.5 min-h-[50px]",
     testId = undefined,
   }: Props = $props();
 

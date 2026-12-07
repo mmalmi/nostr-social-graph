@@ -963,6 +963,82 @@ test.describe("examples web app E2E", () => {
     expect(new Set(nextCardFrames.map((f) => f.postsTop)).size).toBe(1);
     expect(coldResult.totalShifts).toBe(idleResult.shiftsBeforeProfile);
 
+    // 4. Horizontal avatar strips must let vertical wheel events propagate to the card body
+    //    and only capture genuinely horizontal or Shift+wheel gestures (with overscroll-x-contain).
+    const wheelCheck = await page.evaluate(() => {
+      const card = document.querySelector('aside [data-card-active="true"]');
+      const scrollBody = card?.querySelector('[data-testid="profile-scroll-body"]') as HTMLElement | null;
+      const stripScroller = card?.querySelector(
+        '[data-testid="profile-following-strip"] .overflow-x-auto'
+      ) as HTMLElement | null;
+      if (!scrollBody || !stripScroller) return null;
+
+      const cs = getComputedStyle(stripScroller);
+      stripScroller.scrollLeft = 0;
+
+      let parentSawVertical = false;
+      let parentSawHorizontal = false;
+      const onParentWheel = (ev: WheelEvent) => {
+        if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) parentSawVertical = true;
+        else parentSawHorizontal = true;
+      };
+      scrollBody.addEventListener("wheel", onParentWheel);
+
+      const verticalEv = new WheelEvent("wheel", {
+        deltaX: 0,
+        deltaY: 160,
+        bubbles: true,
+        cancelable: true,
+      });
+      stripScroller.dispatchEvent(verticalEv);
+      const scrollLeftAfterVertical = stripScroller.scrollLeft;
+
+      const horizontalEv = new WheelEvent("wheel", {
+        deltaX: 160,
+        deltaY: 10,
+        bubbles: true,
+        cancelable: true,
+      });
+      stripScroller.dispatchEvent(horizontalEv);
+      const scrollLeftAfterHorizontal = stripScroller.scrollLeft;
+
+      const shiftVerticalEv = new WheelEvent("wheel", {
+        deltaX: 0,
+        deltaY: 120,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      stripScroller.dispatchEvent(shiftVerticalEv);
+      const scrollLeftAfterShift = stripScroller.scrollLeft;
+
+      scrollBody.removeEventListener("wheel", onParentWheel);
+      return {
+        overscrollX: cs.overscrollBehaviorX,
+        overscrollY: cs.overscrollBehaviorY,
+        verticalPrevented: verticalEv.defaultPrevented,
+        parentSawVertical,
+        scrollLeftAfterVertical,
+        horizontalPrevented: horizontalEv.defaultPrevented,
+        parentSawHorizontal,
+        scrollLeftAfterHorizontal,
+        shiftPrevented: shiftVerticalEv.defaultPrevented,
+        scrollLeftAfterShift,
+      };
+    });
+
+    expect(wheelCheck).not.toBeNull();
+    expect(wheelCheck!.overscrollX).toBe("contain");
+    expect(wheelCheck!.overscrollY).toBe("auto");
+    expect(wheelCheck!.verticalPrevented).toBe(false);
+    expect(wheelCheck!.parentSawVertical).toBe(true);
+    expect(wheelCheck!.scrollLeftAfterVertical).toBe(0);
+    expect(wheelCheck!.horizontalPrevented).toBe(true);
+    expect(wheelCheck!.parentSawHorizontal).toBe(false);
+    expect(wheelCheck!.scrollLeftAfterHorizontal).toBeGreaterThan(0);
+    expect(wheelCheck!.shiftPrevented).toBe(true);
+    expect(wheelCheck!.scrollLeftAfterShift).toBeGreaterThan(wheelCheck!.scrollLeftAfterHorizontal);
+
     await ctx.close();
     expect(pageErrors).toEqual([]);
   });

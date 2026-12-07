@@ -35,6 +35,7 @@ import {
 import {
   buildHorizontalOverflowMask,
   computeHorizontalOverflowState,
+  resolveHorizontalWheelDelta,
 } from "../examples/src/utils/infiniteScroll";
 import {
   clearLoadedImageThumbnails,
@@ -1530,6 +1531,16 @@ describe("Horizontal overflow fade helpers", () => {
     expect(buildHorizontalOverflowMask("left", 24)).toBe(
       "linear-gradient(to right, transparent 0%, #000 24px, #000 100%)"
     );
+  });
+
+  it("only captures horizontal wheel and Shift+wheel gestures so vertical scrolls propagate", () => {
+    expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120 })).toBe(0);
+    expect(resolveHorizontalWheelDelta({ deltaX: 12, deltaY: 80 })).toBe(0);
+    expect(resolveHorizontalWheelDelta({ deltaX: 20, deltaY: 20 })).toBe(0);
+    expect(resolveHorizontalWheelDelta({ deltaX: 80, deltaY: 12 })).toBe(80);
+    expect(resolveHorizontalWheelDelta({ deltaX: -60, deltaY: 0 })).toBe(-60);
+    expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: true })).toBe(120);
+    expect(resolveHorizontalWheelDelta({ deltaX: 90, deltaY: 0, shiftKey: true })).toBe(90);
   });
 });
 
