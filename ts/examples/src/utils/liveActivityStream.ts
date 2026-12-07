@@ -700,7 +700,7 @@ type QueuedEffect =
 export class LiveNostrActivityStream {
   private callbacks: LiveActivityCallbacks;
   private options?: LiveActivityStreamOptions;
-  private pubKeyToIndex = new Map<string, number>();
+  private pubKeyToIndex: ReadonlyMap<string, number> = new Map<string, number>();
   private hiddenPubKeys = new Set<string>();
   private mode: LiveStreamMode = "off";
 
@@ -746,12 +746,22 @@ export class LiveNostrActivityStream {
     void warmupVerifier().catch(() => {});
   }
 
-  setGraphIndex(pubKeys: readonly string[], hiddenPubKeys?: readonly string[]): void {
+  setGraphIndex(
+    pubKeys: readonly string[],
+    hiddenPubKeys?: readonly string[],
+    prebuiltIndex?: ReadonlyMap<string, number>
+  ): void {
     const hidden = new Set<string>();
     if (hiddenPubKeys) {
       for (let i = 0; i < hiddenPubKeys.length; i++) {
         hidden.add(hiddenPubKeys[i].toLowerCase());
       }
+    }
+    if (prebuiltIndex) {
+      this.hiddenPubKeys = hidden;
+      this.pubKeyToIndex = prebuiltIndex;
+      this.queue.length = 0;
+      return;
     }
     const map = new Map<string, number>();
     for (let i = 0; i < pubKeys.length; i++) {
@@ -1044,6 +1054,7 @@ export class LiveNostrActivityStream {
 
     const visibleTargets: number[] = [];
     for (let i = 0; i < mentions.length && visibleTargets.length < MAX_TARGETS_PER_EVENT; i++) {
+      if (this.hiddenPubKeys.has(mentions[i])) continue;
       const idx = map.get(mentions[i]);
       if (idx !== undefined && idx !== senderIdx) {
         visibleTargets.push(idx);

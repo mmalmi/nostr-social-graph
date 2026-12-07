@@ -405,15 +405,23 @@ function initializeClusterPositions(
     const baseY = hasSector ? sectorY[c] : Math.sin(goldenAngle * i) * 220 * layoutScale;
     const baseZ = hasSector ? sectorZ[c] : (is3D ? Math.sin(i * 1.13) * 140 * layoutScale : 0);
 
-    const spreadR = (24 + Math.sqrt(cSize) * 4.4) * Math.sqrt((localIdx + 0.5) / cSize);
+    const maxClusterSpread =
+      sectorCount > 1 ? sectorRadius * (is3D ? 0.48 : 0.50) : 24 + Math.sqrt(cSize) * 4.4;
+    const clusterSpread = Math.min(24 + Math.sqrt(cSize) * 4.4, maxClusterSpread);
     if (is3D) {
-      const y = 1 - ((localIdx + 0.5) / cSize) * 2;
+      // Murmur3-mixed latitude independent of goldenAngle so 3D clusters form isotropic spherical clouds
+      let h = Math.imul((localIdx + 1) ^ Math.imul(c + 1, 0x9e3779b1), 0x85ebca6b);
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+      const u = (((h ^ (h >>> 16)) >>> 0) + 0.5) / 4294967296;
+      const y = 1 - u * 2;
       const radAtY = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = goldenAngle * localIdx + c * 1.7;
+      const spreadR = clusterSpread * Math.cbrt((localIdx + 0.5) / cSize);
       posX[i] = baseX + Math.cos(theta) * radAtY * spreadR;
       posY[i] = baseY + y * spreadR;
       posZ[i] = baseZ + Math.sin(theta) * radAtY * spreadR;
     } else {
+      const spreadR = clusterSpread * Math.sqrt((localIdx + 0.5) / cSize);
       const theta = goldenAngle * localIdx + c * 1.7;
       posX[i] = baseX + Math.cos(theta) * spreadR;
       posY[i] = baseY + Math.sin(theta) * spreadR;
@@ -567,7 +575,7 @@ function stepPhysics(): void {
   // Use O(N) Particle-Mesh grid repulsion for large graphs (N > 8,000) and exact Barnes-Hut below
   const repulsion = N > 40_000 ? 160 : N > 15_000 ? 185 : N > 5_000 ? 210 : N > 1_500 ? 270 : 340;
   if (N > 8_000) {
-    const repStride = N > 40_000 ? 2 : 1;
+    const repStride = N > 150_000 ? 4 : N > 40_000 ? 2 : 1;
     if (tickCount % repStride === 0) {
       computeGridRepulsion(repulsion);
     }
@@ -748,15 +756,17 @@ function stepPhysics(): void {
   const decay =
     pinnedMask !== null
       ? 0.915
-      : N > 40_000
-        ? 0.922
-        : N > 15_000
-          ? 0.948
-          : N > 5_000
-            ? 0.964
-            : N > 1_500
-              ? 0.974
-              : 0.980;
+      : N > 150_000
+        ? 0.895
+        : N > 40_000
+          ? 0.922
+          : N > 15_000
+            ? 0.948
+            : N > 5_000
+              ? 0.964
+              : N > 1_500
+                ? 0.974
+                : 0.980;
   alpha *= decay;
 }
 
@@ -893,8 +903,8 @@ function runFreshLayout(msg: {
   lastEmitMs = 0;
   if (N > PRESETTLE_NODE_THRESHOLD) {
     // Large graphs: pre-settle offscreen inside the worker using O(N) grid repulsion
-    // (~60ms at 25k, ~220ms at 100k) and deliver one clean settled frame with zero choppy stepping.
-    preSettleTicks(N > 40_000 ? 55 : 65, 0.01);
+    // (~60ms at 25k, ~220ms at 100k, ~500ms at 370k) and deliver one clean settled frame with zero choppy stepping.
+    preSettleTicks(N > 150_000 ? 32 : N > 40_000 ? 55 : 65, 0.01);
     alpha = 0;
     emitPositions(true);
   } else {

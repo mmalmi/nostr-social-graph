@@ -32,7 +32,11 @@
   } from "../utils/liveActivityStream";
   import { requestMissingProfiles } from "../utils/liveNostr";
   import { LiveWhisperThrottle } from "../utils/liveWhisperThrottle";
-  import { settingsStore } from "../utils/settings";
+  import {
+    GRAPH_NODE_LIMIT_OPTIONS,
+    INFINITE_GRAPH_NODE_LIMIT,
+    settingsStore,
+  } from "../utils/settings";
   import { appSettings, exchangeRateState } from "../utils/stores";
   import { graphClient } from "../worker/graphClient";
   import type { NostrListEvent, VisualGraphPayload } from "../worker/protocol";
@@ -42,7 +46,6 @@
   const LIVE_WHISPER_DEDUP_MS = 4_000;
   const LIVE_WHISPER_MAX = 60;
   const LIVE_WHISPER_SCROLLED_MAX = 160;
-  const NODE_LIMIT_OPTIONS = [1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000] as const;
   const INFINITE_DEGREE = 1000;
 
   const COLOR_MODE_OPTIONS: readonly { value: GraphColorMode; label: string }[] = [
@@ -125,7 +128,7 @@
   const liveWhisperThrottle = new LiveWhisperThrottle();
   const pendingLiveLists = new Map<string, NostrListEvent>();
   let liveListFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  let pubKeyIndexMap = new Map<string, number>();
+  let pubKeyIndexMap: ReadonlyMap<string, number> = new Map<string, number>();
   let liveFeedSeq = 0;
 
   let liveOpenedAt = $state(Date.now());
@@ -414,7 +417,11 @@
     let cancelled = false;
     if (liveStream) {
       if (graphData) {
-        liveStream.setGraphIndex(graphData.pubKeys, graphData.overmutedPubKeys);
+        liveStream.setGraphIndex(
+          graphData.pubKeys,
+          graphData.overmutedPubKeys,
+          graphData.pubKeyToIndex
+        );
       }
       liveStream.setMode(mode);
       return;
@@ -696,7 +703,11 @@
           liveStream = stream;
         }
         if (graphData) {
-          stream.setGraphIndex(graphData.pubKeys, graphData.overmutedPubKeys);
+          stream.setGraphIndex(
+            graphData.pubKeys,
+            graphData.overmutedPubKeys,
+            graphData.pubKeyToIndex
+          );
         }
         stream.setMode(mode);
       })
@@ -756,12 +767,16 @@
         if (cancelled || myRunId !== runId) return;
         const extractMs = +(performance.now() - t0).toFixed(1);
         graphData = payload;
-        const pkMap = new Map<string, number>();
-        for (let i = 0; i < payload.pubKeys.length; i++) {
-          pkMap.set(payload.pubKeys[i], i);
+        if (payload.pubKeyToIndex) {
+          pubKeyIndexMap = payload.pubKeyToIndex;
+        } else {
+          const pkMap = new Map<string, number>();
+          for (let i = 0; i < payload.pubKeys.length; i++) {
+            pkMap.set(payload.pubKeys[i], i);
+          }
+          pubKeyIndexMap = pkMap;
         }
-        pubKeyIndexMap = pkMap;
-        liveStream?.setGraphIndex(payload.pubKeys, payload.overmutedPubKeys);
+        liveStream?.setGraphIndex(payload.pubKeys, payload.overmutedPubKeys, pubKeyIndexMap);
         meta = {
           nodeCount: payload.nodeCount,
           edgeCount: payload.edgeCount,
@@ -904,14 +919,19 @@
     })),
     {
       value: INFINITE_DEGREE,
-      label: "∞",
+      label: "∞°",
       meta: totalReachableCount > 0 ? formatCompact(totalReachableCount) : undefined,
     },
   ]);
 
-  const nodeLimitOptions = NODE_LIMIT_OPTIONS.map((opt) => ({
+  const nodeLimitOptions = GRAPH_NODE_LIMIT_OPTIONS.map((opt) => ({
     value: opt,
-    label: formatCompact(opt),
+    label:
+      opt === INFINITE_GRAPH_NODE_LIMIT
+        ? "∞"
+        : opt >= 1_000_000 && opt % 1_000_000 === 0
+          ? `${opt / 1_000_000}M`
+          : formatCompact(opt),
   }));
 
   function setShowDistance(next: number) {

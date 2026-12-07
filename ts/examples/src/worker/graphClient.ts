@@ -396,6 +396,7 @@ class GraphWorkerClient {
     for (let i = 0; i < payload.pubKeys.length; i++) {
       indexByPubKey.set(payload.pubKeys[i].toLowerCase(), i);
     }
+    payload.pubKeyToIndex = indexByPubKey;
     this.visualSubgraphProfiles = {
       indexByPubKey,
       names: payload.names,

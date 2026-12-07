@@ -83,6 +83,7 @@ export interface VisualGraphPayload extends VisualSubgraphData {
   names: string[];
   nip05s: string[];
   pictures: (string | undefined)[];
+  pubKeyToIndex?: ReadonlyMap<string, number>;
 }
 
 export interface InitConfig {

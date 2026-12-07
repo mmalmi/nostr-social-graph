@@ -14,9 +14,22 @@ export const DEFAULT_GRAPH_RELAYS = [
 export type GraphDisplayColorMode = "clusters" | "distance";
 
 export const VALID_GRAPH_DISTANCES = new Set([1, 2, 3, 4, 1000]);
-export const VALID_GRAPH_NODE_LIMITS = new Set([
-  1000, 3000, 5000, 10000, 15000, 25000, 50000, 100000,
-]);
+export const INFINITE_GRAPH_NODE_LIMIT = 0;
+export const GRAPH_NODE_LIMIT_OPTIONS = [
+  1000,
+  3000,
+  5000,
+  10000,
+  15000,
+  25000,
+  50000,
+  100000,
+  250000,
+  500000,
+  1000000,
+  INFINITE_GRAPH_NODE_LIMIT,
+] as const;
+export const VALID_GRAPH_NODE_LIMITS = new Set<number>(GRAPH_NODE_LIMIT_OPTIONS);
 
 export interface GraphAppSettings {
   relays: string[];

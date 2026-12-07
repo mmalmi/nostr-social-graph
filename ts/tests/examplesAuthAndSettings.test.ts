@@ -11,6 +11,7 @@ import {
 } from "../examples/src/utils/auth";
 import {
   DEFAULT_GRAPH_RELAYS,
+  INFINITE_GRAPH_NODE_LIMIT,
   normalizeAppSettings,
   normalizeRelayUrl,
   settingsStore,
@@ -293,6 +294,11 @@ describe("examples settings store", () => {
       liveEnabled: false,
       liveFeedOpen: false,
     });
+
+    // High & unlimited node limits are accepted during settings normalization
+    for (const limit of [250000, 500000, 1000000, INFINITE_GRAPH_NODE_LIMIT]) {
+      expect(normalizeAppSettings({ graphNodeLimit: limit }).graphNodeLimit).toBe(limit);
+    }
 
     // Invalid display values fall back safely during normalization (legacy keys ignored)
     const fallbackNorm = normalizeAppSettings({

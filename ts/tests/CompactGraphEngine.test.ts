@@ -127,6 +127,39 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(comm.clusterSizes[3]).toBeGreaterThanOrEqual(20);
   });
 
+  it("extracts unlimited visual subgraphs without 120k clamping and clamps huge community counts safely", () => {
+    const expandedBytes = new Uint8Array(
+      fs.readFileSync(path.join(tsRoot, "examples/public/social-graph-expanded.bin"))
+    );
+    const g = CompactSocialGraph.fromBinary(DEFAULT_ROOT, expandedBytes);
+    const allVisible = g.visibleSize().users;
+
+    // Sentinel 0 (∞) returns all reachable visible nodes rather than stopping at 100k
+    const unlimited = g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 0 });
+    expect(unlimited.nodeCount).toBe(allVisible);
+    expect(unlimited.nodeCount).toBeGreaterThan(100_000);
+    // Spanning-edge reservation keeps every non-root reachable node connected
+    expect(unlimited.edgeCount).toBeGreaterThanOrEqual(unlimited.nodeCount - 1);
+
+    // Community detection never overflows Uint16Array even with >65,535 isolated nodes
+    const isolatedN = 70_000;
+    const comm = detectCommunities(
+      isolatedN,
+      new Uint32Array([1, 2]),
+      new Uint8Array([1]),
+      0
+    );
+    expect(comm.clusterCount).toBeLessThanOrEqual(65_535);
+    expect(comm.clusterSizes.length).toBe(comm.clusterCount);
+    // Tail isolates must land in the last slot rather than wrapping to cluster 0
+    expect(comm.clusterSizes[0]).toBeLessThan(10);
+    let maxCid = 0;
+    for (let i = 0; i < comm.clusterIds.length; i++) {
+      if (comm.clusterIds[i] > maxCid) maxCid = comm.clusterIds[i];
+    }
+    expect(maxCid).toBe(comm.clusterCount - 1);
+  });
+
   it("formats deterministic iris-kit coolNames instead of hex prefixes", () => {
     const pk = "32e1827635450ebb3c5a7d12c1f8e7b2b514439ac10a67eef3d9fd9c5c68e245";
     expect(coolName(pk)).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);

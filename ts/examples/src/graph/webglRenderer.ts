@@ -411,11 +411,17 @@ export function hasValidLayoutPositions(
  * nodes and edges so ONLY changed elements animate instead of restarting the whole graph.
  */
 export function planIncrementalGraphPatch(
-  prevData: Pick<VisualGraphPayload, "nodeCount" | "rootIndex" | "pubKeys" | "edgeCount" | "edges">,
+  prevData: Pick<
+    VisualGraphPayload,
+    "nodeCount" | "rootIndex" | "pubKeys" | "edgeCount" | "edges" | "pubKeyToIndex"
+  >,
   prevPositions: Float32Array,
   prevClusterIds: Uint16Array,
   prevClusterCount: number,
-  nextData: Pick<VisualGraphPayload, "nodeCount" | "rootIndex" | "pubKeys" | "edgeCount" | "edges">,
+  nextData: Pick<
+    VisualGraphPayload,
+    "nodeCount" | "rootIndex" | "pubKeys" | "edgeCount" | "edges" | "pubKeyToIndex"
+  >,
   is3D: boolean
 ): IncrementalGraphPatchPlan | null {
   const prevN = prevData.nodeCount;
@@ -432,27 +438,33 @@ export function planIncrementalGraphPatch(
   const ratio = Math.max(prevN, nextN) / Math.max(1, Math.min(prevN, nextN));
   if (ratio > 2.5) return null;
 
-  const prevMap = new Map<string, number>();
-  for (let i = 0; i < prevN; i++) {
-    prevMap.set(prevData.pubKeys[i].toLowerCase(), i);
+  let prevMap: ReadonlyMap<string, number>;
+  if (prevData.pubKeyToIndex) {
+    prevMap = prevData.pubKeyToIndex;
+  } else {
+    const built = new Map<string, number>();
+    for (let i = 0; i < prevN; i++) {
+      built.set(prevData.pubKeys[i].toLowerCase(), i);
+    }
+    prevMap = built;
   }
 
   const oldIndexForNew = new Int32Array(nextN).fill(-1);
+  const newIndexForOld = new Int32Array(prevN).fill(-1);
   const pinnedMask = new Uint8Array(nextN);
   const seedPositions = new Float32Array(nextN * 3);
   const clusterIds = new Uint16Array(nextN);
   const keptOld = new Uint8Array(prevN);
-  const nextMap = new Map<string, number>();
 
   let overlap = 0;
   const addedIndices: number[] = [];
 
   for (let i = 0; i < nextN; i++) {
     const pk = nextData.pubKeys[i].toLowerCase();
-    nextMap.set(pk, i);
     const oldIdx = prevMap.get(pk);
     if (oldIdx !== undefined) {
       oldIndexForNew[i] = oldIdx;
+      newIndexForOld[oldIdx] = i;
       keptOld[oldIdx] = 1;
       pinnedMask[i] = 1;
       seedPositions[i * 3] = prevPositions[oldIdx * 3];
@@ -540,48 +552,51 @@ export function planIncrementalGraphPatch(
     if (c < clusterCount) clusterSizes[c]++;
   }
 
-  // Diff edges in O(prevE + nextE) using numeric packed keys in next-index space
+  // Diff edges in O(prevE + nextE) using numeric packed keys in next-index space.
+  // On large bulk node-limit resizes, skip the expensive edge Set diff since comets are suppressed past 16 edges.
   const addedEdges: Array<[number, number]> = [];
   const removedEdges: Array<[number, number]> = [];
-  const prevEdgeKeys = new Set<number>();
-  const nextEdgeKeys = new Set<number>();
-  const stride = nextN + 1;
+  const shouldDiffEdges =
+    (addedIndices.length === 0 && overlap === prevN) ||
+    (prevData.edgeCount <= 50_000 && nextData.edgeCount <= 50_000);
 
-  for (let e = 0; e < prevData.edgeCount; e++) {
-    const pu = prevData.edges[e * 2];
-    const pv = prevData.edges[e * 2 + 1];
-    const nu = nextMap.get(prevData.pubKeys[pu].toLowerCase());
-    const nv = nextMap.get(prevData.pubKeys[pv].toLowerCase());
-    if (nu !== undefined && nv !== undefined) {
-      const a = nu < nv ? nu : nv;
-      const b = nu < nv ? nv : nu;
-      prevEdgeKeys.add(a * stride + b);
-    }
-  }
+  if (shouldDiffEdges) {
+    const prevEdgeKeys = new Set<number>();
+    const nextEdgeKeys = new Set<number>();
+    const stride = nextN + 1;
 
-  for (let e = 0; e < nextData.edgeCount; e++) {
-    const nu = nextData.edges[e * 2];
-    const nv = nextData.edges[e * 2 + 1];
-    const a = nu < nv ? nu : nv;
-    const b = nu < nv ? nv : nu;
-    const key = a * stride + b;
-    nextEdgeKeys.add(key);
-    if (!prevEdgeKeys.has(key) && addedEdges.length < 32) {
-      addedEdges.push([nu, nv]);
-    }
-  }
-
-  if (prevEdgeKeys.size > 0) {
-    for (let e = 0; e < prevData.edgeCount && removedEdges.length < 32; e++) {
-      const pu = prevData.edges[e * 2];
-      const pv = prevData.edges[e * 2 + 1];
-      const nu = nextMap.get(prevData.pubKeys[pu].toLowerCase());
-      const nv = nextMap.get(prevData.pubKeys[pv].toLowerCase());
-      if (nu !== undefined && nv !== undefined) {
+    for (let e = 0; e < prevData.edgeCount; e++) {
+      const nu = newIndexForOld[prevData.edges[e * 2]];
+      const nv = newIndexForOld[prevData.edges[e * 2 + 1]];
+      if (nu >= 0 && nv >= 0) {
         const a = nu < nv ? nu : nv;
         const b = nu < nv ? nv : nu;
-        if (!nextEdgeKeys.has(a * stride + b)) {
-          removedEdges.push([nu, nv]);
+        prevEdgeKeys.add(a * stride + b);
+      }
+    }
+
+    for (let e = 0; e < nextData.edgeCount; e++) {
+      const nu = nextData.edges[e * 2];
+      const nv = nextData.edges[e * 2 + 1];
+      const a = nu < nv ? nu : nv;
+      const b = nu < nv ? nv : nu;
+      const key = a * stride + b;
+      nextEdgeKeys.add(key);
+      if (!prevEdgeKeys.has(key) && addedEdges.length < 32) {
+        addedEdges.push([nu, nv]);
+      }
+    }
+
+    if (prevEdgeKeys.size > 0) {
+      for (let e = 0; e < prevData.edgeCount && removedEdges.length < 32; e++) {
+        const nu = newIndexForOld[prevData.edges[e * 2]];
+        const nv = newIndexForOld[prevData.edges[e * 2 + 1]];
+        if (nu >= 0 && nv >= 0) {
+          const a = nu < nv ? nu : nv;
+          const b = nu < nv ? nv : nu;
+          if (!nextEdgeKeys.has(a * stride + b)) {
+            removedEdges.push([nu, nv]);
+          }
         }
       }
     }
@@ -1250,7 +1265,7 @@ export class NetworkGraphRenderer {
   private nodeIndexType = 0;
   private hasUint32Indices = false;
   private nodeDrawOrder: Uint32Array = new Uint32Array(0);
-  private pubKeyToIndex = new Map<string, number>();
+  private pubKeyToIndex: ReadonlyMap<string, number> = new Map<string, number>();
 
   private edgePosBuf: WebGLBuffer | null = null;
   private edgeColorBuf: WebGLBuffer | null = null;
@@ -1867,9 +1882,14 @@ export class NetworkGraphRenderer {
     this.nodeColors = new Float32Array(N * 4);
     this.nodeSizes = new Float32Array(N);
     this.nodeHighlights = new Float32Array(N);
-    this.pubKeyToIndex = new Map<string, number>();
-    for (let i = 0; i < N; i++) {
-      this.pubKeyToIndex.set(data.pubKeys[i].toLowerCase(), i);
+    if (data.pubKeyToIndex) {
+      this.pubKeyToIndex = data.pubKeyToIndex;
+    } else {
+      const pkMap = new Map<string, number>();
+      for (let i = 0; i < N; i++) {
+        pkMap.set(data.pubKeys[i].toLowerCase(), i);
+      }
+      this.pubKeyToIndex = pkMap;
     }
     this.externalHoverIndex = this.externalHoverPubKey
       ? (this.pubKeyToIndex.get(this.externalHoverPubKey) ?? -1)
@@ -2064,9 +2084,14 @@ export class NetworkGraphRenderer {
     this.nodeColors = new Float32Array(N * 4);
     this.nodeSizes = new Float32Array(N);
     this.nodeHighlights = new Float32Array(N);
-    this.pubKeyToIndex = new Map<string, number>();
-    for (let i = 0; i < N; i++) {
-      this.pubKeyToIndex.set(nextData.pubKeys[i].toLowerCase(), i);
+    if (nextData.pubKeyToIndex) {
+      this.pubKeyToIndex = nextData.pubKeyToIndex;
+    } else {
+      const pkMap = new Map<string, number>();
+      for (let i = 0; i < N; i++) {
+        pkMap.set(nextData.pubKeys[i].toLowerCase(), i);
+      }
+      this.pubKeyToIndex = pkMap;
     }
 
     this.screenX = new Float32Array(N);
@@ -2215,42 +2240,58 @@ export class NetworkGraphRenderer {
     this.clusterSizes = clusterSizes;
     this.hasClusterAssignment = clusterCount > 0;
 
-    // Build readable cluster summaries using each cluster's top 1–2 named hubs
+    // Build readable cluster summaries using each cluster's top 1–2 named hubs in a single O(N) pass
     const data = this.data;
     const N = data.nodeCount;
     const topCount = Math.min(clusterCount, MAX_HALO_CLUSTERS);
-    const membersByCluster: number[][] = Array.from({ length: topCount }, () => []);
+    const topNamedByCluster: number[][] = Array.from({ length: topCount }, () => []);
+    const topAnyByCluster: number[][] = Array.from({ length: topCount }, () => []);
+    const memberCounts = new Uint32Array(topCount);
+    const followers = data.followerCounts;
+    const insertTop3 = (arr: number[], idx: number) => {
+      const f = followers[idx];
+      if (arr.length === 3 && f <= followers[arr[2]]) return;
+      let pos = arr.length < 3 ? arr.length : 2;
+      while (pos > 0 && f > followers[arr[pos - 1]]) pos--;
+      if (arr.length < 3) arr.push(idx);
+      for (let j = arr.length - 1; j > pos; j--) arr[j] = arr[j - 1];
+      arr[pos] = idx;
+    };
     for (let i = 0; i < N; i++) {
       if (i === data.rootIndex) continue;
       const c = clusterIds[i];
-      if (c < topCount) membersByCluster[c].push(i);
+      if (c >= topCount) continue;
+      memberCounts[c]++;
+      insertTop3(topAnyByCluster[c], i);
+      if (hasRealDisplayName(data.names[i], data.nip05s[i])) {
+        insertTop3(topNamedByCluster[c], i);
+      }
     }
 
     const infos: ClusterDisplayInfo[] = [];
     for (let c = 0; c < topCount; c++) {
-      const size = clusterSizes[c] ?? membersByCluster[c].length;
+      const size = clusterSizes[c] ?? memberCounts[c];
       if (size < 4) continue;
-      const members = membersByCluster[c];
-      members.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
+      const topNamed = topNamedByCluster[c];
+      const topAny = topAnyByCluster[c];
 
       const hubNames: string[] = [];
       const repIndices: number[] = [];
       let isPlaceholder = false;
-      for (let k = 0; k < members.length && repIndices.length < 3; k++) {
-        const m = members[k];
-        if (!hasRealDisplayName(data.names[m], data.nip05s[m])) continue;
+      for (let k = 0; k < topNamed.length && repIndices.length < 3; k++) {
+        const m = topNamed[k];
         repIndices.push(m);
         const raw = data.names[m]?.trim();
         if (raw && hubNames.length < 2) {
           hubNames.push(truncateCodePoints(raw, 16));
         }
       }
-      for (let k = 0; k < members.length && repIndices.length < 3; k++) {
-        const m = members[k];
+      for (let k = 0; k < topAny.length && repIndices.length < 3; k++) {
+        const m = topAny[k];
         if (!repIndices.includes(m)) repIndices.push(m);
       }
-      if (hubNames.length === 0 && members.length > 0) {
-        const m0 = members[0];
+      if (hubNames.length === 0 && topAny.length > 0) {
+        const m0 = topAny[0];
         isPlaceholder = !hasRealDisplayName("", data.nip05s[m0]);
         hubNames.push(
           truncateCodePoints(formatDisplayName("", data.pubKeys[m0], data.nip05s[m0]), 16)
@@ -2406,23 +2447,31 @@ export class NetworkGraphRenderer {
       const cid = this.clusterIds[idx];
       const info = this.clusterInfos.find((c) => c.id === cid);
       if (info && (info.isPlaceholder || info.representativeIndices.includes(idx))) {
-        const members: number[] = [];
+        let named0 = -1;
+        let named1 = -1;
+        let top0 = -1;
+        const followers = data.followerCounts;
         for (let i = 0; i < data.nodeCount; i++) {
-          if (i !== data.rootIndex && this.clusterIds[i] === cid) members.push(i);
+          if (i === data.rootIndex || this.clusterIds[i] !== cid) continue;
+          const f = followers[i];
+          if (top0 === -1 || f > followers[top0]) top0 = i;
+          if (data.names[i]?.trim()) {
+            if (named0 === -1 || f > followers[named0]) {
+              named1 = named0;
+              named0 = i;
+            } else if (named1 === -1 || f > followers[named1]) {
+              named1 = i;
+            }
+          }
         }
-        members.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
         const hubNames: string[] = [];
         let isPlaceholder = false;
-        for (let k = 0; k < members.length && hubNames.length < 2; k++) {
-          const raw = data.names[members[k]]?.trim();
-          if (!raw) continue;
-          hubNames.push(truncateCodePoints(raw, 16));
-        }
-        if (hubNames.length === 0 && members.length > 0) {
-          const m0 = members[0];
-          isPlaceholder = !hasRealDisplayName("", data.nip05s[m0]);
+        if (named0 !== -1) hubNames.push(truncateCodePoints(data.names[named0].trim(), 16));
+        if (named1 !== -1) hubNames.push(truncateCodePoints(data.names[named1].trim(), 16));
+        if (hubNames.length === 0 && top0 !== -1) {
+          isPlaceholder = !hasRealDisplayName("", data.nip05s[top0]);
           hubNames.push(
-            truncateCodePoints(formatDisplayName("", data.pubKeys[m0], data.nip05s[m0]), 16)
+            truncateCodePoints(formatDisplayName("", data.pubKeys[top0], data.nip05s[top0]), 16)
           );
         }
         if (hubNames.length > 0) {
@@ -3493,17 +3542,21 @@ export class NetworkGraphRenderer {
     // Start from clean base palette colors and override incident edges when a node is clicked
     this.edgeColors.set(this.baseEdgeColors);
     const baseAlpha =
-      E > 90_000
-        ? 0.020
-        : E > 45_000
-          ? 0.032
-          : E > 20_000
-            ? 0.048
-            : E > 8_000
-              ? 0.08
-              : E > 3_000
-                ? 0.135
-                : 0.22;
+      E > 500_000
+        ? 0.008
+        : E > 220_000
+          ? 0.012
+          : E > 90_000
+            ? 0.020
+            : E > 45_000
+              ? 0.032
+              : E > 20_000
+                ? 0.048
+                : E > 8_000
+                  ? 0.08
+                  : E > 3_000
+                    ? 0.135
+                    : 0.22;
 
     if (active >= 0) {
       const dimAlpha = Math.max(0.014, baseAlpha * 0.12);
@@ -3650,7 +3703,8 @@ export class NetworkGraphRenderer {
 
   private getNodePointScale(): number {
     const N = this.data?.nodeCount ?? 500;
-    const density = N > 40_000 ? 0.84 : N > 15_000 ? 0.94 : N > 4_000 ? 1.02 : 1.12;
+    const density =
+      N > 200_000 ? 0.76 : N > 40_000 ? 0.84 : N > 15_000 ? 0.94 : N > 4_000 ? 1.02 : 1.12;
     const heightScale = Math.max(0.75, Math.min(1.25, this.height / 760));
     if (this.is3D) {
       return this.defaultDistance * 1.04 * density * heightScale;
@@ -4283,7 +4337,10 @@ export class NetworkGraphRenderer {
       gl.uniform1f(loc.uPixelRatio, glDpr);
       gl.uniform1f(loc.uPointScale, pointScale);
       gl.uniform1f(loc.uIs3D, this.is3D ? 1.0 : 0.0);
-      gl.uniform1f(loc.uMinPointSize, N > 25_000 ? 1.4 : N > 10_000 ? 1.6 : 1.8);
+      gl.uniform1f(
+        loc.uMinPointSize,
+        N > 200_000 ? 1.2 : N > 25_000 ? 1.4 : N > 10_000 ? 1.6 : 1.8
+      );
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodePosBuf);
       gl.enableVertexAttribArray(loc.aPos);

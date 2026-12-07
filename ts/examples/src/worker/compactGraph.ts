@@ -1974,11 +1974,15 @@ export class CompactSocialGraph {
    * requested degree of separation rather than arbitrary first-N UIDs.
    */
   extractVisualSubgraph(options: VisualSubgraphOptions): VisualSubgraphData {
+    const totalNodes = this.totalNodeCount;
     const maxDist = Math.max(1, Math.min(options.maxDistance, Math.max(1, this.maxDistance)));
-    const nodeLimit = Math.max(10, Math.min(options.nodeLimit, 120_000));
+    const requestedLimit = options.nodeLimit;
+    const nodeLimit =
+      requestedLimit <= 0 || !Number.isFinite(requestedLimit)
+        ? Math.max(1, totalNodes)
+        : Math.max(10, Math.min(requestedLimit, Math.max(1, totalNodes)));
     const focusGraphId = options.focusPubKey ? this.idOf(options.focusPubKey) : -1;
 
-    const totalNodes = this.totalNodeCount;
     const baseN = this.baseNodeCount;
     const followOffsets = this.followOffsets;
     const followTargets = this.followTargets;
@@ -2366,8 +2370,8 @@ export class CompactSocialGraph {
     };
     this.forEachFollowedId(rootId, markFriendsFollows);
 
-    // Extract visual edges with an adaptive per-node cap so even 25k–100k node graphs
-    // stay connected and render crisp structure at 60 FPS without turning into an opaque hairball.
+    // Extract visual edges with an adaptive per-node cap so small and huge (25k–1M+) graphs
+    // stay connected and render crisp structure without starving spanning edges or creating a hairball.
     const maxTotalEdges =
       nodeCount <= 500
         ? 6_000
@@ -2379,7 +2383,9 @@ export class CompactSocialGraph {
               ? 45_000
               : nodeCount <= 40_000
                 ? Math.floor(nodeCount * 2.4)
-                : Math.min(180_000, Math.floor(nodeCount * 1.9));
+                : nodeCount <= 100_000
+                  ? Math.floor(nodeCount * 1.9)
+                  : Math.floor(nodeCount * 1.5);
     const perNodeEdgeCap =
       nodeCount <= 500
         ? 18
@@ -2391,7 +2397,9 @@ export class CompactSocialGraph {
               ? 4
               : nodeCount <= 40_000
                 ? 3
-                : 2;
+                : nodeCount <= 100_000
+                  ? 2
+                  : 1;
 
     const edgesBuf = new Uint32Array(maxTotalEdges * 2);
     const edgeDistBuf = new Uint8Array(maxTotalEdges);
@@ -2404,11 +2412,12 @@ export class CompactSocialGraph {
     while (hashCap < minHashCap) hashCap <<= 1;
     const hashMask = hashCap - 1;
     const seenTable = new Float64Array(hashCap);
+    const edgeKeyStride = nodeCount + 1;
 
     const tryMarkSeen = (a: number, b: number): boolean => {
       const lo = a < b ? a : b;
       const hi = a < b ? b : a;
-      const key = lo * 262144 + hi + 1;
+      const key = lo * edgeKeyStride + hi + 1;
       let slot = (Math.imul(lo, 2654435761) ^ Math.imul(hi, 2246822519)) & hashMask;
       while (true) {
         const cur = seenTable[slot];
@@ -2421,6 +2430,11 @@ export class CompactSocialGraph {
       }
     };
 
+    // Always include tree-spanning edges from closer rings first so every visible node stays connected!
+    const hasIncoming = new Uint8Array(nodeCount);
+    hasIncoming[0] = 1;
+    let connectedCount = 1;
+
     const emitEdge = (uIdx: number, vIdx: number, uDist: number, isMutual: boolean): boolean => {
       if (edgeCount >= maxTotalEdges) return false;
       if (isMutual) {
@@ -2432,13 +2446,12 @@ export class CompactSocialGraph {
       edgeDistBuf[edgeCount] = uDist < vDist ? uDist : vDist;
       edgeFlagBuf[edgeCount] = isMutual ? 1 : 0;
       edgeCount++;
-      hasIncoming[vIdx] = 1;
+      if (hasIncoming[vIdx] === 0) {
+        hasIncoming[vIdx] = 1;
+        connectedCount++;
+      }
       return true;
     };
-
-    // Always include tree-spanning edges from closer rings first so every visible node stays connected!
-    const hasIncoming = new Uint8Array(nodeCount);
-    hasIncoming[0] = 1;
 
     // Tiny fixed-size top-K insertion buffers eliminate per-node Array.sort() completely!
     const topV = new Int32Array(perNodeEdgeCap);
@@ -2607,7 +2620,10 @@ export class CompactSocialGraph {
       }
 
       for (let k = 0; k < topCount && edgeCount < maxTotalEdges; k++) {
-        emitEdge(i, topV[k], uDist, topMut[k] !== 0);
+        const vIdx = topV[k];
+        if (hasIncoming[vIdx] === 0 || edgeCount + (nodeCount - connectedCount) < maxTotalEdges) {
+          emitEdge(i, vIdx, uDist, topMut[k] !== 0);
+        }
       }
     }
 

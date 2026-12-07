@@ -258,11 +258,14 @@ export function detectCommunities(
     finalRemap.set(ranked[idx][0], idx);
   }
 
-  const clusterCount = Math.max(1, ranked.length);
+  const MAX_CLUSTER_SLOTS = 65_535;
+  const clusterCount = Math.max(1, Math.min(ranked.length, MAX_CLUSTER_SLOTS));
+  const tailBucket = MAX_CLUSTER_SLOTS - 1;
   const clusterSizes = new Uint32Array(clusterCount);
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
-    const finalC = finalRemap.get(mergeTarget[nodeToCur[i]]) ?? 0;
+    const rawC = finalRemap.get(mergeTarget[nodeToCur[i]]) ?? 0;
+    const finalC = rawC < MAX_CLUSTER_SLOTS ? rawC : tailBucket;
     clusterIds[i] = finalC;
     clusterSizes[finalC]++;
   }
