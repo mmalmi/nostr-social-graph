@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeViewportPrefetchWaveBudget,
   selectViewportMissingProfiles,
   shouldEagerlyFetchViewportProfiles,
   type ViewportMissingCandidate,
 } from "../examples/src/graph/viewportProfilePrefetch";
+import {
+  CHECKED_PROFILE_TTL_SEC,
+  FastProfileStore,
+} from "../examples/src/worker/profileIndex";
 
 const pk = (n: number) => n.toString(16).padStart(64, "0");
 
@@ -129,5 +134,117 @@ describe("viewportProfilePrefetch", () => {
     expect(all[1]).toBe(pk(2));
     expect(all).toContain(pk(1));
     expect(all).toContain(pk(3));
+  });
+
+  it("allocates multi-wave drain budget for sparse/zoomed viewports while keeping dense views capped", () => {
+    // Overview: 0 waves
+    expect(
+      computeViewportPrefetchWaveBudget({
+        visibleCount: 4000,
+        zoomRatio: 1.0,
+        is3D: false,
+        spotlightActive: false,
+        maxCandidateRawR: 2.0,
+      })
+    ).toBe(0);
+
+    // Few stars on screen (e.g. 120): drains across multiple waves (up to 7 * 40 = 280)
+    expect(
+      computeViewportPrefetchWaveBudget({
+        visibleCount: 120,
+        zoomRatio: 1.2,
+        is3D: false,
+        spotlightActive: false,
+        maxCandidateRawR: 2.5,
+      })
+    ).toBeGreaterThanOrEqual(4);
+
+    // Dense mid-zoom (900 stars at 2.0x): stays capped at 1 wave to avoid relay spam
+    expect(
+      computeViewportPrefetchWaveBudget({
+        visibleCount: 900,
+        zoomRatio: 2.0,
+        is3D: false,
+        spotlightActive: false,
+        maxCandidateRawR: 3.0,
+      })
+    ).toBe(1);
+
+    // Very close 3D stars: drains multiple waves
+    expect(
+      computeViewportPrefetchWaveBudget({
+        visibleCount: 800,
+        zoomRatio: 1.0,
+        is3D: true,
+        spotlightActive: false,
+        maxCandidateRawR: 9.5,
+      })
+    ).toBeGreaterThanOrEqual(4);
+  });
+
+  it("persists live profiles and 24h checked state in FastProfileStore across reloads", () => {
+    const store = new FastProfileStore();
+    store.loadRows([[pk(1), "Starter Alice", "", ""]], "starter");
+
+    // Picture-only upsert updates existing starter entry too
+    expect(
+      store.upsertLiveProfile({
+        pubKey: pk(1),
+        name: "",
+        picture: "https://cdn.example.com/alice.png",
+      })
+    ).toBe(true);
+    // Duplicate upsert reports no change
+    expect(
+      store.upsertLiveProfile({
+        pubKey: pk(1),
+        name: "",
+        picture: "https://cdn.example.com/alice.png",
+      })
+    ).toBe(false);
+
+    expect(
+      store.upsertLiveProfile({
+        pubKey: pk(2),
+        name: "Live Bob",
+        nip05: "bob@example.com",
+        picture: "https://cdn.example.com/bob.png",
+      })
+    ).toBe(true);
+    // Name-only live profile (user set no avatar) counts as cached/checked after reload too
+    expect(
+      store.upsertLiveProfile({
+        pubKey: pk(4),
+        name: "No-Avatar Carol",
+      })
+    ).toBe(true);
+
+    const nowSec = 1_800_000_000;
+    expect(store.markProfilesChecked([pk(2), pk(3)], nowSec)).toBe(true);
+    expect(store.isProfileRecentlyChecked(pk(3), nowSec + 60)).toBe(true);
+
+    const serialized = store.serializeLiveCache(nowSec + 60);
+    expect(store.isProfileRecentlyChecked(pk(3), nowSec + CHECKED_PROFILE_TTL_SEC + 10)).toBe(false);
+
+    const reloaded = new FastProfileStore();
+    reloaded.loadRows([[pk(1), "Starter Alice", "", ""]], "starter");
+    reloaded.hydrateLiveCache(serialized, nowSec + 60);
+
+    expect(reloaded.getProfile(pk(1))?.picture).toBe("https://cdn.example.com/alice.png");
+    expect(reloaded.getProfile(pk(2))).toMatchObject({
+      pubKey: pk(2),
+      name: "Live Bob",
+      nip05: "bob@example.com",
+      picture: "https://cdn.example.com/bob.png",
+    });
+    expect(reloaded.getProfile(pk(4))?.name).toBe("No-Avatar Carol");
+    expect(reloaded.isProfileRecentlyChecked(pk(4), nowSec + 120)).toBe(true);
+    expect(reloaded.isProfileRecentlyChecked(pk(2), nowSec + 120)).toBe(true);
+    expect(reloaded.isProfileRecentlyChecked(pk(3), nowSec + 120)).toBe(true);
+    expect(reloaded.isProfileRecentlyChecked(pk(3), nowSec + CHECKED_PROFILE_TTL_SEC + 10)).toBe(false);
+
+    // Reloading starter/full rows preserves already-hydrated live overrides
+    reloaded.loadRows([[pk(1), "Starter Alice", "", ""]], "full");
+    expect(reloaded.getProfile(pk(1))?.picture).toBe("https://cdn.example.com/alice.png");
   });
 });

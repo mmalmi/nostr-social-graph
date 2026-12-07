@@ -7,9 +7,10 @@ import {
 // graph Canvas2D overlay. Strictly routes all external images through imgproxy.iris.to
 // (matching iris-social / iris-kit) with zero fallback to raw third-party origins.
 
-const MAX_CACHED = 160;
-const MAX_CONCURRENT = 5;
+const MAX_CACHED = 200;
+const MAX_CONCURRENT = 6;
 const MAX_FAILED = 512;
+const FAILED_COOLDOWN_MS = 30_000;
 
 function toProxyUrl(rawUrl: string): Promise<string> {
   return resolveCachedProxyUrl(rawUrl, 48, true);
@@ -18,13 +19,45 @@ function toProxyUrl(rawUrl: string): Promise<string> {
 export class AvatarCache {
   private cache = new Map<string, HTMLImageElement>();
   private inFlight = new Set<string>();
-  private failed = new Set<string>();
+  private failedUntil = new Map<string, number>();
   private pending = new Map<string, number>(); // rawUrl -> priority
+  private frameWanted = new Map<string, number>();
+  private frameActive = false;
   private onReady: () => void;
   private destroyed = false;
 
   constructor(onReady: () => void) {
     this.onReady = onReady;
+  }
+
+  /**
+   * Begin collecting visible avatar requests for the current render frame.
+   * Call `endFrame()` once all visible candidates are registered so stale off-screen
+   * URLs from prior camera positions are pruned immediately instead of starving visible avatars.
+   */
+  beginFrame(): void {
+    this.frameActive = true;
+    this.frameWanted.clear();
+  }
+
+  endFrame(): void {
+    if (!this.frameActive) return;
+    this.frameActive = false;
+    this.pending.clear();
+    for (const [url, prio] of this.frameWanted) {
+      this.pending.set(url, prio);
+    }
+    this.frameWanted.clear();
+    this.pump();
+  }
+
+  isFailed(rawUrl: string): boolean {
+    if (!rawUrl) return true;
+    const exp = this.failedUntil.get(rawUrl);
+    if (exp === undefined) return false;
+    if (Date.now() < exp) return true;
+    this.failedUntil.delete(rawUrl);
+    return false;
   }
 
   /**
@@ -42,7 +75,23 @@ export class AvatarCache {
       return existing;
     }
 
-    if (this.failed.has(rawUrl) || this.inFlight.has(rawUrl)) {
+    const failedExp = this.failedUntil.get(rawUrl);
+    if (failedExp !== undefined) {
+      if (Date.now() < failedExp) {
+        return null;
+      }
+      this.failedUntil.delete(rawUrl);
+    }
+
+    if (this.inFlight.has(rawUrl)) {
+      return null;
+    }
+
+    if (this.frameActive) {
+      const prevPriority = this.frameWanted.get(rawUrl);
+      if (prevPriority === undefined || priority > prevPriority) {
+        this.frameWanted.set(rawUrl, priority);
+      }
       return null;
     }
 
@@ -93,6 +142,7 @@ export class AvatarCache {
         this.inFlight.delete(rawUrl);
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
           markProxyUrlLoaded(src);
+          this.failedUntil.delete(rawUrl);
           this.insert(rawUrl, img);
           this.onReady();
         } else {
@@ -123,22 +173,27 @@ export class AvatarCache {
   }
 
   private markFailed(rawUrl: string): void {
-    if (this.failed.size >= MAX_FAILED) {
-      const oldest = this.failed.values().next().value;
-      if (oldest !== undefined) this.failed.delete(oldest);
+    if (this.failedUntil.has(rawUrl)) {
+      this.failedUntil.delete(rawUrl);
+    } else if (this.failedUntil.size >= MAX_FAILED) {
+      const oldest = this.failedUntil.keys().next().value;
+      if (oldest !== undefined) this.failedUntil.delete(oldest);
     }
-    this.failed.add(rawUrl);
+    this.failedUntil.set(rawUrl, Date.now() + FAILED_COOLDOWN_MS);
   }
 
   clearPending(): void {
     this.pending.clear();
+    this.frameWanted.clear();
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.frameActive = false;
     this.pending.clear();
+    this.frameWanted.clear();
     this.inFlight.clear();
     this.cache.clear();
-    this.failed.clear();
+    this.failedUntil.clear();
   }
 }

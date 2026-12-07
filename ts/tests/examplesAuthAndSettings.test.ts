@@ -340,7 +340,7 @@ describe("examples settings store", () => {
 });
 
 describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () => {
-  it("supports 5+ distance bucket, infinite maxDistance (including unreachable), and top rankings", () => {
+  it("supports 5+ distance bucket, infinite maxDistance (excluding outside-follow-graph users), and top rankings", () => {
     // Build a chain root(1) -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 plus disconnected island 8 -> 9
     const g = CompactSocialGraph.empty(pk(1));
     const ts = 1_700_000_000;
@@ -361,15 +361,21 @@ describe("CompactSocialGraph infinite degree, 5+ bucket, and top profiles", () =
     expect(fivePlus).toContain(pk(6));
     expect(fivePlus).toContain(pk(7));
 
-    // Infinite maxDistance (1000) includes 5+, 6+, AND disconnected nodes (pk(8), pk(9))
+    // Infinite maxDistance (1000) includes 5+ and 6+ reachable users, but excludes disconnected
+    // ("outside follow graph") users even with unlimited nodeLimit or focusPubKey.
     const infSub = g.extractVisualSubgraph({
       maxDistance: 1000,
-      nodeLimit: 50,
+      nodeLimit: 0,
+      focusPubKey: pk(8),
     });
     expect(infSub.pubKeys).toContain(pk(6));
     expect(infSub.pubKeys).toContain(pk(7));
-    expect(infSub.pubKeys).toContain(pk(8));
-    expect(infSub.pubKeys).toContain(pk(9));
+    expect(infSub.pubKeys).not.toContain(pk(8));
+    expect(infSub.pubKeys).not.toContain(pk(9));
+    expect(infSub.focusIndex).toBe(-1);
+    for (let i = 0; i < infSub.distances.length; i++) {
+      expect(infSub.distances[i]).toBeLessThan(255);
+    }
 
     // Following pubkeys helper & top ranked helpers & mute relations
     expect(g.getFollowingPubKeys(pk(1))).toEqual([pk(2)]);
@@ -887,6 +893,25 @@ describe("LiveWhisperThrottle", () => {
     throttle.recordAccepted(alice, 200_000);
     expect(throttle.allow(alice, 201_000)).toBe(false);
     expect(throttle.allow(bob, 200_500)).toBe(true);
+
+    // High-signal follow/unfollow/mute diffs bypass global interval and same-author cooldown
+    // so they are never dropped after unrelated likes or a user's own reaction seconds earlier,
+    // while still respecting per-author burst caps.
+    throttle.reset();
+    expect(throttle.allow(alice, 300_000)).toBe(true);
+    expect(
+      throttle.allow(bob, 300_050, { bypassGlobal: true, bypassAuthorCooldown: true })
+    ).toBe(true);
+    expect(
+      throttle.allow(alice, 302_000, { bypassGlobal: true, bypassAuthorCooldown: true })
+    ).toBe(true);
+    expect(
+      throttle.allow(alice, 302_100, { bypassGlobal: true, bypassAuthorCooldown: true })
+    ).toBe(true);
+    // 4th event from alice within 60s window is still blocked
+    expect(
+      throttle.allow(alice, 302_200, { bypassGlobal: true, bypassAuthorCooldown: true })
+    ).toBe(false);
   });
 });
 

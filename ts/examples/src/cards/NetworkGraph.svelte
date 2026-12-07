@@ -30,7 +30,10 @@
     LiveNostrActivityStream,
     LiveStreamMode,
   } from "../utils/liveActivityStream";
-  import { requestMissingProfiles } from "../utils/liveNostr";
+  import {
+    requestMissingProfiles,
+    subscribeLocalListActions,
+  } from "../utils/liveNostr";
   import { LiveWhisperThrottle } from "../utils/liveWhisperThrottle";
   import {
     GRAPH_NODE_LIMIT_OPTIONS,
@@ -210,9 +213,15 @@
         if (index < 0) return;
         const d = graphData;
         if (!d || !d.pubKeys[index]) return;
-        graphClient.prefetchProfileSummary(d.pubKeys[index]);
-        if (!hasRealDisplayName(d.names[index], d.nip05s[index]) || !d.pictures[index]) {
-          requestMissingProfiles([d.pubKeys[index]], (profile) => {
+        const pk = d.pubKeys[index];
+        graphClient.prefetchProfileSummary(pk);
+        const alreadyChecked =
+          d.profileChecked?.[index] === 1 || graphClient.isProfileRecentlyChecked(pk);
+        if (
+          !alreadyChecked &&
+          (!hasRealDisplayName(d.names[index], d.nip05s[index]) || !d.pictures[index])
+        ) {
+          requestMissingProfiles([pk], (profile) => {
             void graphClient.upsertProfile(profile);
           });
         }
@@ -252,9 +261,25 @@
       canLockPointerOnEmptyClick: () => !untrack(() => hasOpenPanel),
       onRequestVisibleProfiles: (pubKeys) => {
         if (pubKeys.length === 0) return;
-        requestMissingProfiles(pubKeys, (profile) => {
-          void graphClient.upsertProfile(profile);
-        });
+        requestMissingProfiles(
+          pubKeys,
+          (profile) => {
+            void graphClient.upsertProfile(profile);
+          },
+          {
+            onSettled: ({ requested, received, completedSources }) => {
+              if (completedSources > 0) {
+                graphClient.markProfilesChecked(requested);
+              } else {
+                const receivedSet = new Set(received);
+                const failed = requested.filter((pk) => !receivedSet.has(pk));
+                if (failed.length > 0) {
+                  r.releaseFailedViewportProfiles(failed);
+                }
+              }
+            },
+          }
+        );
       },
       onFps: (val) => {
         fps = val;
@@ -443,10 +468,13 @@
           mutual?: number;
         };
         actionLabel?: string;
+        bypassGlobalThrottle?: boolean;
+        bypassAuthorCooldown?: boolean;
+        bypassAllThrottle?: boolean;
       }
-    ) => {
+    ): boolean => {
       const d = graphData;
-      if (!d || !d.pubKeys[srcIdx]) return;
+      if (!d || !d.pubKeys[srcIdx]) return false;
       const srcPubKey = d.pubKeys[srcIdx];
       const srcName = d.names[srcIdx] || "";
       const srcNip05 = d.nip05s[srcIdx] || undefined;
@@ -491,8 +519,15 @@
           ? (d.mutualFriendCounts[dstIdx!] ?? 0)
           : undefined;
       const now = Date.now();
-      if (!liveWhisperThrottle.allow(srcPubKey, now)) {
-        return;
+      if (extra?.bypassAllThrottle) {
+        liveWhisperThrottle.recordAccepted(srcPubKey, now);
+      } else if (
+        !liveWhisperThrottle.allow(srcPubKey, now, {
+          bypassGlobal: extra?.bypassGlobalThrottle,
+          bypassAuthorCooldown: extra?.bypassAuthorCooldown,
+        })
+      ) {
+        return false;
       }
       const id = ++liveFeedSeq;
       const nextItem: LiveWhisperItem = {
@@ -529,13 +564,14 @@
           -LIVE_WHISPER_SCROLLED_MAX
         );
         liveUnreadCount = pendingLive.length;
-        return;
+        return true;
       }
 
       liveFeed = [
         ...untrack(() => liveFeed).filter((item) => !dedupMatch(item)),
         nextItem,
       ].slice(-LIVE_WHISPER_MAX);
+      return true;
     };
 
     import("../utils/liveActivityStream")
@@ -545,6 +581,12 @@
         if (!stream) {
           stream = new LiveNostrActivityStream({
             onTwinkle: (nodeIdx, category, fromP2P, preview) => {
+              if (
+                (preview?.kind === 3 || preview?.kind === 10000) &&
+                settingsStore.getState().relayGraphUpdates
+              ) {
+                return;
+              }
               const catMeta = LIVE_CATEGORY_META[category];
               const glyph = preview?.reactionEmoji || catMeta.glyph;
               const d = graphData;
@@ -568,12 +610,6 @@
                 false,
                 eventContext
               );
-              if (
-                (preview?.kind === 3 || preview?.kind === 10000) &&
-                settingsStore.getState().relayGraphUpdates
-              ) {
-                return;
-              }
               pushWhisper(nodeIdx, category, undefined, preview);
             },
             onMention: (srcIdx, dstIdx, category, _fromP2P, preview) => {
@@ -637,7 +673,8 @@
                     const d = graphData;
                     if (!d || diffs.length === 0) return;
                     for (const diff of diffs) {
-                      const srcIdx = d.pubKeys.indexOf(diff.pubkey);
+                      const srcPk = diff.pubkey.toLowerCase();
+                      const srcIdx = pubKeyIndexMap.get(srcPk) ?? -1;
                       if (srcIdx < 0) continue;
                       const isMute = diff.kind === 10000;
                       const isUnfollow = diff.action === "unfollowed";
@@ -647,11 +684,12 @@
                           ? ("unfollow" as const)
                           : ("follow" as const);
                       if (diff.action && diff.targetPubKey) {
-                        const dstIdx = d.pubKeys.indexOf(diff.targetPubKey);
+                        const targetPk = diff.targetPubKey.toLowerCase();
+                        const dstIdx = pubKeyIndexMap.get(targetPk) ?? -1;
                         const explicitDst =
                           dstIdx >= 0
                             ? {
-                                pubKey: diff.targetPubKey,
+                                pubKey: targetPk,
                                 idx: dstIdx,
                                 name: d.names[dstIdx] || diff.targetProfile?.name || "",
                                 nip05: d.nip05s[dstIdx] || diff.targetProfile?.nip05,
@@ -660,7 +698,7 @@
                                 mutual: d.mutualFriendCounts[dstIdx] ?? diff.targetMutual ?? 0,
                               }
                             : {
-                                pubKey: diff.targetPubKey,
+                                pubKey: targetPk,
                                 idx: -1,
                                 name: diff.targetProfile?.name || "",
                                 nip05: diff.targetProfile?.nip05,
@@ -668,28 +706,56 @@
                                 distance: diff.targetDistance ?? 1000,
                                 mutual: diff.targetMutual ?? 0,
                               };
-                        if (dstIdx >= 0) {
-                          renderer?.triggerMention(
-                            srcIdx,
-                            dstIdx,
-                            isMute || isUnfollow ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98],
-                            isUnfollow ? "−" : "",
-                            { kind: isMute ? "mute" : isUnfollow ? "unfollow" : "follow" }
-                          );
-                        }
-                        pushWhisper(
+                        const shownInFeed = pushWhisper(
                           srcIdx,
                           "other",
                           undefined,
                           { kind: diff.kind, icon },
-                          { explicitDst, actionLabel: diff.action }
+                          {
+                            explicitDst,
+                            actionLabel: diff.action,
+                            bypassGlobalThrottle: true,
+                            bypassAuthorCooldown: true,
+                          }
                         );
+                        if (shownInFeed) {
+                          const rgb: [number, number, number] =
+                            isMute || isUnfollow ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98];
+                          if (dstIdx >= 0) {
+                            renderer?.triggerMention(
+                              srcIdx,
+                              dstIdx,
+                              rgb,
+                              isUnfollow ? "−" : "",
+                              { kind: isMute ? "mute" : isUnfollow ? "unfollow" : "follow" }
+                            );
+                          } else {
+                            renderer?.triggerTwinkle(srcIdx, rgb, 1.0, isUnfollow ? "−" : "+");
+                          }
+                        }
                       } else {
-                        pushWhisper(srcIdx, "other", undefined, {
-                          kind: diff.kind,
-                          icon,
-                          text: isMute ? "updated mutes" : "updated follows",
-                        });
+                        const shownInFeed = pushWhisper(
+                          srcIdx,
+                          "other",
+                          undefined,
+                          {
+                            kind: diff.kind,
+                            icon,
+                            text: isMute ? "updated mutes" : "updated follows",
+                          },
+                          {
+                            bypassGlobalThrottle: true,
+                            bypassAuthorCooldown: true,
+                          }
+                        );
+                        if (shownInFeed) {
+                          renderer?.triggerTwinkle(
+                            srcIdx,
+                            isMute ? [0.98, 0.44, 0.52] : [0.65, 0.55, 0.98],
+                            0.95,
+                            ""
+                          );
+                        }
                       }
                     }
                   });
@@ -718,6 +784,63 @@
     return () => {
       cancelled = true;
     };
+  });
+
+  // Mirror local signed-in user follow/unfollow/mute actions into the Live activity feed immediately.
+  $effect(() => {
+    if (!liveEnabled) return;
+    return subscribeLocalListActions((ev) => {
+      const srcPk = ev.srcPubKey.toLowerCase();
+      const targetPk = ev.targetPubKey.toLowerCase();
+      const d = graphData;
+      const srcIdx = pubKeyIndexMap.get(srcPk) ?? -1;
+      const dstIdx = pubKeyIndexMap.get(targetPk) ?? -1;
+      const srcKnown = graphClient.getKnownProfile(srcPk);
+      const dstKnown = graphClient.getKnownProfile(targetPk);
+      const isMute = ev.kind === 10000;
+      const isUnfollow = ev.action === "unfollowed";
+      const icon = isMute ? ("mute" as const) : isUnfollow ? ("unfollow" as const) : ("follow" as const);
+      const now = Date.now();
+      liveWhisperThrottle.recordAccepted(srcPk, now);
+      const id = ++liveFeedSeq;
+      const nextItem: LiveWhisperItem = {
+        id,
+        ts: now,
+        category: "other",
+        preview: { kind: ev.kind, icon },
+        srcIdx,
+        srcPubKey: srcPk,
+        srcName: (srcIdx >= 0 && d ? d.names[srcIdx] : "") || srcKnown?.name || "",
+        srcNip05: (srcIdx >= 0 && d ? d.nip05s[srcIdx] || undefined : undefined) ?? srcKnown?.nip05,
+        srcPicture: (srcIdx >= 0 && d ? d.pictures[srcIdx] : undefined) ?? srcKnown?.picture ?? null,
+        srcDistance: srcIdx >= 0 && d ? (d.distances[srcIdx] ?? 1000) : srcPk === rootPubKey.toLowerCase() ? 0 : 1000,
+        srcMutual: srcIdx >= 0 && d ? (d.mutualFriendCounts[srcIdx] ?? 0) : 0,
+        dstIdx,
+        dstPubKey: targetPk,
+        dstName: (dstIdx >= 0 && d ? d.names[dstIdx] : "") || dstKnown?.name || "",
+        dstNip05: (dstIdx >= 0 && d ? d.nip05s[dstIdx] || undefined : undefined) ?? dstKnown?.nip05,
+        dstPicture: (dstIdx >= 0 && d ? d.pictures[dstIdx] : undefined) ?? dstKnown?.picture ?? null,
+        dstDistance: dstIdx >= 0 && d ? (d.distances[dstIdx] ?? 1000) : 1000,
+        dstMutual: dstIdx >= 0 && d ? (d.mutualFriendCounts[dstIdx] ?? 0) : 0,
+        actionLabel: ev.action,
+      };
+      const dedupMatch = (item: LiveWhisperItem) =>
+        now - item.ts < LIVE_WHISPER_DEDUP_MS &&
+        item.srcPubKey === srcPk &&
+        item.dstPubKey === targetPk &&
+        item.category === "other" &&
+        item.actionLabel === ev.action;
+      if (!liveStickToBottom) {
+        pendingLive = [...pendingLive.filter((item) => !dedupMatch(item)), nextItem].slice(
+          -LIVE_WHISPER_SCROLLED_MAX
+        );
+        liveUnreadCount = pendingLive.length;
+        return;
+      }
+      liveFeed = [...untrack(() => liveFeed).filter((item) => !dedupMatch(item)), nextItem].slice(
+        -LIVE_WHISPER_MAX
+      );
+    });
   });
 
   // Only reset live event history when the root perspective itself changes.

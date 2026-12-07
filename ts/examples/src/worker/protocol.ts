@@ -83,6 +83,7 @@ export interface VisualGraphPayload extends VisualSubgraphData {
   names: string[];
   nip05s: string[];
   pictures: (string | undefined)[];
+  profileChecked?: Uint8Array;
   pubKeyToIndex?: ReadonlyMap<string, number>;
 }
 
@@ -141,6 +142,7 @@ export type WorkerRequest =
   | { id: number; type: "applyEvents"; events: NostrListEvent[]; refreshLayout?: boolean }
   | { id: number; type: "applyEventsWithDiffs"; events: NostrListEvent[]; refreshLayout?: boolean }
   | { id: number; type: "upsertProfile"; profile: ProfileEntry }
+  | { id: number; type: "markProfilesChecked"; pubKeys: string[] }
   | { id: number; type: "getTopProfiles"; ranking: TopProfileRanking; limit: number }
   | { id: number; type: "getFollowingPubKeys"; pubKey: string }
   | { id: number; type: "filterSocialGraphPubKeys"; pubKeys: string[]; maxDistance?: number }

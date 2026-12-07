@@ -37,6 +37,7 @@ class GraphWorkerClient {
   private profileListeners = new Set<ProfileListener>();
   private liveProfiles = new Map<string, ProfileEntry>();
   private knownProfiles = new Map<string, ProfileEntry>();
+  private recentlyCheckedPubKeys = new Set<string>();
   private visualSubgraphProfiles: {
     indexByPubKey: Map<string, number>;
     names: string[];
@@ -142,7 +143,7 @@ class GraphWorkerClient {
       about: entry.about ?? prev?.about,
       website: entry.website ?? prev?.website,
     };
-    if (!prev && this.knownProfiles.size >= 6_000) {
+    if (!prev && this.knownProfiles.size >= 16_000) {
       const oldest = this.knownProfiles.keys().next().value;
       if (oldest !== undefined) this.knownProfiles.delete(oldest);
     }
@@ -393,8 +394,26 @@ class GraphWorkerClient {
   async extractVisualSubgraph(options: VisualSubgraphOptions): Promise<VisualGraphPayload> {
     const payload = await this.call<VisualGraphPayload>({ type: "extractVisualSubgraph", options });
     const indexByPubKey = new Map<string, number>();
+    const checked = payload.profileChecked;
     for (let i = 0; i < payload.pubKeys.length; i++) {
-      indexByPubKey.set(payload.pubKeys[i].toLowerCase(), i);
+      const pk = payload.pubKeys[i].toLowerCase();
+      indexByPubKey.set(pk, i);
+      const live = this.liveProfiles.get(pk);
+      if (live) {
+        if (live.name) payload.names[i] = live.name;
+        if (live.nip05) payload.nip05s[i] = live.nip05;
+        if (live.picture) payload.pictures[i] = live.picture;
+        if (checked) checked[i] = 1;
+      }
+      if (checked) {
+        if (checked[i] === 1) {
+          if (this.recentlyCheckedPubKeys.size < 20_000) {
+            this.recentlyCheckedPubKeys.add(pk);
+          }
+        } else if (this.recentlyCheckedPubKeys.has(pk)) {
+          checked[i] = 1;
+        }
+      }
     }
     payload.pubKeyToIndex = indexByPubKey;
     this.visualSubgraphProfiles = {
@@ -448,7 +467,7 @@ class GraphWorkerClient {
       about: profile.about ?? prev?.about,
       website: profile.website ?? prev?.website,
     };
-    if (!prev && this.liveProfiles.size >= 2_000) {
+    if (!prev && this.liveProfiles.size >= 12_000) {
       const oldest = this.liveProfiles.keys().next().value;
       if (oldest !== undefined) this.liveProfiles.delete(oldest);
     }
@@ -473,6 +492,28 @@ class GraphWorkerClient {
     }
     for (const fn of this.profileListeners) fn(merged);
     return this.call({ type: "upsertProfile", profile: merged });
+  }
+
+  isProfileRecentlyChecked(pubKey: string): boolean {
+    const pk = pubKey.toLowerCase();
+    return this.liveProfiles.has(pk) || this.recentlyCheckedPubKeys.has(pk);
+  }
+
+  markProfilesChecked(pubKeys: readonly string[]): void {
+    const fresh: string[] = [];
+    for (let i = 0; i < pubKeys.length; i++) {
+      const pk = pubKeys[i]?.trim().toLowerCase();
+      if (!pk || this.recentlyCheckedPubKeys.has(pk)) continue;
+      if (this.recentlyCheckedPubKeys.size >= 20_000) {
+        const oldest = this.recentlyCheckedPubKeys.values().next().value;
+        if (oldest !== undefined) this.recentlyCheckedPubKeys.delete(oldest);
+      }
+      this.recentlyCheckedPubKeys.add(pk);
+      fresh.push(pk);
+    }
+    if (fresh.length > 0) {
+      void this.call({ type: "markProfilesChecked", pubKeys: fresh }).catch(() => {});
+    }
   }
 
   async getTopProfiles(ranking: TopProfileRanking, limit = 15): Promise<TopProfileItem[]> {
@@ -541,6 +582,9 @@ class GraphWorkerClient {
   }
 
   clearCache(): Promise<boolean> {
+    this.liveProfiles.clear();
+    this.knownProfiles.clear();
+    this.recentlyCheckedPubKeys.clear();
     return this.call({ type: "clearCache" });
   }
 

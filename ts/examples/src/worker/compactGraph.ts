@@ -2050,7 +2050,13 @@ export class CompactSocialGraph {
     };
 
     addNode(rootId);
-    if (focusGraphId !== -1 && focusGraphId !== rootId && !isHiddenFast(focusGraphId)) {
+    if (
+      focusGraphId !== -1 &&
+      focusGraphId !== rootId &&
+      focusGraphId < this.distances.length &&
+      this.distances[focusGraphId] >= 0 &&
+      !isHiddenFast(focusGraphId)
+    ) {
       addNode(focusGraphId);
     }
 
@@ -2208,79 +2214,6 @@ export class CompactSocialGraph {
         }
         for (let i = 0; i < needFromBoundary && i < boundaryIndices.length; i++) {
           addNode(candidates[boundaryIndices[i]]);
-        }
-      }
-    }
-
-    // For infinite follow distance (maxDistance >= 1000), also fill any remaining nodeLimit
-    // budget with top-followed non-overmuted nodes outside the root's reachable component.
-    if (options.maxDistance >= 1000 && nodeCount < nodeLimit) {
-      const rem = nodeLimit - nodeCount;
-      const unreachable: number[] = [];
-      const unreachableFollowers: number[] = [];
-      const distArr = this.distances;
-      let maxUnreachF = 0;
-      for (let id = 0; id < totalNodes; id++) {
-        if (distArr[id] !== -1 || selectedIdx[id] !== -1 || isHiddenFast(id)) continue;
-        const fc =
-          !hasFollowerDeltas && id < baseN
-            ? followerOffsets[id + 1] - followerOffsets[id]
-            : this.followerCountById(id);
-        const flc =
-          !hasFollowOverlay && id < baseN
-            ? followOffsets[id + 1] - followOffsets[id]
-            : this.followingCountById(id);
-        if (fc > 0 || flc > 0) {
-          unreachable.push(id);
-          unreachableFollowers.push(fc);
-          if (fc > maxUnreachF) maxUnreachF = fc;
-        }
-      }
-      if (unreachable.length <= rem) {
-        for (let i = 0; i < unreachable.length && nodeCount < nodeLimit; i++) {
-          addNode(unreachable[i]);
-        }
-      } else if (maxUnreachF > 0) {
-        const BINS = 256;
-        const hist = new Uint32Array(BINS);
-        const logScale = (BINS - 1) / Math.log1p(maxUnreachF);
-        for (let i = 0; i < unreachableFollowers.length; i++) {
-          hist[Math.min(BINS - 1, (Math.log1p(unreachableFollowers[i]) * logScale) | 0)]++;
-        }
-        let acc = 0;
-        let cutBin = BINS - 1;
-        for (let b = BINS - 1; b >= 0; b--) {
-          acc += hist[b];
-          if (acc >= rem) {
-            cutBin = b;
-            break;
-          }
-        }
-        let taken = 0;
-        const boundary: number[] = [];
-        for (let i = 0; i < unreachable.length; i++) {
-          const bin = Math.min(BINS - 1, (Math.log1p(unreachableFollowers[i]) * logScale) | 0);
-          if (bin > cutBin) {
-            if (nodeCount < nodeLimit) {
-              addNode(unreachable[i]);
-              taken++;
-            }
-          } else if (bin === cutBin) {
-            boundary.push(i);
-          }
-        }
-        const need = Math.min(rem - taken, nodeLimit - nodeCount);
-        if (need > 0 && boundary.length > 0) {
-          if (boundary.length > need && boundary.length <= 16_000) {
-            boundary.sort((a, b) => unreachableFollowers[b] - unreachableFollowers[a]);
-          }
-          for (let i = 0; i < need && i < boundary.length; i++) {
-            addNode(unreachable[boundary[i]]);
-          }
-        }
-      } else {
-        for (let i = 0; i < rem && i < unreachable.length && nodeCount < nodeLimit; i++) {
-          addNode(unreachable[i]);
         }
       }
     }

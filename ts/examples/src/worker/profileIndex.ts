@@ -20,12 +20,25 @@ export interface SearchHit {
   score: number;
 }
 
+const LIVE_PROFILE_CACHE_LIMIT = 20_000;
+const CHECKED_PROFILE_CACHE_LIMIT = 20_000;
+export const CHECKED_PROFILE_TTL_SEC = 24 * 60 * 60;
+const HEX_64_LOWER = /^[0-9a-f]{64}$/;
+
+export interface PersistedLiveProfileCache {
+  version: 1;
+  profiles: string[][];
+  checked: [string, number][];
+}
+
 function normalizePicture(raw?: string): string | undefined {
   if (!raw) return undefined;
-  if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:")) {
-    return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("data:")) {
+    return trimmed;
   }
-  return `https://${raw}`;
+  return `https://${trimmed}`;
 }
 
 /**
@@ -42,6 +55,7 @@ export class FastProfileStore {
   private pictures: (string | undefined)[] = [];
   private pubKeyToIndex = new Map<string, number>();
   private liveOverrides = new Map<string, ProfileEntry>();
+  private checkedProfileAt = new Map<string, number>();
   private sourceLabel = "starter";
 
   get count(): number {
@@ -89,36 +103,174 @@ export class FastProfileStore {
     this.pictures = pictures;
     this.pubKeyToIndex = map;
     this.sourceLabel = sourceLabel;
+    for (const [pk, live] of this.liveOverrides) {
+      this.applyOverrideToArrays(pk, live);
+    }
   }
 
-  upsertLiveProfile(entry: ProfileEntry): void {
-    const pk = entry.pubKey.toLowerCase();
+  private applyOverrideToArrays(pk: string, merged: ProfileEntry): void {
+    const idx = this.pubKeyToIndex.get(pk);
+    if (idx === undefined) return;
+    if (merged.name) {
+      this.names[idx] = merged.name;
+      this.lowerNames[idx] = merged.name.toLowerCase();
+    }
+    if (merged.nip05) {
+      this.nip05s[idx] = merged.nip05;
+      this.lowerNip05s[idx] = merged.nip05.toLowerCase();
+    }
+    if (merged.picture) {
+      this.pictures[idx] = merged.picture;
+    }
+  }
+
+  upsertLiveProfile(entry: ProfileEntry): boolean {
+    const pk = entry.pubKey.trim().toLowerCase();
+    if (!HEX_64_LOWER.test(pk)) return false;
     const prev = this.liveOverrides.get(pk);
+    const nextName = entry.name?.trim() || "";
+    const nextNip05 = entry.nip05?.trim() || undefined;
+    const nextPicture = normalizePicture(entry.picture);
+    const nextAbout = entry.about !== undefined ? entry.about : undefined;
+    const nextWebsite = entry.website?.trim() || undefined;
+
     const merged: ProfileEntry = {
       pubKey: pk,
-      name: entry.name || prev?.name || "",
-      nip05: entry.nip05 ?? prev?.nip05,
-      picture: normalizePicture(entry.picture) ?? prev?.picture,
-      about: entry.about ?? prev?.about,
-      website: entry.website ?? prev?.website,
+      name: nextName || prev?.name || "",
+      nip05: nextNip05 ?? prev?.nip05,
+      picture: nextPicture ?? prev?.picture,
+      about: nextAbout ?? prev?.about,
+      website: nextWebsite ?? prev?.website,
     };
-    if (!prev && this.liveOverrides.size >= 4_000) {
+    if (!merged.name && !merged.nip05 && !merged.picture && !merged.about && !merged.website) {
+      return false;
+    }
+    const changed =
+      !prev ||
+      prev.name !== merged.name ||
+      prev.nip05 !== merged.nip05 ||
+      prev.picture !== merged.picture ||
+      prev.about !== merged.about ||
+      prev.website !== merged.website;
+
+    if (prev) {
+      this.liveOverrides.delete(pk);
+    } else if (this.liveOverrides.size >= LIVE_PROFILE_CACHE_LIMIT) {
       const oldest = this.liveOverrides.keys().next().value;
       if (oldest !== undefined) this.liveOverrides.delete(oldest);
     }
     this.liveOverrides.set(pk, merged);
-    const idx = this.pubKeyToIndex.get(pk);
-    if (idx !== undefined && merged.name) {
-      this.names[idx] = merged.name;
-      this.lowerNames[idx] = merged.name.toLowerCase();
-      if (merged.nip05) {
-        this.nip05s[idx] = merged.nip05;
-        this.lowerNip05s[idx] = merged.nip05.toLowerCase();
+    this.applyOverrideToArrays(pk, merged);
+    return changed;
+  }
+
+  markProfilesChecked(
+    pubKeys: readonly string[],
+    nowSec = Math.floor(Date.now() / 1000)
+  ): boolean {
+    let changed = false;
+    for (let i = 0; i < pubKeys.length; i++) {
+      const pk = pubKeys[i]?.trim().toLowerCase();
+      if (!pk || !HEX_64_LOWER.test(pk)) continue;
+      const prev = this.checkedProfileAt.get(pk);
+      if (prev !== undefined && nowSec - prev < CHECKED_PROFILE_TTL_SEC / 2) {
+        continue;
       }
-      if (merged.picture) {
-        this.pictures[idx] = merged.picture;
+      if (prev !== undefined) {
+        this.checkedProfileAt.delete(pk);
+      } else if (this.checkedProfileAt.size >= CHECKED_PROFILE_CACHE_LIMIT) {
+        const oldest = this.checkedProfileAt.keys().next().value;
+        if (oldest !== undefined) this.checkedProfileAt.delete(oldest);
+      }
+      this.checkedProfileAt.set(pk, nowSec);
+      changed = true;
+    }
+    return changed;
+  }
+
+  isProfileRecentlyChecked(
+    pubKey: string,
+    nowSec = Math.floor(Date.now() / 1000)
+  ): boolean {
+    const lower = pubKey.toLowerCase();
+    if (this.liveOverrides.has(lower)) return true;
+    const ts = this.checkedProfileAt.get(lower);
+    if (ts === undefined) return false;
+    if (nowSec - ts > CHECKED_PROFILE_TTL_SEC) {
+      this.checkedProfileAt.delete(lower);
+      return false;
+    }
+    return true;
+  }
+
+  serializeLiveCache(nowSec = Math.floor(Date.now() / 1000)): PersistedLiveProfileCache {
+    const profiles: string[][] = [];
+    for (const entry of this.liveOverrides.values()) {
+      const row = [
+        entry.pubKey,
+        entry.name || "",
+        entry.nip05 || "",
+        entry.picture || "",
+        entry.about || "",
+        entry.website || "",
+      ];
+      while (row.length > 2 && row[row.length - 1] === "") {
+        row.pop();
+      }
+      profiles.push(row);
+    }
+    const checked: [string, number][] = [];
+    for (const [pk, ts] of this.checkedProfileAt) {
+      if (nowSec - ts <= CHECKED_PROFILE_TTL_SEC) {
+        checked.push([pk, ts]);
       }
     }
+    return { version: 1, profiles, checked };
+  }
+
+  hydrateLiveCache(raw: unknown, nowSec = Math.floor(Date.now() / 1000)): number {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return 0;
+    const obj = raw as Partial<PersistedLiveProfileCache>;
+    let hydrated = 0;
+    if (Array.isArray(obj.profiles)) {
+      for (let i = 0; i < obj.profiles.length; i++) {
+        const row = obj.profiles[i];
+        if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+        const ok = this.upsertLiveProfile({
+          pubKey: row[0],
+          name: typeof row[1] === "string" ? row[1] : "",
+          nip05: typeof row[2] === "string" && row[2] ? row[2] : undefined,
+          picture: typeof row[3] === "string" && row[3] ? row[3] : undefined,
+          about: typeof row[4] === "string" && row[4] ? row[4] : undefined,
+          website: typeof row[5] === "string" && row[5] ? row[5] : undefined,
+        });
+        if (ok) hydrated++;
+      }
+    }
+    if (Array.isArray(obj.checked)) {
+      for (let i = 0; i < obj.checked.length; i++) {
+        const item = obj.checked[i];
+        if (!Array.isArray(item) || typeof item[0] !== "string" || typeof item[1] !== "number") {
+          continue;
+        }
+        const pk = item[0].trim().toLowerCase();
+        const ts = item[1];
+        if (!HEX_64_LOWER.test(pk) || !Number.isFinite(ts) || nowSec - ts > CHECKED_PROFILE_TTL_SEC) {
+          continue;
+        }
+        if (this.checkedProfileAt.size >= CHECKED_PROFILE_CACHE_LIMIT && !this.checkedProfileAt.has(pk)) {
+          const oldest = this.checkedProfileAt.keys().next().value;
+          if (oldest !== undefined) this.checkedProfileAt.delete(oldest);
+        }
+        this.checkedProfileAt.set(pk, ts);
+      }
+    }
+    return hydrated;
+  }
+
+  clearLiveCache(): void {
+    this.liveOverrides.clear();
+    this.checkedProfileAt.clear();
   }
 
   getProfile(pubKey: string): ProfileEntry | undefined {

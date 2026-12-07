@@ -24,6 +24,7 @@ export const VIEWPORT_PREFETCH_2D_ZOOM_MIN = 1.85;
 export const VIEWPORT_PREFETCH_2D_MODERATE_ZOOM_MIN = 1.45;
 export const VIEWPORT_PREFETCH_3D_RAW_R_MIN = 4.0;
 export const VIEWPORT_PREFETCH_MAX_BATCH = 40;
+export const VIEWPORT_PREFETCH_MAX_WAVES_CLOSE = 7;
 
 /**
  * Decide whether the current viewport is zoomed close enough to dots — or shows
@@ -43,6 +44,31 @@ export function shouldEagerlyFetchViewportProfiles(
     input.zoomRatio >= VIEWPORT_PREFETCH_2D_MODERATE_ZOOM_MIN &&
     input.visibleCount <= VIEWPORT_PREFETCH_MODERATE_SCREEN_MAX
   );
+}
+
+/**
+ * Maximum number of batched kind-0 lookup waves (of up to 40 pubkeys each) to drain
+ * while the camera remains stationary on the current viewport.
+ * When few stars are on screen or zoomed close, drains all visible stars across waves
+ * instead of stopping after the first 40.
+ */
+export function computeViewportPrefetchWaveBudget(
+  input: ViewportPrefetchDecisionInput
+): number {
+  if (!shouldEagerlyFetchViewportProfiles(input)) return 0;
+  if (input.spotlightActive || input.visibleCount <= VIEWPORT_PREFETCH_SMALL_SCREEN_MAX) {
+    return VIEWPORT_PREFETCH_MAX_WAVES_CLOSE;
+  }
+  if (input.visibleCount <= VIEWPORT_PREFETCH_MODERATE_SCREEN_MAX) {
+    return 4;
+  }
+  if (!input.is3D && input.zoomRatio >= 3.5) {
+    return 4;
+  }
+  if (input.is3D && input.maxCandidateRawR >= 7.0) {
+    return 4;
+  }
+  return 1;
 }
 
 /**

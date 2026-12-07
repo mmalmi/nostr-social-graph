@@ -22,6 +22,8 @@ const CACHE_NAME = "iris-social-graph-v2";
 const CACHE_GRAPH_KEY = "https://graph.iris.to/__cache__/graph.bin";
 const CACHE_META_KEY = "https://graph.iris.to/__cache__/graph-meta.json";
 const CACHE_PROFILES_KEY = "https://graph.iris.to/__cache__/profiles.json";
+const CACHE_LIVE_PROFILES_KEY = "https://graph.iris.to/__cache__/live-profiles-v1.json";
+const LIVE_PROFILE_PERSIST_DEBOUNCE_MS = 1_500;
 
 interface CachedGraphMeta {
   tier: DatasetTier;
@@ -52,6 +54,7 @@ const distancePageCache = new Map<string, { root: string; version: number; ids: 
 const MAX_DISTANCE_PAGE_CACHE = 16;
 let hashtreeSearchPromise: Promise<((q: string, limit: number) => Promise<SearchHit[]>) | null> | null = null;
 let profileInitPromise: Promise<void> | null = null;
+let liveProfilePersistTimer: ReturnType<typeof setTimeout> | null = null;
 
 let status: GraphStatusSnapshot = {
   ready: false,
@@ -169,6 +172,40 @@ async function readProfilesFromCache(): Promise<string[][] | null> {
   }
 }
 
+async function readLiveProfilesFromCache(): Promise<unknown | null> {
+  const cache = await openCacheSafe();
+  if (!cache) return null;
+  try {
+    const resp = await cache.match(CACHE_LIVE_PROFILES_KEY);
+    if (!resp) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
+async function persistLiveProfilesToCache(): Promise<void> {
+  const cache = await openCacheSafe();
+  if (!cache) return;
+  try {
+    const payload = JSON.stringify(profiles.serializeLiveCache());
+    await cache.put(
+      CACHE_LIVE_PROFILES_KEY,
+      new Response(payload, { headers: { "Content-Type": "application/json" } })
+    );
+  } catch {
+    // Storage quota exceeded; keep live profiles in memory only.
+  }
+}
+
+function schedulePersistLiveProfiles(): void {
+  if (liveProfilePersistTimer !== null) return;
+  liveProfilePersistTimer = setTimeout(() => {
+    liveProfilePersistTimer = null;
+    void persistLiveProfilesToCache();
+  }, LIVE_PROFILE_PERSIST_DEBOUNCE_MS);
+}
+
 async function fetchWithProgress(
   url: string,
   expectedTotal: number,
@@ -241,10 +278,14 @@ function loadGraphBytes(
 }
 
 async function initProfiles(profileDataUrl: string): Promise<void> {
-  // Check cached full Hashtree profiles first; otherwise fetch starter profileData.json.
-  const cached = await readProfilesFromCache();
+  // Check cached full Hashtree profiles & cached live kind-0 profiles in parallel.
+  const [cached, liveCached] = await Promise.all([
+    readProfilesFromCache(),
+    readLiveProfilesFromCache(),
+  ]);
   if (cached && cached.length > 0) {
     profiles.loadRows(cached, "full-cached");
+    profiles.hydrateLiveCache(liveCached);
     versionCounter++;
     cachedExplore = null;
     emitStatus();
@@ -252,15 +293,17 @@ async function initProfiles(profileDataUrl: string): Promise<void> {
   }
   try {
     const resp = await fetch(profileDataUrl);
-    if (!resp.ok) return;
-    const rows = (await resp.json()) as string[][];
-    profiles.loadRows(rows, "starter");
-    versionCounter++;
-    cachedExplore = null;
-    emitStatus();
+    if (resp.ok) {
+      const rows = (await resp.json()) as string[][];
+      profiles.loadRows(rows, "starter");
+    }
   } catch (err) {
     console.warn("Could not load starter profile data:", err);
   }
+  profiles.hydrateLiveCache(liveCached);
+  versionCounter++;
+  cachedExplore = null;
+  emitStatus();
 }
 
 async function getHashtreeSearch(): Promise<((q: string, limit: number) => Promise<SearchHit[]>) | null> {
@@ -798,13 +841,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const names = new Array<string>(sub.nodeCount);
         const nip05s = new Array<string>(sub.nodeCount);
         const pictures = new Array<string | undefined>(sub.nodeCount);
+        const profileChecked = new Uint8Array(sub.nodeCount);
+        const nowSec = Math.floor(Date.now() / 1000);
         for (let i = 0; i < sub.nodeCount; i++) {
-          const p = profiles.getProfile(sub.pubKeys[i]);
+          const pk = sub.pubKeys[i];
+          const p = profiles.getProfile(pk);
           names[i] = p?.name || "";
           nip05s[i] = p?.nip05 || "";
           pictures[i] = p?.picture;
+          if (profiles.isProfileRecentlyChecked(pk, nowSec)) {
+            profileChecked[i] = 1;
+          }
         }
-        const payload: VisualGraphPayload = { ...sub, names, nip05s, pictures };
+        const payload: VisualGraphPayload = {
+          ...sub,
+          names,
+          nip05s,
+          pictures,
+          profileChecked,
+        };
         self.postMessage(
           { id: req.id, ok: true, result: payload },
           [
@@ -815,6 +870,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             payload.edges.buffer,
             payload.edgeDistances.buffer,
             payload.edgeFlags.buffer,
+            profileChecked.buffer,
           ]
         );
         break;
@@ -915,9 +971,19 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       }
       case "upsertProfile": {
-        profiles.upsertLiveProfile(req.profile);
-        emitStatus();
-        self.postMessage({ id: req.id, ok: true, result: true });
+        const changed = profiles.upsertLiveProfile(req.profile);
+        if (changed) {
+          schedulePersistLiveProfiles();
+        }
+        self.postMessage({ id: req.id, ok: true, result: changed });
+        break;
+      }
+      case "markProfilesChecked": {
+        const changed = profiles.markProfilesChecked(req.pubKeys);
+        if (changed) {
+          schedulePersistLiveProfiles();
+        }
+        self.postMessage({ id: req.id, ok: true, result: changed });
         break;
       }
       case "getTopProfiles": {
@@ -967,6 +1033,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       }
       case "clearCache": {
+        if (liveProfilePersistTimer !== null) {
+          clearTimeout(liveProfilePersistTimer);
+          liveProfilePersistTimer = null;
+        }
+        profiles.clearLiveCache();
         try {
           if (typeof caches !== "undefined") {
             await caches.delete(CACHE_NAME);

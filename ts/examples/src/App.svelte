@@ -29,6 +29,7 @@
   } from "./utils/cardRouteStack";
   import { resolveDisplayName } from "./utils/coolName";
   import {
+    emitLocalListAction,
     emitLocalPostedNote,
     fetchLatestContactsEvent,
     fetchUserLiveFromRelays,
@@ -861,6 +862,13 @@
       ],
       true
     );
+
+    emitLocalListAction({
+      kind: 3,
+      srcPubKey: signedInAccount.pubkey,
+      targetPubKey: target,
+      action: shouldFollow ? "followed" : "unfollowed",
+    });
 
     void flushBackgroundFollowPublish(signedInAccount);
   }

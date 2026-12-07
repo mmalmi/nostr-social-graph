@@ -2,10 +2,10 @@ import type { VisualGraphPayload } from "../worker/protocol";
 import { formatDisplayName, hasRealDisplayName } from "../utils/coolName";
 import { AvatarCache } from "./avatarCache";
 import {
-  VIEWPORT_PREFETCH_2D_MODERATE_ZOOM_MIN,
   VIEWPORT_PREFETCH_MAX_BATCH,
+  VIEWPORT_PREFETCH_SMALL_SCREEN_MAX,
+  computeViewportPrefetchWaveBudget,
   selectViewportMissingProfiles,
-  shouldEagerlyFetchViewportProfiles,
   type ViewportMissingCandidate,
 } from "./viewportProfilePrefetch";
 import {
@@ -1454,8 +1454,14 @@ export class NetworkGraphRenderer {
   private liveAddedPictureNodes: number[] = [];
   private liveAddedPictureSet = new Set<number>();
   private viewportRequestedProfiles = new Set<string>();
+  private viewportProfileChecked: Uint8Array | null = null;
   private viewportProfileTimer: ReturnType<typeof setTimeout> | null = null;
   private lastViewportCameraSig = "";
+  private viewportWaveSig = "";
+  private viewportWaveCount = 0;
+  private lastViewportVisibleCount = Infinity;
+  private lastCameraInputMs = 0;
+  private lastLayoutRescanMs = 0;
   private maxNodeSize = 8;
   private fullProjectionDirty = true;
   private lastHoverPickMs = 0;
@@ -1983,7 +1989,11 @@ export class NetworkGraphRenderer {
     this.pictureNodeIndices = Uint32Array.from(avatarCandidates);
     this.liveAddedPictureNodes = [];
     this.liveAddedPictureSet.clear();
+    this.viewportProfileChecked = data.profileChecked ?? null;
     this.lastViewportCameraSig = "";
+    this.viewportWaveSig = "";
+    this.viewportWaveCount = 0;
+    this.lastViewportVisibleCount = N;
     this.fullProjectionDirty = true;
 
     this.edgePos = new Float32Array(E * 6);
@@ -2128,7 +2138,10 @@ export class NetworkGraphRenderer {
     this.pictureNodeIndices = Uint32Array.from(avatarCandidates);
     this.liveAddedPictureNodes = [];
     this.liveAddedPictureSet.clear();
+    this.viewportProfileChecked = nextData.profileChecked ?? null;
     this.lastViewportCameraSig = "";
+    this.viewportWaveSig = "";
+    this.viewportWaveCount = 0;
     this.fullProjectionDirty = true;
 
     this.edgePos = new Float32Array(E * 6);
@@ -2420,6 +2433,19 @@ export class NetworkGraphRenderer {
         if (!this.liveAddedPictureSet.has(idx)) {
           this.liveAddedPictureSet.add(idx);
           this.liveAddedPictureNodes.push(idx);
+          if (this.liveAddedPictureNodes.length >= 128) {
+            if (data.nodeCount <= 15_000) {
+              const allPics: number[] = [];
+              for (let i = 0; i < data.nodeCount; i++) {
+                if (data.pictures[i]) allPics.push(i);
+              }
+              this.pictureNodeIndices = Uint32Array.from(allPics);
+            } else {
+              this.spatialDirty = true;
+            }
+            this.liveAddedPictureNodes = [];
+            this.liveAddedPictureSet.clear();
+          }
         }
         if (this.topAvatarIndices.length < 140 && !this.topAvatarIndices.includes(idx)) {
           this.topAvatarIndices.push(idx);
@@ -2578,6 +2604,11 @@ export class NetworkGraphRenderer {
     this.gpuBuffersDirty = true;
     this.webglDirty = true;
     this.labelsDirty = true;
+    const now = performance.now();
+    if (now - this.lastLayoutRescanMs > 900) {
+      this.lastLayoutRescanMs = now;
+      this.lastViewportCameraSig = "";
+    }
   }
 
   private syncOrbitCamPosition(): void {
@@ -4709,6 +4740,7 @@ export class NetworkGraphRenderer {
     // 2. Round 2D avatars: luminous white-core stars at overview zoom, smoothly cross-fading
     //    into crisp circular avatars as you zoom closer (and immediately on hover / click spotlight).
     const avatarDrawnRadius = new Map<number, number>();
+    this.avatarCache.beginFrame();
     if (this.showAvatars) {
       const candidates: { idx: number; score: number; radius: number; fade: number; z: number }[] = [];
       const seen = new Set<number>();
@@ -4718,6 +4750,10 @@ export class NetworkGraphRenderer {
         const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
         return t * t * (3 - 2 * t);
       };
+
+      const effectiveVisCount = N <= VIEWPORT_PREFETCH_SMALL_SCREEN_MAX ? N : this.lastViewportVisibleCount;
+      const isSparseViewport = !this.is3D && effectiveVisCount > 0 && effectiveVisCount <= 180;
+      const sparseFade = isSparseViewport ? smoothstep(190, 45, effectiveVisCount) : 0;
 
       const considerNode = (idx: number, forceFade: number, bonus: number) => {
         if (idx < 0 || idx >= N || seen.has(idx)) return;
@@ -4732,12 +4768,15 @@ export class NetworkGraphRenderer {
         const rawR = this.rawScreenR[idx];
         // Natural zoom cross-fade: preserve follower-sized stars at overview, cross-fade into avatars on zoom/approach
         const zoomFade = this.is3D
-          ? smoothstep(5.4, 9.2, rawR)
-          : smoothstep(1.18, 1.72, zoomRatio) *
-            Math.max(
-              smoothstep(4.2, 7.6, rawR),
-              zoomRatio > 1.6 ? smoothstep(2.0, 4.8, rawR) * smoothstep(1.6, 2.6, zoomRatio) : 0,
-              zoomRatio > 3.0 ? smoothstep(1.2, 2.8, rawR) * smoothstep(3.0, 5.2, zoomRatio) : 0
+          ? smoothstep(3.8, 7.6, rawR)
+          : Math.max(
+              sparseFade * smoothstep(0.6, 1.5, rawR),
+              smoothstep(1.18, 1.72, zoomRatio) *
+                Math.max(
+                  smoothstep(4.2, 7.6, rawR),
+                  zoomRatio > 1.5 ? smoothstep(1.8, 4.2, rawR) * smoothstep(1.5, 2.4, zoomRatio) : 0,
+                  zoomRatio > 2.4 ? smoothstep(0.75, 2.0, rawR) * smoothstep(2.4, 4.2, zoomRatio) : 0
+                )
             );
         const fade = Math.max(forceFade, zoomFade);
         if (fade < 0.06) return;
@@ -4792,8 +4831,18 @@ export class NetworkGraphRenderer {
       considerNode(data.rootIndex, zoomRatio > 1.2 ? smoothstep(1.2, 1.75, zoomRatio) : 0, 500);
 
       // Zoomed-in hubs & nearby stars fade smoothly from stars into round 2D avatars (also while flying inside 3D!)
-      if (zoomRatio > 1.15 || this.is3D || this.spotlightIndex >= 0) {
-        const minZoomRawR = zoomRatio > 3.0 ? 1.2 : 1.8;
+      if (zoomRatio > 1.15 || isSparseViewport || this.is3D || this.spotlightIndex >= 0) {
+        const minZoomRawR = isSparseViewport || zoomRatio > 2.4 ? 0.75 : zoomRatio > 1.5 ? 1.4 : 1.8;
+        const pos = this.positions;
+        const aspect = this.width / Math.max(1, this.height);
+        const halfH = this.distance * 0.52;
+        const halfW = halfH * aspect;
+        const padWorld = (28 / Math.max(1, this.height)) * (halfH * 2);
+        const minWX = this.targetX - halfW - padWorld;
+        const maxWX = this.targetX + halfW + padWorld;
+        const minWY = this.targetY - halfH - padWorld;
+        const maxWY = this.targetY + halfH + padWorld;
+
         if (this.liveAddedPictureNodes.length > 0) {
           const hw = this.width * 0.5;
           const hh = this.height * 0.5;
@@ -4801,11 +4850,17 @@ export class NetworkGraphRenderer {
           for (let i = 0; i < this.liveAddedPictureNodes.length; i++) {
             const idx = this.liveAddedPictureNodes[i];
             if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(idx)) continue;
+            if (!this.is3D && pos.length >= N * 3) {
+              const o = idx * 3;
+              if (pos[o] < minWX || pos[o] > maxWX || pos[o + 1] < minWY || pos[o + 1] > maxWY) {
+                continue;
+              }
+            }
             if (N > 15_000) {
               this.projectSingleNode(idx, hw, hh, nodeScale);
             }
             if (!this.is3D && this.rawScreenR[idx] < minZoomRawR) continue;
-            if (this.is3D && this.rawScreenR[idx] < 5.4) continue;
+            if (this.is3D && this.rawScreenR[idx] < 3.8) continue;
             considerNode(idx, 0, 55);
           }
         }
@@ -4819,12 +4874,13 @@ export class NetworkGraphRenderer {
             const pics = this.pictureNodeIndices;
             for (let k = 0; k < pics.length; k++) {
               const i = pics[k];
-              if (this.rawScreenR[i] < minZoomRawR) continue;
+              if (!this.is3D && this.rawScreenR[i] < minZoomRawR) continue;
+              if (this.is3D && this.rawScreenR[i] < 3.8) continue;
               if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
               considerNode(i, 0, 30);
               if (candidates.length >= 140) break;
             }
-          } else if (this.spotlightIndex === -1 && this.positions.length >= N * 3) {
+          } else if (this.spotlightIndex === -1 && pos.length >= N * 3) {
             // Query only spatial grid cells inside the visible viewport (2D) or close 3D frustum
             this.ensureSpatialIndex();
             const hw = this.width * 0.5;
@@ -4835,25 +4891,29 @@ export class NetworkGraphRenderer {
             const dim = this.spatialDim;
             const dimMinus1 = dim - 1;
             const scanCap = 2800;
+            const rawCap = 40_000;
             let scanned = 0;
+            let rawVisited = 0;
 
             if (!this.is3D) {
-              if (zoomRatio > 1.25) {
-                const aspect = this.width / Math.max(1, this.height);
-                const halfH = this.distance * 0.52;
-                const halfW = halfH * aspect;
-                const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetX - halfW - this.spatialMinX) * this.spatialInvW)));
-                const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetX + halfW - this.spatialMinX) * this.spatialInvW)));
-                const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetY - halfH - this.spatialMinY) * this.spatialInvH)));
-                const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetY + halfH - this.spatialMinY) * this.spatialInvH)));
-                for (let gy = gy0; gy <= gy1 && candidates.length < 140 && scanned < scanCap; gy++) {
+              if (zoomRatio > 1.2 || isSparseViewport) {
+                const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWX - this.spatialMinX) * this.spatialInvW)));
+                const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWX - this.spatialMinX) * this.spatialInvW)));
+                const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWY - this.spatialMinY) * this.spatialInvH)));
+                const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWY - this.spatialMinY) * this.spatialInvH)));
+                for (let gy = gy0; gy <= gy1 && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; gy++) {
                   const row = gy * dim;
-                  for (let gx = gx0; gx <= gx1 && candidates.length < 140 && scanned < scanCap; gx++) {
+                  for (let gx = gx0; gx <= gx1 && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; gx++) {
                     const c = row + gx;
                     const start = picOffsets[c];
                     const end = picOffsets[c + 1];
-                    for (let k = start; k < end && candidates.length < 140 && scanned < scanCap; k++) {
+                    for (let k = start; k < end && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; k++) {
                       const idx = picNodes[k];
+                      rawVisited++;
+                      const o = idx * 3;
+                      if (pos[o] < minWX || pos[o] > maxWX || pos[o + 1] < minWY || pos[o + 1] > maxWY) {
+                        continue;
+                      }
                       scanned++;
                       if (seen.has(idx)) continue;
                       this.projectSingleNode(idx, hw, hh, nodeScale);
@@ -4864,16 +4924,15 @@ export class NetworkGraphRenderer {
                 }
               }
             } else {
-              // 3D: only cells close enough that a node could exceed rawR >= 5.4px can bloom into an avatar
-              const maxAvatarDepth = (this.maxNodeSize * nodeScale) / (5.4 * 2);
-              const aspect = this.width / Math.max(1, this.height);
+              // 3D: only cells close enough that a node could exceed rawR >= 3.8px can bloom into an avatar
+              const maxAvatarDepth = (this.maxNodeSize * nodeScale) / (3.8 * 2);
               const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
               const frustumTan = tanHalfFov * Math.hypot(aspect, 1);
               const { fx, fy, fz } = this.getCameraBasis();
               const cellR = this.spatialCellRadius;
               const dimSq = dim * dim;
               const picCells = this.spatialPicNonEmptyCells;
-              for (let ci = 0; ci < picCells.length && candidates.length < 140 && scanned < scanCap; ci++) {
+              for (let ci = 0; ci < picCells.length && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; ci++) {
                 const c = picCells[ci];
                 const gz = Math.floor(c / dimSq);
                 const rem = c - gz * dimSq;
@@ -4892,12 +4951,13 @@ export class NetworkGraphRenderer {
                 if (perpSq > coneR * coneR) continue;
                 const start = picOffsets[c];
                 const end = picOffsets[c + 1];
-                for (let k = start; k < end && candidates.length < 140 && scanned < scanCap; k++) {
+                for (let k = start; k < end && candidates.length < 140 && scanned < scanCap && rawVisited < rawCap; k++) {
                   const idx = picNodes[k];
-                  scanned++;
+                  rawVisited++;
                   if (seen.has(idx)) continue;
                   this.projectSingleNode(idx, hw, hh, nodeScale);
-                  if (this.rawScreenR[idx] < 5.8) continue;
+                  if (this.rawScreenR[idx] < 3.8) continue;
+                  scanned++;
                   considerNode(idx, 0, 30);
                 }
               }
@@ -4910,9 +4970,13 @@ export class NetworkGraphRenderer {
       const maxAvatars = this.width < 640 ? 40 : 68;
       const targetMap = new Map<number, { img: HTMLImageElement; radius: number; alpha: number; z: number }>();
 
-      for (let i = 0; i < candidates.length && targetMap.size < maxAvatars; i++) {
+      let activeSlots = 0;
+      for (let i = 0; i < candidates.length && activeSlots < maxAvatars; i++) {
         const c = candidates[i];
-        const img = this.avatarCache.getOrLoad(data.pictures[c.idx]!, c.score);
+        const picUrl = data.pictures[c.idx]!;
+        if (this.avatarCache.isFailed(picUrl)) continue;
+        activeSlots++;
+        const img = this.avatarCache.getOrLoad(picUrl, c.score);
         if (img) {
           const dimmed = this.nodeHighlights[c.idx] < -0.5;
           targetMap.set(c.idx, {
@@ -5144,6 +5208,7 @@ export class NetworkGraphRenderer {
     this.drawnLabelBoxes.length = 0;
 
     if (!this.showLabels) {
+      this.avatarCache.endFrame();
       ctx.restore();
       return;
     }
@@ -5825,6 +5890,7 @@ export class NetworkGraphRenderer {
       ctx.restore();
     }
 
+    this.avatarCache.endFrame();
     ctx.restore();
   }
 
@@ -6073,7 +6139,8 @@ export class NetworkGraphRenderer {
       }
       this.hadLiveFx = hasLiveFx;
 
-      this.maybeScheduleViewportProfileScan(cameraMoving);
+      const recentZoomInput = now - this.lastCameraInputMs < 240;
+      this.maybeScheduleViewportProfileScan(cameraMoving || recentZoomInput);
 
       this.fpsFrames++;
       if (now - this.fpsLastCheck >= 600) {
@@ -6401,6 +6468,7 @@ export class NetworkGraphRenderer {
             this.distance = nextOrbit.distance;
             this.syncOrbitCamPosition();
           }
+          this.lastCameraInputMs = performance.now();
           this.webglDirty = true;
           this.labelsDirty = true;
         }
@@ -6593,6 +6661,7 @@ export class NetworkGraphRenderer {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       this.animatingCamera = false;
+      this.lastCameraInputMs = performance.now();
       const rect = el.getBoundingClientRect();
       const px = this.pointerLocked ? this.width * 0.5 : e.clientX - rect.left;
       const py = this.pointerLocked ? this.height * 0.5 : e.clientY - rect.top;
@@ -6772,6 +6841,23 @@ export class NetworkGraphRenderer {
 
   private unbindEvents: () => void = () => {};
 
+  /**
+   * Release pubkeys back to the viewport prefetch queue when all relays failed or timed out
+   * before completing EOSE, so zooming or panning nearby can cleanly retry them.
+   */
+  releaseFailedViewportProfiles(pubKeys: readonly string[]): void {
+    let released = false;
+    for (let i = 0; i < pubKeys.length; i++) {
+      const pk = pubKeys[i]?.trim().toLowerCase();
+      if (pk && this.viewportRequestedProfiles.delete(pk)) {
+        released = true;
+      }
+    }
+    if (released) {
+      this.lastViewportCameraSig = "";
+    }
+  }
+
   private maybeScheduleViewportProfileScan(cameraMoving: boolean): void {
     if (!this.callbacks.onRequestVisibleProfiles || !this.data) return;
     if (this.positions.length < this.data.nodeCount * 3) return;
@@ -6779,6 +6865,7 @@ export class NetworkGraphRenderer {
       if (this.viewportProfileTimer !== null) {
         clearTimeout(this.viewportProfileTimer);
         this.viewportProfileTimer = null;
+        this.lastViewportCameraSig = "";
       }
       return;
     }
@@ -6789,6 +6876,8 @@ export class NetworkGraphRenderer {
 
     if (sig === this.lastViewportCameraSig) return;
     this.lastViewportCameraSig = sig;
+    this.viewportWaveSig = sig;
+    this.viewportWaveCount = 0;
 
     if (this.viewportProfileTimer !== null) {
       clearTimeout(this.viewportProfileTimer);
@@ -6796,7 +6885,7 @@ export class NetworkGraphRenderer {
     this.viewportProfileTimer = setTimeout(() => {
       this.viewportProfileTimer = null;
       this.runViewportProfileScan();
-    }, 220);
+    }, 240);
   }
 
   private runViewportProfileScan(): void {
@@ -6812,27 +6901,29 @@ export class NetworkGraphRenderer {
     const nodeScale = this.getNodePointScale();
     const zoomRatio = this.defaultDistance / Math.max(35, this.distance);
     const spotlightActive = this.spotlightIndex >= 0;
+    const checkedMask = this.viewportProfileChecked;
     const candidates: ViewportMissingCandidate[] = [];
     let visibleCount = 0;
     let maxCandidateRawR = 0;
 
-    const inspectNode = (idx: number, needsProject: boolean) => {
+    const inspectNode = (idx: number, needsProject: boolean): boolean => {
       if (needsProject) {
         this.projectSingleNode(idx, hw, hh, nodeScale);
       }
       const sz = this.screenZ[idx];
-      if (sz < -1 || sz > 1) return;
+      if (sz < -1 || sz > 1) return false;
       const sx = this.screenX[idx];
       const sy = this.screenY[idx];
-      if (sx < -24 || sx > this.width + 24 || sy < -24 || sy > this.height + 24) return;
+      if (sx < -24 || sx > this.width + 24 || sy < -24 || sy > this.height + 24) return false;
       visibleCount++;
 
       const missingName = !hasRealDisplayName(data.names[idx], data.nip05s[idx]);
       const missingPicture = this.showAvatars && !data.pictures[idx];
-      if (!missingName && !missingPicture) return;
+      if (!missingName && !missingPicture) return true;
+      if (checkedMask && checkedMask[idx] === 1) return true;
 
-      const pk = data.pubKeys[idx];
-      if (!pk || this.viewportRequestedProfiles.has(pk)) return;
+      const pk = data.pubKeys[idx]?.toLowerCase();
+      if (!pk || this.viewportRequestedProfiles.has(pk)) return true;
 
       const rawR = this.rawScreenR[idx];
       if (rawR > maxCandidateRawR) maxCandidateRawR = rawR;
@@ -6848,6 +6939,7 @@ export class NetworkGraphRenderer {
         distance: data.distances[idx],
         centerDistSq: nx * nx + ny * ny,
       });
+      return true;
     };
 
     if (spotlightActive) {
@@ -6861,21 +6953,29 @@ export class NetworkGraphRenderer {
       this.ensureSpatialIndex();
       const offsets = this.spatialOffsets;
       const nodes = this.spatialNodes;
+      const pos = this.positions;
       const dim = this.spatialDim;
       const dimMinus1 = dim - 1;
       const scanCap = 3_600;
+      const rawCap = 120_000;
       let scanned = 0;
+      let rawVisited = 0;
 
       if (!this.is3D) {
         const aspect = this.width / Math.max(1, this.height);
         const halfH = this.distance * 0.52;
         const halfW = halfH * aspect;
-        const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetX - halfW - this.spatialMinX) * this.spatialInvW)));
-        const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetX + halfW - this.spatialMinX) * this.spatialInvW)));
-        const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetY - halfH - this.spatialMinY) * this.spatialInvH)));
-        const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((this.targetY + halfH - this.spatialMinY) * this.spatialInvH)));
+        const padWorld = (24 / Math.max(1, this.height)) * (halfH * 2);
+        const minWX = this.targetX - halfW - padWorld;
+        const maxWX = this.targetX + halfW + padWorld;
+        const minWY = this.targetY - halfH - padWorld;
+        const maxWY = this.targetY + halfH + padWorld;
+        const gx0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWX - this.spatialMinX) * this.spatialInvW)));
+        const gx1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWX - this.spatialMinX) * this.spatialInvW)));
+        const gy0 = Math.max(0, Math.min(dimMinus1, Math.floor((minWY - this.spatialMinY) * this.spatialInvH)));
+        const gy1 = Math.max(0, Math.min(dimMinus1, Math.floor((maxWY - this.spatialMinY) * this.spatialInvH)));
 
-        // Fast cell-count pre-check so zoomed-out overview frames bail in <0.01ms
+        // Fast cell-count pre-check so zoomed-out overview frames bail in <0.01ms without blocking sparse edges
         let approxInCells = 0;
         for (let gy = gy0; gy <= gy1; gy++) {
           const row = gy * dim;
@@ -6884,20 +6984,28 @@ export class NetworkGraphRenderer {
             approxInCells += offsets[c + 1] - offsets[c];
           }
         }
-        if (zoomRatio < VIEWPORT_PREFETCH_2D_MODERATE_ZOOM_MIN && approxInCells > 420) {
+        if (zoomRatio < 1.35 && approxInCells > 4_000) {
+          this.lastViewportVisibleCount = approxInCells;
           return;
         }
 
         const needsProject = N > 15_000;
-        for (let gy = gy0; gy <= gy1 && scanned < scanCap; gy++) {
+        for (let gy = gy0; gy <= gy1 && scanned < scanCap && rawVisited < rawCap; gy++) {
           const row = gy * dim;
-          for (let gx = gx0; gx <= gx1 && scanned < scanCap; gx++) {
+          for (let gx = gx0; gx <= gx1 && scanned < scanCap && rawVisited < rawCap; gx++) {
             const c = row + gx;
             const start = offsets[c];
             const end = offsets[c + 1];
-            for (let k = start; k < end && scanned < scanCap; k++) {
-              scanned++;
-              inspectNode(nodes[k], needsProject);
+            for (let k = start; k < end && scanned < scanCap && rawVisited < rawCap; k++) {
+              const idx = nodes[k];
+              rawVisited++;
+              const o = idx * 3;
+              if (pos[o] < minWX || pos[o] > maxWX || pos[o + 1] < minWY || pos[o + 1] > maxWY) {
+                continue;
+              }
+              if (inspectNode(idx, needsProject)) {
+                scanned++;
+              }
             }
           }
         }
@@ -6909,9 +7017,9 @@ export class NetworkGraphRenderer {
         const cellR = this.spatialCellRadius;
         const dimSq = dim * dim;
         const nonEmpty = this.spatialNonEmptyCells;
-        const maxCloseDepth = (this.maxNodeSize * nodeScale) / (3.8 * 2);
+        const maxCloseDepth = (this.maxNodeSize * nodeScale) / (3.6 * 2);
 
-        const frustumCells: { cell: number; depth: number; count: number }[] = [];
+        const frustumCells: { cell: number; nearDepth: number; depth: number; count: number }[] = [];
         let approxFrustumNodes = 0;
         for (let ci = 0; ci < nonEmpty.length; ci++) {
           const c = nonEmpty[ci];
@@ -6932,36 +7040,46 @@ export class NetworkGraphRenderer {
           if (perpSq > coneR * coneR) continue;
           const count = offsets[c + 1] - offsets[c];
           approxFrustumNodes += count;
-          frustumCells.push({ cell: c, depth: t, count });
+          frustumCells.push({ cell: c, nearDepth: Math.max(0, t - cellR), depth: t, count });
         }
 
-        if (frustumCells.length === 0) return;
-        frustumCells.sort((a, b) => a.depth - b.depth);
+        if (frustumCells.length === 0) {
+          this.lastViewportVisibleCount = 0;
+          return;
+        }
+        frustumCells.sort((a, b) => a.nearDepth - b.nearDepth || a.depth - b.depth);
         const sparseView = approxFrustumNodes <= 420;
         const needsProject = N > 15_000;
-        for (let i = 0; i < frustumCells.length && scanned < scanCap; i++) {
+        for (let i = 0; i < frustumCells.length && scanned < scanCap && rawVisited < rawCap; i++) {
           const entry = frustumCells[i];
           if (!sparseView && entry.depth - cellR > maxCloseDepth) break;
           const start = offsets[entry.cell];
           const end = offsets[entry.cell + 1];
-          for (let k = start; k < end && scanned < scanCap; k++) {
-            scanned++;
-            inspectNode(nodes[k], needsProject);
+          for (let k = start; k < end && scanned < scanCap && rawVisited < rawCap; k++) {
+            rawVisited++;
+            if (inspectNode(nodes[k], needsProject)) {
+              scanned++;
+            }
           }
         }
       }
     }
 
+    const prevSparse = this.lastViewportVisibleCount <= 180;
+    this.lastViewportVisibleCount = visibleCount;
+    if (!this.is3D && (visibleCount <= 180) !== prevSparse) {
+      this.labelsDirty = true;
+    }
+
     if (candidates.length === 0) return;
-    if (
-      !shouldEagerlyFetchViewportProfiles({
-        visibleCount,
-        zoomRatio,
-        is3D: this.is3D,
-        spotlightActive,
-        maxCandidateRawR,
-      })
-    ) {
+    const waveBudget = computeViewportPrefetchWaveBudget({
+      visibleCount,
+      zoomRatio,
+      is3D: this.is3D,
+      spotlightActive,
+      maxCandidateRawR,
+    });
+    if (waveBudget <= 0 || this.viewportWaveCount >= waveBudget) {
       return;
     }
 
@@ -6979,7 +7097,22 @@ export class NetworkGraphRenderer {
       }
       this.viewportRequestedProfiles.add(batch[i]);
     }
+    this.viewportWaveCount++;
     this.callbacks.onRequestVisibleProfiles(batch);
+
+    // If more visible missing profiles remain in this stationary viewport, drain the next wave smoothly.
+    if (candidates.length > batch.length && this.viewportWaveCount < waveBudget) {
+      const expectedSig = this.viewportWaveSig;
+      if (this.viewportProfileTimer !== null) {
+        clearTimeout(this.viewportProfileTimer);
+      }
+      this.viewportProfileTimer = setTimeout(() => {
+        this.viewportProfileTimer = null;
+        if (!this.destroyed && this.viewportWaveSig === expectedSig) {
+          this.runViewportProfileScan();
+        }
+      }, 520);
+    }
   }
 
   destroy(): void {

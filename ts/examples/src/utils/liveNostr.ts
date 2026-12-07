@@ -24,11 +24,18 @@ export interface FetchUserLiveOptions {
   force?: boolean;
 }
 
+export interface ProfileBatchSettledResult {
+  requested: string[];
+  received: string[];
+  completedSources: number;
+}
+
 export interface RequestProfilesOptions {
   relays?: readonly string[];
   timeoutMs?: number;
   websocketImplementation?: typeof WebSocket;
   force?: boolean;
+  onSettled?: (result: ProfileBatchSettledResult) => void;
 }
 
 const MAX_REMEMBERED_KEYS = 12_000;
@@ -44,6 +51,7 @@ function rememberBounded(set: Set<string>, key: string): void {
 const fetchedUsers = new Set<string>();
 const requestedProfileKeys = new Set<string>();
 const pendingProfileCallbacks = new Map<string, Set<(profile: ProfileEntry) => void>>();
+const pendingSettledCallbacks = new Map<string, Set<(result: ProfileBatchSettledResult) => void>>();
 const bestKind0TsByPk = new Map<string, number>();
 
 function rememberBestKind0Ts(pk: string, ts: number): boolean {
@@ -174,6 +182,7 @@ export async function closeLiveUserFetcher(): Promise<void> {
     batchFlushTimer = null;
   }
   pendingProfileCallbacks.clear();
+  pendingSettledCallbacks.clear();
   if (idleCloseTimer !== null) {
     clearTimeout(idleCloseTimer);
     idleCloseTimer = null;
@@ -195,6 +204,7 @@ export function clearFetchedLiveUsers(): void {
     batchFlushTimer = null;
   }
   pendingProfileCallbacks.clear();
+  pendingSettledCallbacks.clear();
 }
 
 /**
@@ -360,7 +370,8 @@ async function acquireLiveRuntime(options?: {
 
 function runProfileBatchLookup(
   entries: Map<string, Set<(profile: ProfileEntry) => void>>,
-  options?: RequestProfilesOptions
+  options?: RequestProfilesOptions,
+  settledCallbacks?: Set<(result: ProfileBatchSettledResult) => void>
 ): () => void {
   const authors = Array.from(entries.keys());
   if (authors.length === 0) return () => {};
@@ -375,8 +386,9 @@ function runProfileBatchLookup(
   let sub: RuntimeSubscription | null = null;
   let safetyTimer: ReturnType<typeof setTimeout> | null = null;
   let releaseRuntime: (() => void) | null = null;
+  const receivedPks = new Set<string>();
 
-  const finish = () => {
+  const finish = (completedSources = 0, cancelled = false) => {
     if (closed) return;
     closed = true;
     if (safetyTimer !== null) {
@@ -389,6 +401,29 @@ function runProfileBatchLookup(
     const release = releaseRuntime;
     releaseRuntime = null;
     release?.();
+
+    // If no relay cleanly completed EOSE (e.g. offline, connecting, or rate-limited),
+    // release unreceived pubkeys so a subsequent zoom/hover/click can retry them.
+    if (!options?.force && completedSources === 0) {
+      for (let i = 0; i < authors.length; i++) {
+        const pk = authors[i];
+        if (!receivedPks.has(pk)) {
+          requestedProfileKeys.delete(pk);
+        }
+      }
+    }
+
+    if (!cancelled) {
+      const result: ProfileBatchSettledResult = {
+        requested: authors,
+        received: Array.from(receivedPks),
+        completedSources,
+      };
+      options?.onSettled?.(result);
+      if (settledCallbacks) {
+        for (const cb of settledCallbacks) cb(result);
+      }
+    }
   };
 
   void (async () => {
@@ -402,10 +437,16 @@ function runProfileBatchLookup(
 
       const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const bestTsByPk = new Map<string, number>();
-      safetyTimer = setTimeout(finish, timeoutMs + 250);
+      safetyTimer = setTimeout(() => finish(0, false), timeoutMs + 250);
+
+      const activeRelayCount = options?.relays?.length ?? settingsStore.getActiveRelays().length;
+      const settle =
+        !options?.relays && activeRelayCount >= 2
+          ? { sources: Math.min(3, activeRelayCount), graceMs: 650 }
+          : undefined;
 
       const nextSub = runtime.subscribe(
-        [{ kinds: [0], authors, limit: authors.length * 2 }],
+        [{ kinds: [0], authors, limit: Math.max(authors.length * 2, 16) }],
         {
           onEvent: (ev: NostrEvent) => {
             if (closed || ev.kind !== 0 || typeof ev.created_at !== "number") return;
@@ -418,12 +459,22 @@ function runProfileBatchLookup(
             if (!parsed) return;
             if (!rememberBestKind0Ts(pk, ev.created_at)) return;
             bestTsByPk.set(pk, ev.created_at);
+            receivedPks.add(pk);
             for (const cb of cbs) cb(parsed);
           },
-          onEose: () => finish(),
+          onEose: (completion) => {
+            const completedSources =
+              completion?.sources?.reduce((count, src) => count + (src.complete ? 1 : 0), 0) ??
+              (completion?.complete ? 1 : 0);
+            finish(completedSources, false);
+          },
           onError: () => {},
         },
-        { cache: "network-only", deadline: Date.now() + timeoutMs }
+        {
+          cache: "network-only",
+          deadline: Date.now() + timeoutMs,
+          ...(settle ? { settle } : {}),
+        }
       );
       if (closed) {
         nextSub.close();
@@ -431,11 +482,11 @@ function runProfileBatchLookup(
         sub = nextSub;
       }
     } catch {
-      finish();
+      finish(0, false);
     }
   })();
 
-  return finish;
+  return () => finish(0, true);
 }
 
 function flushPendingProfileBatch(): void {
@@ -445,19 +496,26 @@ function flushPendingProfileBatch(): void {
   }
   while (pendingProfileCallbacks.size > 0) {
     const chunk = new Map<string, Set<(profile: ProfileEntry) => void>>();
+    const chunkSettled = new Set<(result: ProfileBatchSettledResult) => void>();
     for (const [pk, cbs] of pendingProfileCallbacks) {
       chunk.set(pk, cbs);
       pendingProfileCallbacks.delete(pk);
+      const settled = pendingSettledCallbacks.get(pk);
+      if (settled) {
+        for (const cb of settled) chunkSettled.add(cb);
+        pendingSettledCallbacks.delete(pk);
+      }
       if (chunk.size >= MAX_BATCH_AUTHORS) break;
     }
-    runProfileBatchLookup(chunk);
+    runProfileBatchLookup(chunk, undefined, chunkSettled.size > 0 ? chunkSettled : undefined);
   }
 }
 
 /**
  * Queue one or more pubkeys whose kind 0 profile metadata is missing locally.
  * Coalesces bursts across components into single batched Nostr kind-0 REQs with
- * freestanding WASM signature verification, querying each pubkey at most once per session.
+ * freestanding WASM signature verification, querying each pubkey at most once per session
+ * unless all relays failed to complete.
  */
 export function requestMissingProfiles(
   pubKeys: readonly string[],
@@ -492,13 +550,25 @@ export function requestMissingProfiles(
     if (!pk || !HEX_64.test(pk)) continue;
     if (requestedProfileKeys.has(pk)) {
       const existing = pendingProfileCallbacks.get(pk);
-      if (existing) existing.add(onProfile);
+      if (existing) {
+        existing.add(onProfile);
+        if (options?.onSettled) {
+          let s = pendingSettledCallbacks.get(pk);
+          if (!s) pendingSettledCallbacks.set(pk, (s = new Set()));
+          s.add(options.onSettled);
+        }
+      }
       continue;
     }
     rememberBounded(requestedProfileKeys, pk);
     let set = pendingProfileCallbacks.get(pk);
     if (!set) pendingProfileCallbacks.set(pk, (set = new Set()));
     set.add(onProfile);
+    if (options?.onSettled) {
+      let s = pendingSettledCallbacks.get(pk);
+      if (!s) pendingSettledCallbacks.set(pk, (s = new Set()));
+      s.add(options.onSettled);
+    }
     addedAny = true;
   }
 
@@ -798,6 +868,27 @@ export function emitLocalPostedNote(event: NostrEvent): void {
 export function subscribeLocalPostedNotes(fn: LocalPostedNoteListener): () => void {
   localPostedNoteListeners.add(fn);
   return () => localPostedNoteListeners.delete(fn);
+}
+
+export interface LocalListActionEvent {
+  kind: 3 | 10000;
+  srcPubKey: string;
+  targetPubKey: string;
+  action: "followed" | "unfollowed" | "muted" | "unmuted";
+}
+
+type LocalListActionListener = (event: LocalListActionEvent) => void;
+const localListActionListeners = new Set<LocalListActionListener>();
+
+export function emitLocalListAction(event: LocalListActionEvent): void {
+  for (const fn of localListActionListeners) {
+    fn(event);
+  }
+}
+
+export function subscribeLocalListActions(fn: LocalListActionListener): () => void {
+  localListActionListeners.add(fn);
+  return () => localListActionListeners.delete(fn);
 }
 
 export interface FetchUserPostsPageOptions {

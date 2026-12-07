@@ -48,6 +48,7 @@ export function useLiveProfile(getInput: () => LiveProfileInput) {
     const input = getInput();
     const lookup = input.lookupIfMissing ?? true;
     if (!lookup || !resolved.isPlaceholder || !HEX_64.test(pk)) return;
+    if (graphClient.isProfileRecentlyChecked(pk)) return;
     requestMissingProfiles([pk], (profile) => {
       void graphClient.upsertProfile(profile);
     });

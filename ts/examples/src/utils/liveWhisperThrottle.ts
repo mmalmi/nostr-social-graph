@@ -29,6 +29,13 @@ const DEFAULTS: Required<LiveWhisperThrottleOptions> = {
  * Throttles incoming Live widget rows to prevent any single author (e.g. rapid-fire likers,
  * multi-mention posts, or automated bots) or sudden relay replay bursts from flooding the feed.
  */
+export interface LiveWhisperAllowOptions {
+  /** Bypass global inter-event pacing (for rare high-signal graph mutations like follow/unfollow/mute). */
+  bypassGlobal?: boolean;
+  /** Bypass per-author cooldown (e.g. liking a post then following the author seconds later). */
+  bypassAuthorCooldown?: boolean;
+}
+
 export class LiveWhisperThrottle {
   private readonly cfg: Required<LiveWhisperThrottleOptions>;
   private readonly authorTimestamps = new Map<string, number[]>();
@@ -46,18 +53,18 @@ export class LiveWhisperThrottle {
    * or false if it should be suppressed due to per-author cooldown, burst cap, consecutive cap,
    * or global burst pacing.
    */
-  allow(srcPubKey: string, now: number): boolean {
+  allow(srcPubKey: string, now: number, options?: LiveWhisperAllowOptions): boolean {
     const pk = srcPubKey.trim().toLowerCase();
     if (!pk) return false;
 
-    if (now - this.lastGlobalTs < this.cfg.globalMinIntervalMs) {
+    if (!options?.bypassGlobal && now - this.lastGlobalTs < this.cfg.globalMinIntervalMs) {
       return false;
     }
 
     const recent = this.pruneAuthor(pk, now);
     if (recent.length > 0) {
       const prevTs = recent[recent.length - 1];
-      if (now - prevTs < this.cfg.authorCooldownMs) {
+      if (!options?.bypassAuthorCooldown && now - prevTs < this.cfg.authorCooldownMs) {
         return false;
       }
       if (recent.length >= this.cfg.maxPerAuthorInWindow) {
@@ -66,6 +73,7 @@ export class LiveWhisperThrottle {
     }
 
     if (
+      !options?.bypassAuthorCooldown &&
       this.lastAuthor === pk &&
       this.consecutiveCount >= this.cfg.maxConsecutivePerAuthor &&
       now - this.lastAuthorTs < this.cfg.consecutiveResetMs

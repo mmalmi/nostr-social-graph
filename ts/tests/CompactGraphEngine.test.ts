@@ -135,11 +135,14 @@ describe("CompactSocialGraph CSR engine", () => {
     const allVisible = g.visibleSize().users;
 
     // Sentinel 0 (∞) returns all reachable visible nodes rather than stopping at 100k
-    const unlimited = g.extractVisualSubgraph({ maxDistance: 4, nodeLimit: 0 });
+    const unlimited = g.extractVisualSubgraph({ maxDistance: 1000, nodeLimit: 0 });
     expect(unlimited.nodeCount).toBe(allVisible);
     expect(unlimited.nodeCount).toBeGreaterThan(100_000);
     // Spanning-edge reservation keeps every non-root reachable node connected
     expect(unlimited.edgeCount).toBeGreaterThanOrEqual(unlimited.nodeCount - 1);
+    for (let i = 0; i < unlimited.distances.length; i++) {
+      expect(unlimited.distances[i]).toBeLessThan(255);
+    }
 
     // Community detection never overflows Uint16Array even with >65,535 isolated nodes
     const isolatedN = 70_000;
