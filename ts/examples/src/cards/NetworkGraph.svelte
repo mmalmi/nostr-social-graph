@@ -1038,7 +1038,7 @@
     })),
     {
       value: INFINITE_DEGREE,
-      label: "∞°",
+      label: "∞",
       meta: totalReachableCount > 0 ? formatCompact(totalReachableCount) : undefined,
     },
   ]);
@@ -1279,6 +1279,7 @@
       >
         <GlassSelect
           ariaLabel="Follow distance limit"
+          label="Distance"
           title="Maximum follow distance from current root"
           value={effectiveDegree}
           options={degreeOptions}
@@ -1288,7 +1289,8 @@
 
         <GlassSelect
           ariaLabel="Node render limit"
-          title="Maximum visible stars"
+          label="Users"
+          title="Maximum visible users"
           value={nodeLimit}
           options={nodeLimitOptions}
           onChange={handleNodeLimitChange}
@@ -1297,6 +1299,7 @@
 
         <GlassSelect
           ariaLabel="Color mode"
+          label="Color"
           title="Node coloring mode"
           value={colorMode}
           options={COLOR_MODE_OPTIONS}

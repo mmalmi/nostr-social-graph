@@ -9,6 +9,7 @@
 
   interface Props {
     ariaLabel: string;
+    label?: string;
     title?: string;
     value: T;
     options: readonly GlassSelectOption<T>[];
@@ -18,6 +19,7 @@
 
   let {
     ariaLabel,
+    label = undefined,
     title = undefined,
     value,
     options,
@@ -88,7 +90,10 @@
   }}
   class={`${GLASS_PILL_BASE} ${open ? GLASS_PILL_OPEN : GLASS_PILL_IDLE}`}
 >
-  <span>{activeOption?.label ?? String(value)}</span>
+  {#if label}
+    <span class="text-slate-400 font-normal">{label}</span>
+  {/if}
+  <span class="tabular-nums">{activeOption?.label ?? String(value)}</span>
   <svg
     viewBox="0 0 20 20"
     fill="currentColor"
