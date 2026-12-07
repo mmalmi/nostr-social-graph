@@ -293,6 +293,10 @@ export class CompactSocialGraph {
   private rootMuteBits: Uint32Array = new Uint32Array(0);
   private overmutedBits: Uint32Array = new Uint32Array(0);
   private overmutedIds: number[] = [];
+  private visibleDistances: Int32Array = new Int32Array(0);
+  private visibleBfsOrder: Uint32Array = new Uint32Array(0);
+  private visibleDistanceOffsets: Uint32Array = new Uint32Array(1);
+  private visibleMaxDistance = 0;
   private visibleCountByDistance: Uint32Array = new Uint32Array(0);
   private visibleReachableCount = 0;
   private includeOvermuted = false;
@@ -962,27 +966,12 @@ export class CompactSocialGraph {
     const bits = new Uint32Array(bitWords);
     const overmutedIds: number[] = [];
 
-    const visByDist = new Uint32Array(this.maxDistance + 1);
-    let visReachable = 0;
-    for (let d = 0; d <= this.maxDistance; d++) {
-      const c = this.distanceOffsets[d + 1] - this.distanceOffsets[d];
-      visByDist[d] = c;
-      visReachable += c;
-    }
-
     const markIfOvermuted = (id: number) => {
       if (id < 0 || id >= total || id === this.rootId) return;
       if (((bits[id >>> 5] >>> (id & 31)) & 1) === 1) return;
       if (!this.computeOvermutedById(id, DEFAULT_OVERMUTE_THRESHOLD)) return;
       bits[id >>> 5] |= 1 << (id & 31);
       overmutedIds.push(id);
-      if (id < this.distances.length) {
-        const d = this.distances[id];
-        if (d >= 0 && d <= this.maxDistance && visByDist[d] > 0) {
-          visByDist[d]--;
-          visReachable--;
-        }
-      }
     };
 
     const baseN = this.baseNodeCount;
@@ -999,10 +988,86 @@ export class CompactSocialGraph {
       }
     }
 
+    // Build overmute-pruned visible BFS from root so accounts reachable ONLY through
+    // overmuted intermediaries (i.e. 0 visible known followers) are excluded from the
+    // visible graph, follow-distance lists, isInSocialGraph, and live event ingress.
+    const visDistances = new Int32Array(total).fill(-1);
+    const visQueue = new Uint32Array(total);
+    const visOffsets: number[] = [0];
+    const hasOverlay = this.followOverlay.size > 0;
+    const followOffsets = this.followOffsets;
+    const followTargets = this.followTargets;
+
+    let vHead = 0;
+    let vTail = 0;
+    if (this.rootId >= 0 && this.rootId < total) {
+      visDistances[this.rootId] = 0;
+      visQueue[vTail++] = this.rootId;
+    }
+
+    let vCurDist = 0;
+    while (vHead < vTail) {
+      const u = visQueue[vHead++];
+      const du = visDistances[u];
+      while (du > vCurDist) {
+        visOffsets.push(vHead - 1);
+        vCurDist++;
+      }
+      const nextDist = du + 1;
+
+      const over = hasOverlay ? this.followOverlay.get(u) : undefined;
+      if (over !== undefined) {
+        for (let i = 0; i < over.length; i++) {
+          const v = over[i];
+          if (visDistances[v] === -1 && ((bits[v >>> 5] >>> (v & 31)) & 1) === 0) {
+            visDistances[v] = nextDist;
+            visQueue[vTail++] = v;
+          }
+        }
+      } else if (u < baseN) {
+        const s = followOffsets[u];
+        const e = followOffsets[u + 1];
+        for (let p = s; p < e; p++) {
+          const v = followTargets[p];
+          if (visDistances[v] === -1 && ((bits[v >>> 5] >>> (v & 31)) & 1) === 0) {
+            visDistances[v] = nextDist;
+            visQueue[vTail++] = v;
+          }
+        }
+      }
+    }
+    visOffsets.push(vTail);
+
+    const visMaxDist = Math.max(0, visOffsets.length - 2);
+    const visByDist = new Uint32Array(visMaxDist + 1);
+    for (let d = 0; d <= visMaxDist; d++) {
+      visByDist[d] = visOffsets[d + 1] - visOffsets[d];
+    }
+
     this.overmutedBits = bits;
     this.overmutedIds = overmutedIds;
+    this.visibleDistances = visDistances;
+    this.visibleBfsOrder = visQueue;
+    this.visibleDistanceOffsets = Uint32Array.from(visOffsets);
+    this.visibleMaxDistance = visMaxDist;
     this.visibleCountByDistance = visByDist;
-    this.visibleReachableCount = visReachable;
+    this.visibleReachableCount = vTail;
+  }
+
+  private activeDistances(): Int32Array {
+    return this.includeOvermuted ? this.distances : this.visibleDistances;
+  }
+
+  private activeBfsOrder(): Uint32Array {
+    return this.includeOvermuted ? this.bfsOrder : this.visibleBfsOrder;
+  }
+
+  private activeDistanceOffsets(): Uint32Array {
+    return this.includeOvermuted ? this.distanceOffsets : this.visibleDistanceOffsets;
+  }
+
+  private activeMaxDistance(): number {
+    return this.includeOvermuted ? this.maxDistance : this.visibleMaxDistance;
   }
 
   /**
@@ -1069,20 +1134,19 @@ export class CompactSocialGraph {
   }
 
   visibleUserCountByDistance(distance: number): number {
-    if (distance < 0 || distance > this.maxDistance) return 0;
-    if (this.includeOvermuted) {
-      return this.distanceOffsets[distance + 1] - this.distanceOffsets[distance];
-    }
-    return this.visibleCountByDistance[distance] ?? 0;
+    const maxD = this.activeMaxDistance();
+    if (distance < 0 || distance > maxD) return 0;
+    const offsets = this.activeDistanceOffsets();
+    return offsets[distance + 1] - offsets[distance];
   }
 
-  /** Reachable graph stats excluding overmuted users unless `includeOvermuted` is enabled. */
+  /** Reachable graph stats excluding overmuted users and overmuted-only paths unless `includeOvermuted` is enabled. */
   visibleSize(): CompactGraphSize {
     if (this.includeOvermuted) {
       return this.size();
     }
     const sizeByDistance: Record<number, number> = {};
-    for (let d = 0; d <= this.maxDistance; d++) {
+    for (let d = 0; d <= this.visibleMaxDistance; d++) {
       const c = this.visibleCountByDistance[d] ?? 0;
       if (c > 0) sizeByDistance[d] = c;
     }
@@ -1162,14 +1226,17 @@ export class CompactSocialGraph {
   }
 
   getDistanceById(id: number): number {
-    if (id < 0 || id >= this.distances.length) return 1000;
-    const d = this.distances[id];
+    const dist = this.activeDistances();
+    if (id < 0 || id >= dist.length) return 1000;
+    const d = dist[id];
     return d === -1 ? 1000 : d;
   }
 
   getFollowDistance(pubkey: string): number {
     const id = this.idOf(pubkey);
-    return id === -1 ? 1000 : this.getDistanceById(id);
+    if (id < 0 || id >= this.distances.length) return 1000;
+    const d = this.distances[id];
+    return d === -1 ? 1000 : d;
   }
 
   /**
@@ -1373,50 +1440,31 @@ export class CompactSocialGraph {
 
   /** O(k) unique random sampling directly from the contiguous BFS distance slice, excluding hidden overmuted users. */
   sampleUsersByDistance(distance: number, count: number): number[] {
-    if (distance < 0 || distance > this.maxDistance || count <= 0) return [];
-    const start = this.distanceOffsets[distance];
-    const end = this.distanceOffsets[distance + 1];
+    const maxD = this.activeMaxDistance();
+    if (distance < 0 || distance > maxD || count <= 0) return [];
+    const offsets = this.activeDistanceOffsets();
+    const order = this.activeBfsOrder();
+    const start = offsets[distance];
+    const end = offsets[distance + 1];
     const bucketLen = end - start;
-    const visibleLen = this.visibleUserCountByDistance(distance);
-    if (bucketLen === 0 || visibleLen === 0) return [];
-    if (visibleLen <= count) {
+    if (bucketLen === 0) return [];
+    if (bucketLen <= count) {
       const out: number[] = [];
       for (let i = start; i < end; i++) {
-        const id = this.bfsOrder[i];
-        if (!this.isHiddenById(id)) out.push(id);
+        out.push(order[i]);
       }
       return out;
     }
-    // Fast rejection sampling when most of the bucket is visible; falls back to exact Floyd sampling.
+    // Exact Floyd sampling directly over the contiguous visible slice.
     const chosen = new Set<number>();
     const out: number[] = [];
-    const maxAttempts = Math.min(bucketLen * 2, count * 12);
-    for (let attempt = 0; attempt < maxAttempts && out.length < count; attempt++) {
-      const idx = start + Math.floor(Math.random() * bucketLen);
-      if (chosen.has(idx)) continue;
-      chosen.add(idx);
-      const id = this.bfsOrder[idx];
-      if (!this.isHiddenById(id)) {
-        out.push(id);
-      }
-    }
-    if (out.length === count) return out;
-
-    const visible: number[] = [];
-    for (let i = start; i < end; i++) {
-      const id = this.bfsOrder[i];
-      if (!this.isHiddenById(id)) visible.push(id);
-    }
-    if (visible.length <= count) return visible;
-    const floydChosen = new Set<number>();
-    const exactOut: number[] = [];
-    for (let j = visible.length - count; j < visible.length; j++) {
+    for (let j = bucketLen - count; j < bucketLen; j++) {
       const r = Math.floor(Math.random() * (j + 1));
-      const pick = floydChosen.has(r) ? j : r;
-      floydChosen.add(pick);
-      exactOut.push(visible[pick]);
+      const pick = chosen.has(r) ? j : r;
+      chosen.add(pick);
+      out.push(order[start + pick]);
     }
-    return exactOut;
+    return out;
   }
 
   /**
@@ -1426,27 +1474,17 @@ export class CompactSocialGraph {
    * so horizontal infinite scroll pages through every user at that distance without duplicates.
    */
   getDistanceUserIds(distance: number, shuffleSeed = 0, andAbove = false): Uint32Array {
-    if (distance < 0 || distance > this.maxDistance) return new Uint32Array(0);
-    const maxD = andAbove ? this.maxDistance : distance;
-    let visibleLen = 0;
-    for (let d = distance; d <= maxD; d++) {
-      visibleLen += this.visibleUserCountByDistance(d);
-    }
-    if (visibleLen === 0) return new Uint32Array(0);
+    const activeMax = this.activeMaxDistance();
+    if (distance < 0 || distance > activeMax) return new Uint32Array(0);
+    const maxD = andAbove ? activeMax : distance;
+    const offsets = this.activeDistanceOffsets();
+    const order = this.activeBfsOrder();
+    const startAll = offsets[distance];
+    const endAll = offsets[maxD + 1];
+    const visibleLen = endAll - startAll;
+    if (visibleLen <= 0) return new Uint32Array(0);
 
-    const out = new Uint32Array(visibleLen);
-    let n = 0;
-    for (let d = distance; d <= maxD; d++) {
-      const start = this.distanceOffsets[d];
-      const end = this.distanceOffsets[d + 1];
-      for (let i = start; i < end; i++) {
-        const id = this.bfsOrder[i];
-        if (!this.isHiddenById(id)) {
-          out[n++] = id;
-        }
-      }
-    }
-    const result = n === visibleLen ? out : out.subarray(0, n);
+    const result = order.slice(startAll, endAll);
     if (result.length <= 1) return result;
 
     if (shuffleSeed !== 0 && distance > 0) {
@@ -1526,7 +1564,7 @@ export class CompactSocialGraph {
       return result;
     }
 
-    const dist = this.distances;
+    const dist = this.activeDistances();
     const distLen = dist.length;
     ids.sort((a, b) => {
       const da = a < distLen && dist[a] >= 0 ? dist[a] : 1000;
@@ -1539,14 +1577,16 @@ export class CompactSocialGraph {
 
   /** Top followed visible users at a given distance (used for meaningful previews). */
   topUsersAtDistance(distance: number, count: number): number[] {
-    if (distance < 0 || distance > this.maxDistance || count <= 0) return [];
-    const start = this.distanceOffsets[distance];
-    const end = this.distanceOffsets[distance + 1];
+    const activeMax = this.activeMaxDistance();
+    if (distance < 0 || distance > activeMax || count <= 0) return [];
+    const offsets = this.activeDistanceOffsets();
+    const order = this.activeBfsOrder();
+    const start = offsets[distance];
+    const end = offsets[distance + 1];
     const topIds: number[] = [];
     const topScores: number[] = [];
     for (let i = start; i < end; i++) {
-      const id = this.bfsOrder[i];
-      if (this.isHiddenById(id)) continue;
+      const id = order[i];
       const score = this.followerCountById(id);
       if (topIds.length < count) {
         let pos = topIds.length;
@@ -1975,7 +2015,11 @@ export class CompactSocialGraph {
    */
   extractVisualSubgraph(options: VisualSubgraphOptions): VisualSubgraphData {
     const totalNodes = this.totalNodeCount;
-    const maxDist = Math.max(1, Math.min(options.maxDistance, Math.max(1, this.maxDistance)));
+    const activeMaxDist = this.activeMaxDistance();
+    const activeDistArr = this.activeDistances();
+    const activeOffsets = this.activeDistanceOffsets();
+    const activeOrder = this.activeBfsOrder();
+    const maxDist = Math.max(1, Math.min(options.maxDistance, Math.max(1, activeMaxDist)));
     const requestedLimit = options.nodeLimit;
     const nodeLimit =
       requestedLimit <= 0 || !Number.isFinite(requestedLimit)
@@ -1996,7 +2040,7 @@ export class CompactSocialGraph {
     const rootId = this.rootId;
     const rootBits = this.rootFollowBits;
     const rootBitsLen = rootBits.length;
-    const maxLen = this.distances.length;
+    const maxLen = activeDistArr.length;
 
     const isHiddenFast = (gid: number): boolean => {
       if (includeOvermuted || gid === rootId || gid < 0) return false;
@@ -2030,8 +2074,8 @@ export class CompactSocialGraph {
     };
 
     const userCountByDistance: number[] = [];
-    for (let d = 0; d <= this.maxDistance; d++) {
-      userCountByDistance.push(this.visibleUserCountByDistance(d));
+    for (let d = 0; d <= activeMaxDist; d++) {
+      userCountByDistance.push(activeOffsets[d + 1] - activeOffsets[d]);
     }
 
     // Flat Int32Array replaces JS Map<number, number> for O(1) L1-cached node lookups (~10x faster)
@@ -2053,8 +2097,8 @@ export class CompactSocialGraph {
     if (
       focusGraphId !== -1 &&
       focusGraphId !== rootId &&
-      focusGraphId < this.distances.length &&
-      this.distances[focusGraphId] >= 0 &&
+      focusGraphId < activeDistArr.length &&
+      activeDistArr[focusGraphId] >= 0 &&
       !isHiddenFast(focusGraphId)
     ) {
       addNode(focusGraphId);
@@ -2065,7 +2109,7 @@ export class CompactSocialGraph {
     const remainingTotal = Math.max(0, nodeLimit - nodeCount);
     const availablePerDist: number[] = [];
     for (let d = 1; d <= maxDist; d++) {
-      availablePerDist.push(d <= this.maxDistance ? this.visibleUserCountByDistance(d) : 0);
+      availablePerDist.push(d <= activeMaxDist ? activeOffsets[d + 1] - activeOffsets[d] : 0);
     }
 
     const quotaPerDist: number[] = new Array(maxDist).fill(0);
@@ -2106,20 +2150,18 @@ export class CompactSocialGraph {
     }
 
     // Score & pick top non-overmuted nodes at each distance without sorting the entire bucket.
-    const bfsOrder = this.bfsOrder;
+    const bfsOrder = activeOrder;
     for (let d = 1; d <= maxDist; d++) {
       const want = quotaPerDist[d - 1];
-      if (want <= 0 || d > this.maxDistance) continue;
-      const start = this.distanceOffsets[d];
-      const end = this.distanceOffsets[d + 1];
-      const visibleLen = this.visibleUserCountByDistance(d);
+      if (want <= 0 || d > activeMaxDist) continue;
+      const start = activeOffsets[d];
+      const end = activeOffsets[d + 1];
+      const visibleLen = end - start;
       if (visibleLen === 0) continue;
 
       if (visibleLen <= want) {
         for (let i = start; i < end && nodeCount < nodeLimit; i++) {
-          const gid = bfsOrder[i];
-          if (isHiddenFast(gid)) continue;
-          addNode(gid);
+          addNode(bfsOrder[i]);
         }
         continue;
       }
@@ -2129,7 +2171,6 @@ export class CompactSocialGraph {
       let candCount = 0;
       for (let i = start; i < end; i++) {
         const gid = bfsOrder[i];
-        if (isHiddenFast(gid)) continue;
         const followers =
           !hasFollowerDeltas && gid < baseN
             ? followerOffsets[gid + 1] - followerOffsets[gid]
@@ -2224,7 +2265,7 @@ export class CompactSocialGraph {
     const followingCounts = new Uint32Array(nodeCount);
     const mutualFriendCounts = new Uint32Array(nodeCount);
     const specificity = new Float32Array(nodeCount);
-    const distArr = this.distances;
+    const distArr = activeDistArr;
     const isPubkey = this.isPubkey;
     const pubkeyBytes = this.pubkeyBytes;
 

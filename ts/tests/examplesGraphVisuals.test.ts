@@ -628,6 +628,92 @@ describe("overmuted user hiding (iris-social consensus) and distance pagination"
       expect(refOvermuted.has(pk)).toBe(false);
     }
   });
+
+  it("prunes transitive accounts reachable only through overmuted hubs from graph, isInSocialGraph, and live ingress", () => {
+    const root = "1".repeat(64);
+    const alice = "2".repeat(64);
+    const bob = "3".repeat(64);
+    const overmutedHub = "4".repeat(64);
+    const bot = "5".repeat(64);
+    const botChild = "6".repeat(64);
+    const dualUser = "7".repeat(64);
+
+    const g = CompactSocialGraph.empty(root);
+    g.applyEvent({ kind: 3, pubkey: root, created_at: 10, tags: [["p", alice], ["p", bob]] });
+    // alice follows overmutedHub, bob mutes overmutedHub -> 1*3 > 1 => overmutedHub is overmuted at d=2
+    g.applyEvent({ kind: 3, pubkey: alice, created_at: 20, tags: [["p", overmutedHub]] });
+    g.applyEvent({ kind: 10000, pubkey: bob, created_at: 20, tags: [["p", overmutedHub]] });
+    // overmutedHub follows bot and dualUser; bot follows botChild; bob also follows dualUser
+    g.applyEvent({
+      kind: 3,
+      pubkey: overmutedHub,
+      created_at: 30,
+      tags: [["p", bot], ["p", dualUser]],
+    });
+    g.applyEvent({ kind: 3, pubkey: bot, created_at: 30, tags: [["p", botChild]] });
+    g.applyEvent({ kind: 3, pubkey: bob, created_at: 30, tags: [["p", dualUser]] });
+
+    expect(g.isOvermuted(overmutedHub)).toBe(true);
+    expect(g.isOvermuted(bot)).toBe(false);
+    // Accounts reachable only via overmutedHub have 0 visible followers and must be outside the visible graph
+    expect(g.visibleFollowerCountById(g.idOf(bot))).toBe(0);
+    expect(g.getDistanceById(g.idOf(bot))).toBe(1000);
+    expect(g.getDistanceById(g.idOf(botChild))).toBe(1000);
+    expect(g.isInSocialGraph(bot)).toBe(false);
+    expect(g.isInSocialGraph(botChild)).toBe(false);
+    // dualUser still has a non-overmuted path via bob (d=2)
+    expect(g.getDistanceById(g.idOf(dualUser))).toBe(2);
+    expect(g.isInSocialGraph(dualUser)).toBe(true);
+
+    const sub = g.extractVisualSubgraph({ maxDistance: 1000, nodeLimit: 0, focusPubKey: bot });
+    expect(sub.pubKeys).not.toContain(overmutedHub);
+    expect(sub.pubKeys).not.toContain(bot);
+    expect(sub.pubKeys).not.toContain(botChild);
+    expect(sub.pubKeys).toContain(dualUser);
+    expect(sub.focusIndex).toBe(-1);
+
+    // Live ingress filter drops bot spam before JSON.parse and before Schnorr verification
+    const pkMap = new Map(sub.pubKeys.map((pk, idx) => [pk, idx]));
+    const hidden = new Set(sub.overmutedPubKeys);
+    expect(
+      isRawEventRelevantToGraph(
+        { id: "a".repeat(64), pubkey: bot, kind: 1, created_at: 100 },
+        JSON.stringify({ id: "a".repeat(64), pubkey: bot, kind: 1, tags: [["p", root]] }),
+        pkMap,
+        hidden
+      )
+    ).toBe(false);
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: bot, tags: [["p", root]] }, pkMap, hidden)
+    ).toBe(false);
+    expect(
+      isEventRelevantToGraph({ kind: 1, pubkey: dualUser, tags: [] }, pkMap, hidden)
+    ).toBe(true);
+
+    // Verify on real expanded snapshot: every non-root visible graph user has >= 1 visible follower,
+    // and b304a0e1... (followed only by overmuted hub) is excluded from graph and ingress.
+    const tsRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+    const ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
+    const expanded = CompactSocialGraph.fromBinary(
+      ROOT,
+      new Uint8Array(fs.readFileSync(path.join(tsRoot, "examples/public/social-graph-expanded.bin")))
+    );
+    const phantomSpammer = "b304a0e12043d31cab25f4aae654dd7f52176a108ff0f9c2280cf390525d2798";
+    expect(expanded.visibleFollowerCountById(expanded.idOf(phantomSpammer))).toBe(0);
+    expect(expanded.getDistanceById(expanded.idOf(phantomSpammer))).toBe(1000);
+    expect(expanded.isInSocialGraph(phantomSpammer)).toBe(false);
+
+    const fullSub = expanded.extractVisualSubgraph({
+      maxDistance: 1000,
+      nodeLimit: 0,
+      focusPubKey: phantomSpammer,
+    });
+    expect(fullSub.pubKeys).not.toContain(phantomSpammer);
+    expect(fullSub.focusIndex).toBe(-1);
+    for (let i = 1; i < fullSub.pubKeys.length; i++) {
+      expect(expanded.visibleFollowerCountById(expanded.idOf(fullSub.pubKeys[i]))).toBeGreaterThan(0);
+    }
+  });
 });
 
 describe("3D void-return directional arrow math", () => {
