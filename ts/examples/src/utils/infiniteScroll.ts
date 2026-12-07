@@ -51,14 +51,19 @@ export interface HorizontalWheelScrollParams {
 
 /**
  * Resolve horizontal scroll delta for a wheel event over a horizontal scroller.
- * Only genuinely horizontal gestures (`|deltaX| > |deltaY|`) or explicit `Shift + wheel`
- * are captured; vertical scrolls return `0` so they propagate naturally to vertical ancestors.
+ * Captures genuinely horizontal gestures (`|deltaX| > |deltaY|`), explicit `Shift + wheel`,
+ * and—only when `allowVerticalFallback` is true (no vertically scrollable ancestor)—plain
+ * vertical wheel gestures. Inside vertical scrollers, vertical wheel returns `0` so it
+ * propagates naturally.
  */
-export function resolveHorizontalWheelDelta(event: {
-  deltaX: number;
-  deltaY: number;
-  shiftKey?: boolean;
-}): number {
+export function resolveHorizontalWheelDelta(
+  event: {
+    deltaX: number;
+    deltaY: number;
+    shiftKey?: boolean;
+  },
+  options?: { allowVerticalFallback?: boolean }
+): number {
   const absX = Math.abs(event.deltaX);
   const absY = Math.abs(event.deltaY);
   if (event.shiftKey && absY > 0 && absX === 0) {
@@ -67,13 +72,60 @@ export function resolveHorizontalWheelDelta(event: {
   if (absX > 0 && absX > absY) {
     return event.deltaX;
   }
+  if (options?.allowVerticalFallback && absY > 0 && absY >= absX) {
+    return event.deltaY;
+  }
   return 0;
 }
 
 /**
- * Svelte action: wheel listener + dynamic overflow edge fadeout mask
- * for horizontal scrollers. Captures horizontal wheel / Shift+wheel gestures
- * without blocking vertical scroll propagation to parent containers.
+ * Returns true if any ancestor of `el` is a vertical scroll container or the document itself
+ * scrolls vertically. Used to decide whether plain vertical wheel should propagate vertically
+ * or fall back to horizontal scrolling on standalone horizontal bars.
+ */
+export function hasVerticallyScrollableAncestor(el: HTMLElement | null): boolean {
+  if (!el || typeof window === "undefined") return false;
+  let cur = el.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const overflowY = window.getComputedStyle(cur).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  const docEl = document.scrollingElement || document.documentElement;
+  if (docEl && docEl.scrollHeight > docEl.clientHeight + 1) {
+    const bodyOverflowY = document.body ? window.getComputedStyle(document.body).overflowY : "";
+    const htmlOverflowY = window.getComputedStyle(document.documentElement).overflowY;
+    if (bodyOverflowY !== "hidden" && htmlOverflowY !== "hidden") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Scroll a horizontal strip by one visual page (~72% of viewport width) in `direction`.
+ */
+export function scrollHorizontalByPage(el: HTMLElement | null, direction: -1 | 1): void {
+  if (!el) return;
+  const step = Math.max(120, Math.round(el.clientWidth * 0.72));
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  el.scrollBy({
+    left: direction * step,
+    behavior: reducedMotion ? "auto" : "smooth",
+  });
+}
+
+const MOUSE_DRAG_THRESHOLD_PX = 6;
+
+/**
+ * Svelte action: wheel listener + mouse click-drag + dynamic overflow edge fadeout mask
+ * for horizontal scrollers. Captures horizontal wheel / Shift+wheel gestures, falls back
+ * to vertical wheel only when there is no vertically scrollable ancestor, and supports
+ * left-click mouse dragging without blocking clicks on interactive children.
  */
 export function horizontalWheelScroll(
   el: HTMLElement,
@@ -117,12 +169,88 @@ export function horizontalWheelScroll(
 
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + 1) return;
-      const delta = resolveHorizontalWheelDelta(e);
+      const allowVerticalFallback = !hasVerticallyScrollableAncestor(el);
+      const delta = resolveHorizontalWheelDelta(e, { allowVerticalFallback });
       if (delta === 0) return;
       e.preventDefault();
       e.stopPropagation();
       el.scrollLeft += delta;
       syncOverflowFade();
+    };
+
+    let activeDragCleanup: (() => void) | null = null;
+    let suppressClickTimer: ReturnType<typeof setTimeout> | null = null;
+    let suppressClickListener: ((ev: MouseEvent) => void) | null = null;
+
+    const clearClickSuppressor = () => {
+      if (suppressClickTimer !== null) {
+        clearTimeout(suppressClickTimer);
+        suppressClickTimer = null;
+      }
+      if (suppressClickListener) {
+        el.removeEventListener("click", suppressClickListener, true);
+        suppressClickListener = null;
+      }
+    };
+
+    const onDragStart = (e: DragEvent) => {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        e.preventDefault();
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" || e.button !== 0) return;
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true'], [data-scroll-chevron]")) {
+        return;
+      }
+      activeDragCleanup?.();
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startScrollLeft = el.scrollLeft;
+      let dragging = false;
+
+      const onPointerMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        const dx = ev.clientX - startX;
+        if (!dragging) {
+          if (Math.abs(dx) < MOUSE_DRAG_THRESHOLD_PX) return;
+          dragging = true;
+          el.dataset.dragging = "true";
+        }
+        el.scrollLeft = startScrollLeft - dx;
+        syncOverflowFade();
+      };
+
+      const finishDrag = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        activeDragCleanup?.();
+        if (dragging) {
+          clearClickSuppressor();
+          const suppressClick = (clickEv: MouseEvent) => {
+            clickEv.preventDefault();
+            clickEv.stopPropagation();
+            clearClickSuppressor();
+          };
+          suppressClickListener = suppressClick;
+          el.addEventListener("click", suppressClick, { capture: true, once: true });
+          suppressClickTimer = setTimeout(clearClickSuppressor, 120);
+        }
+      };
+
+      activeDragCleanup = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finishDrag);
+        window.removeEventListener("pointercancel", finishDrag);
+        delete el.dataset.dragging;
+        activeDragCleanup = null;
+      };
+
+      window.addEventListener("pointermove", onPointerMove, { passive: true });
+      window.addEventListener("pointerup", finishDrag, { passive: true });
+      window.addEventListener("pointercancel", finishDrag, { passive: true });
     };
 
     let rafId: number | null = null;
@@ -135,6 +263,8 @@ export function horizontalWheelScroll(
     };
 
     el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("pointerdown", onPointerDown);
+    el.addEventListener("dragstart", onDragStart);
     el.addEventListener("scroll", syncOverflowFade, { passive: true });
     window.addEventListener("resize", scheduleSync);
 
@@ -151,7 +281,11 @@ export function horizontalWheelScroll(
 
     cleanup = () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      activeDragCleanup?.();
+      clearClickSuppressor();
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("dragstart", onDragStart);
       el.removeEventListener("scroll", syncOverflowFade);
       window.removeEventListener("resize", scheduleSync);
       resizeObserver?.disconnect();
@@ -159,6 +293,7 @@ export function horizontalWheelScroll(
       style.maskImage = "";
       style.webkitMaskImage = "";
       delete el.dataset.overflowFade;
+      delete el.dataset.dragging;
     };
   };
 

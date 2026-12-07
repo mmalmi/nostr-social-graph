@@ -3,6 +3,7 @@
   import * as nip19 from "nostr-tools/nip19";
   import Avatar from "./Avatar.svelte";
   import DistancePill from "./DistancePill.svelte";
+  import HorizontalScrollArrows from "./HorizontalScrollArrows.svelte";
   import UserName from "./UserName.svelte";
   import { horizontalWheelScroll, infiniteScrollSentinel } from "../utils/infiniteScroll";
   import { routeLink, routerHref } from "../utils/router";
@@ -279,15 +280,16 @@
   </div>
 
   {#if totalCount > 0}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      bind:this={scrollEl}
-      use:horizontalWheelScroll={{ active: totalCount > 0 }}
-      onmouseleave={() => {
-        hovered = null;
-      }}
-      class={stripClassName}
-    >
+    <div class="hscroll-wrap relative min-w-0">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        bind:this={scrollEl}
+        use:horizontalWheelScroll={{ active: totalCount > 0 }}
+        onmouseleave={() => {
+          hovered = null;
+        }}
+        class={stripClassName}
+      >
       {#each visibleItems as user (user.pubKey)}
         {@const appPath = `/${encodeNpub(user.pubKey)}`}
         {@const isActive =
@@ -349,6 +351,8 @@
           {/if}
         </div>
       {/if}
+      </div>
+      <HorizontalScrollArrows target={scrollEl} />
     </div>
   {/if}
 </div>

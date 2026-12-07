@@ -62,6 +62,7 @@
 
 <script lang="ts">
   import FeedPageChunk from "./FeedPageChunk.svelte";
+  import HorizontalScrollArrows from "./HorizontalScrollArrows.svelte";
   import UserPostItem, { type PostContextBadge } from "./UserPostItem.svelte";
   import type { ZapModalTarget } from "./ZapModal.svelte";
   import { horizontalWheelScroll, infiniteScrollSentinel } from "../utils/infiniteScroll";
@@ -230,6 +231,7 @@
   let resolvedAuthors = $state<Record<string, PostAuthorMeta>>({});
 
   let sectionEl = $state<HTMLElement | null>(null);
+  let tabsScrollEl = $state<HTMLDivElement | null>(null);
 
   let activeFetches: Partial<Record<FeedStreamKey, { cancel: () => void }>> = {};
   let targetFetch: { cancel: () => void } | null = null;
@@ -1176,32 +1178,36 @@
   aria-label="Profile feeds"
   class="flex flex-col gap-2 pt-2.5 border-t border-slate-800/75"
 >
-  <div
-    use:horizontalWheelScroll={true}
-    role="tablist"
-    aria-label="Profile feeds"
-    data-testid="profile-feed-tabs"
-    class="flex items-center gap-1 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 select-none"
-  >
-    {#each visibleTabs as tab (tab.id)}
-      {@const active = activeTab === tab.id}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={active}
-        data-testid={`profile-tab-${tab.id}`}
-        onclick={() => {
-          activeTab = tab.id;
-        }}
-        class={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-          active
-            ? "bg-violet-500/25 border-violet-400/55 text-white"
-            : "bg-slate-800/45 border-slate-700/50 text-slate-400 hover:text-slate-200 hover:bg-slate-800/75"
-        }`}
-      >
-        {tab.label}
-      </button>
-    {/each}
+  <div class="hscroll-wrap relative min-w-0">
+    <div
+      bind:this={tabsScrollEl}
+      use:horizontalWheelScroll={true}
+      role="tablist"
+      aria-label="Profile feeds"
+      data-testid="profile-feed-tabs"
+      class="flex items-center gap-1 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 select-none"
+    >
+      {#each visibleTabs as tab (tab.id)}
+        {@const active = activeTab === tab.id}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={active}
+          data-testid={`profile-tab-${tab.id}`}
+          onclick={() => {
+            activeTab = tab.id;
+          }}
+          class={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            active
+              ? "bg-violet-500/25 border-violet-400/55 text-white"
+              : "bg-slate-800/45 border-slate-700/50 text-slate-400 hover:text-slate-200 hover:bg-slate-800/75"
+          }`}
+        >
+          {tab.label}
+        </button>
+      {/each}
+    </div>
+    <HorizontalScrollArrows target={tabsScrollEl} compact={true} />
   </div>
 
   {#if initialLoading}

@@ -1533,7 +1533,7 @@ describe("Horizontal overflow fade helpers", () => {
     );
   });
 
-  it("only captures horizontal wheel and Shift+wheel gestures so vertical scrolls propagate", () => {
+  it("only captures horizontal wheel and Shift+wheel gestures inside vertical scrollers, and allows vertical fallback on standalone bars", () => {
     expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120 })).toBe(0);
     expect(resolveHorizontalWheelDelta({ deltaX: 12, deltaY: 80 })).toBe(0);
     expect(resolveHorizontalWheelDelta({ deltaX: 20, deltaY: 20 })).toBe(0);
@@ -1541,6 +1541,9 @@ describe("Horizontal overflow fade helpers", () => {
     expect(resolveHorizontalWheelDelta({ deltaX: -60, deltaY: 0 })).toBe(-60);
     expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: true })).toBe(120);
     expect(resolveHorizontalWheelDelta({ deltaX: 90, deltaY: 0, shiftKey: true })).toBe(90);
+    expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120 }, { allowVerticalFallback: true })).toBe(120);
+    expect(resolveHorizontalWheelDelta({ deltaX: 10, deltaY: -80 }, { allowVerticalFallback: true })).toBe(-80);
+    expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120 }, { allowVerticalFallback: false })).toBe(0);
   });
 });
 

@@ -212,6 +212,76 @@
   display: none;
 }
 
+/* Desktop hover edge arrows & click-drag affordance for horizontal scrollers (hidden on touch). */
+.hscroll-arrow {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hscroll-wrap > [data-overflow-fade]:not([data-overflow-fade="none"]) {
+    cursor: grab;
+  }
+
+  .hscroll-wrap > [data-dragging="true"],
+  .hscroll-wrap > [data-dragging="true"] * {
+    cursor: grabbing !important;
+    user-select: none !important;
+  }
+
+  .hscroll-arrow {
+    position: absolute;
+    top: 50%;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    background-color: rgba(15, 23, 42, 0.92);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    color: #e2e8f0;
+    box-shadow: 0 4px 12px rgba(2, 6, 23, 0.55);
+    cursor: pointer;
+    transform: translateY(-50%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 140ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .hscroll-arrow-compact {
+    width: 22px;
+    height: 22px;
+  }
+
+  .hscroll-arrow-left {
+    left: 2px;
+  }
+
+  .hscroll-arrow-right {
+    right: 2px;
+  }
+
+  .hscroll-arrow:hover {
+    background-color: rgba(30, 41, 59, 0.98);
+    border-color: rgba(167, 139, 250, 0.55);
+    color: #ffffff;
+  }
+
+  .hscroll-wrap:hover > [data-overflow-fade="left"] ~ .hscroll-arrow-left,
+  .hscroll-wrap:hover > [data-overflow-fade="both"] ~ .hscroll-arrow-left,
+  .hscroll-wrap:hover > [data-overflow-fade="right"] ~ .hscroll-arrow-right,
+  .hscroll-wrap:hover > [data-overflow-fade="both"] ~ .hscroll-arrow-right {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .hscroll-wrap > [data-dragging="true"] ~ .hscroll-arrow {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+}
+
 @keyframes live-slot-expand {
   0% {
     grid-template-rows: 0fr;

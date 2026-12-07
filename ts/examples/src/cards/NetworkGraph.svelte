@@ -17,6 +17,7 @@
   import Avatar from "../ui/Avatar.svelte";
   import GlassCheckboxChip from "../ui/GlassCheckboxChip.svelte";
   import GlassSelect from "../ui/GlassSelect.svelte";
+  import HorizontalScrollArrows from "../ui/HorizontalScrollArrows.svelte";
   import TouchFlightControls from "../ui/TouchFlightControls.svelte";
   import UserName from "../ui/UserName.svelte";
   import { hasRealDisplayName } from "../utils/coolName";
@@ -108,6 +109,7 @@
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
+  let chipsScrollEl = $state<HTMLDivElement | null>(null);
   let glCanvasEl = $state<HTMLCanvasElement | null>(null);
   let labelCanvasEl = $state<HTMLCanvasElement | null>(null);
   let liveScrollEl: HTMLDivElement | null = null;
@@ -1284,11 +1286,13 @@
       <div class="order-2 md:order-3 shrink-0 flex items-center gap-1.5">
         {@render headerRight?.()}
       </div>
-      <div
-        use:horizontalWheelScroll={{ active: true, fadePx: 28 }}
-        data-testid="graph-control-chips"
-        class="order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5 [contain:layout_style]"
-      >
+      <div class="hscroll-wrap relative order-3 md:order-2 basis-full md:basis-auto md:flex-1 min-w-0 pointer-events-auto [contain:layout_style]">
+        <div
+          bind:this={chipsScrollEl}
+          use:horizontalWheelScroll={{ active: true, fadePx: 28 }}
+          data-testid="graph-control-chips"
+          class="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar py-0.5"
+        >
         <GlassSelect
           ariaLabel="Follow distance limit"
           label="Distance"
@@ -1336,6 +1340,8 @@
           onToggle={toggleClusterLabels}
           title="Always display top representative users on clusters"
         />
+        </div>
+        <HorizontalScrollArrows target={chipsScrollEl} />
       </div>
     </div>
   </div>

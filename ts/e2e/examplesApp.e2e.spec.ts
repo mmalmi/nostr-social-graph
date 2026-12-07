@@ -744,7 +744,11 @@ test.describe("examples web app E2E", () => {
     await page.waitForFunction(
       () =>
         /[1-9][0-9,]*\s+stars/.test(document.body.innerText || "") &&
-        !(document.body.innerText || "").includes("Building subgraph"),
+        !(document.body.innerText || "").includes("Building subgraph") &&
+        Boolean(document.querySelector('[data-testid="topbar-viewing-as-toggle"]')) &&
+        /Search\s+\d+k?\s+profiles/i.test(
+          document.querySelector('input[placeholder]')?.getAttribute("placeholder") || ""
+        ),
       null,
       { timeout: 25_000 }
     );
@@ -764,7 +768,11 @@ test.describe("examples web app E2E", () => {
         const diag = (window as unknown as Record<string, { headerMutations: number }>)
           .__antiFlickerDiag;
         const mo = new MutationObserver((records) => {
-          diag.headerMutations += records.length;
+          for (const r of records) {
+            // Ignore late external avatar img decode fade-in inside topbar-viewing-as-toggle.
+            if (r.target instanceof HTMLImageElement && r.attributeName === "class") continue;
+            diag.headerMutations += 1;
+          }
         });
         mo.observe(topBar, {
           attributes: true,
@@ -1039,7 +1047,73 @@ test.describe("examples web app E2E", () => {
     expect(wheelCheck!.shiftPrevented).toBe(true);
     expect(wheelCheck!.scrollLeftAfterShift).toBeGreaterThan(wheelCheck!.scrollLeftAfterHorizontal);
 
+    // On mobile touch viewports, desktop hover chevrons stay hidden.
+    const mobileArrowDisplay = await page
+      .locator('[data-card-active="true"] [data-testid="profile-following-strip"] [data-scroll-chevron="right"]')
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(mobileArrowDisplay).toBe("none");
+
     await ctx.close();
+
+    // 5. Desktop fine-pointer: hover edge chevrons, mouse click-drag without accidental navigation,
+    //    and vertical-wheel fallback on standalone top-bar chips (no vertical scroll parent).
+    const desktopCtx = await browser.newContext({ viewport: { width: 820, height: 760 } });
+    const dPage = await desktopCtx.newPage();
+    dPage.on("pageerror", (err) => pageErrors.push(err.message));
+    await dPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await dPage.waitForFunction(
+      () =>
+        /[1-9][0-9,]*\s+stars/.test(document.body.innerText || "") &&
+        !(document.body.innerText || "").includes("Building subgraph"),
+      null,
+      { timeout: 25_000 }
+    );
+
+    // Top-bar chips overflow at 820px width and have no vertical scroll parent -> plain wheel scrolls them horizontally.
+    const topChipsWheel = await dPage.evaluate(() => {
+      const chips = document.querySelector('[data-testid="graph-control-chips"]') as HTMLElement | null;
+      if (!chips) return null;
+      chips.scrollLeft = 0;
+      const overflows = chips.scrollWidth > chips.clientWidth + 2;
+      const ev = new WheelEvent("wheel", { deltaX: 0, deltaY: 140, bubbles: true, cancelable: true });
+      chips.dispatchEvent(ev);
+      return { overflows, prevented: ev.defaultPrevented, scrollLeft: chips.scrollLeft };
+    });
+    expect(topChipsWheel).not.toBeNull();
+    if (topChipsWheel!.overflows) {
+      expect(topChipsWheel!.prevented).toBe(true);
+      expect(topChipsWheel!.scrollLeft).toBeGreaterThan(0);
+    }
+
+    // Open root ProfileCard and test hover chevrons + mouse click-drag on profile-distance-1-strip.
+    await dPage.click('[data-testid="topbar-viewing-as-toggle"]');
+    const stripWrap = dPage.locator('[data-card-active="true"] [data-testid="profile-distance-1-strip"] .hscroll-wrap');
+    const stripScroller = stripWrap.locator(".overflow-x-auto");
+    await expect(stripScroller.locator("a").first()).toBeVisible({ timeout: 10_000 });
+    const rootUrl = dPage.url();
+
+    // Hover strip -> right chevron becomes visible & clicking scrolls sideways, revealing left chevron.
+    await stripWrap.hover();
+    const rightBtn = stripWrap.locator('[data-scroll-chevron="right"]');
+    const leftBtn = stripWrap.locator('[data-scroll-chevron="left"]');
+    await expect.poll(() => rightBtn.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.9);
+    await rightBtn.click();
+    await expect.poll(() => stripScroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await stripWrap.hover();
+    await expect.poll(() => leftBtn.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.9);
+    await leftBtn.click();
+    await expect.poll(() => stripScroller.evaluate((el) => el.scrollLeft)).toBe(0);
+
+    // Mouse click-drag starting on an avatar link scrolls horizontally without navigating away.
+    const box = (await stripScroller.boundingBox())!;
+    await dPage.mouse.move(box.x + box.width * 0.75, box.y + box.height / 2);
+    await dPage.mouse.down();
+    await dPage.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2, { steps: 8 });
+    await dPage.mouse.up();
+    await expect.poll(() => stripScroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(30);
+    expect(dPage.url()).toBe(rootUrl);
+
+    await desktopCtx.close();
     expect(pageErrors).toEqual([]);
   });
 });
