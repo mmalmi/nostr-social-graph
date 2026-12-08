@@ -151,6 +151,8 @@
   let fps = $state(0);
   let hasSelection = $state(false);
   let spotlight = $state<SpotlightSummary | null>(null);
+  let spotlightRequestGen = 0;
+  let lastSpotlightFetchPubKey = "";
   let clusterCount = $state(0);
   let meta = $state<{
     nodeCount: number;
@@ -249,6 +251,23 @@
       },
       onSpotlightChange: (summary) => {
         spotlight = summary;
+        if (!summary) {
+          spotlightRequestGen++;
+          lastSpotlightFetchPubKey = "";
+          return;
+        }
+        const pk = summary.pubKey.toLowerCase();
+        if (pk === lastSpotlightFetchPubKey) return;
+        lastSpotlightFetchPubKey = pk;
+        const gen = ++spotlightRequestGen;
+        void graphClient
+          .getSpotlightConnections(pk)
+          .then((res) => {
+            if (gen === spotlightRequestGen) {
+              r.setSpotlightConnections(res);
+            }
+          })
+          .catch(() => {});
       },
       onClustersChange: (clusters) => {
         clusterCount = clusters.length;
@@ -1436,28 +1455,70 @@
         realClassName="font-semibold text-white"
         placeholderClassName="italic font-normal text-slate-300"
       />
-      <div class="flex items-center gap-2.5 text-[11px] text-slate-300">
-        <span
-          class="flex items-center gap-1"
-          title="Two-way mutual follow (solid line with opposing arrowheads)"
+      <div class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+        <button
+          type="button"
+          disabled={spotlight.mutualCount === 0}
+          aria-pressed={spotlight.filter.mutual}
+          onclick={() => renderer?.setSpotlightFilter({ mutual: !spotlight!.filter.mutual })}
+          class={`flex items-center gap-1 px-2 py-0.5 rounded-full border transition-colors ${
+            spotlight.mutualCount === 0
+              ? "border-slate-800/50 bg-slate-900/25 text-slate-500 opacity-55 cursor-not-allowed"
+              : spotlight.filter.mutual
+                ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/25 cursor-pointer"
+                : "border-slate-700/60 bg-slate-900/40 text-slate-400 hover:text-slate-200 hover:border-slate-500/70 cursor-pointer"
+          }`}
+          title={spotlight.mutualCount === 0
+            ? "No mutual follows"
+            : spotlight.filter.mutual
+              ? "Hide mutual follows (emerald lines)"
+              : "Show mutual follows (emerald lines)"}
         >
           <span class="font-bold leading-none" style:color={EDGE_MUTUAL_CSS}>↔</span>
-          {spotlight.mutualCount} mutual
-        </span>
-        <span
-          class="flex items-center gap-1"
-          title="One-way outgoing follow (dashed line with arrow out)"
+          {spotlight.mutualCount.toLocaleString()} mutual
+        </button>
+        <button
+          type="button"
+          disabled={spotlight.outgoingCount === 0}
+          aria-pressed={spotlight.filter.outgoing}
+          onclick={() => renderer?.setSpotlightFilter({ outgoing: !spotlight!.filter.outgoing })}
+          class={`flex items-center gap-1 px-2 py-0.5 rounded-full border transition-colors ${
+            spotlight.outgoingCount === 0
+              ? "border-slate-800/50 bg-slate-900/25 text-slate-500 opacity-55 cursor-not-allowed"
+              : spotlight.filter.outgoing
+                ? "border-sky-400/50 bg-sky-500/20 text-sky-100 hover:bg-sky-500/25 cursor-pointer"
+                : "border-slate-700/60 bg-slate-900/40 text-slate-400 hover:text-slate-200 hover:border-slate-500/70 cursor-pointer"
+          }`}
+          title={spotlight.outgoingCount === 0
+            ? "No one-way following"
+            : spotlight.filter.outgoing
+              ? "Hide one-way following (cyan lines)"
+              : "Show one-way following (cyan lines)"}
         >
           <span class="font-bold leading-none" style:color={EDGE_OUTGOING_CSS}>→</span>
-          {spotlight.outgoingCount} following
-        </span>
-        <span
-          class="flex items-center gap-1"
-          title="One-way incoming follower (dashed line with arrow in)"
+          {spotlight.outgoingCount.toLocaleString()} following
+        </button>
+        <button
+          type="button"
+          disabled={spotlight.incomingCount === 0}
+          aria-pressed={spotlight.filter.incoming}
+          onclick={() => renderer?.setSpotlightFilter({ incoming: !spotlight!.filter.incoming })}
+          class={`flex items-center gap-1 px-2 py-0.5 rounded-full border transition-colors ${
+            spotlight.incomingCount === 0
+              ? "border-slate-800/50 bg-slate-900/25 text-slate-500 opacity-55 cursor-not-allowed"
+              : spotlight.filter.incoming
+                ? "border-amber-400/50 bg-amber-500/20 text-amber-100 hover:bg-amber-500/25 cursor-pointer"
+                : "border-slate-700/60 bg-slate-900/40 text-slate-400 hover:text-slate-200 hover:border-slate-500/70 cursor-pointer"
+          }`}
+          title={spotlight.incomingCount === 0
+            ? "No one-way followers"
+            : spotlight.filter.incoming
+              ? "Hide one-way followers (amber lines)"
+              : "Show top one-way followers (amber lines)"}
         >
           <span class="font-bold leading-none" style:color={EDGE_INCOMING_CSS}>←</span>
-          {spotlight.incomingCount} followers
-        </span>
+          {spotlight.incomingCount.toLocaleString()} followers
+        </button>
       </div>
       {#if spotlight.pubKey !== rootPubKey}
         <button
@@ -1582,7 +1643,7 @@
       <div class="hidden lg:flex items-center gap-2 glass-control border border-slate-700/55 px-2.5 py-1 rounded-full shrink-0">
         <span>
           {#if spotlight}
-            Click again to zoom · Esc to clear
+            Click again to hide links · Esc to clear
           {:else if hasSelection}
             Click again for links · Esc to clear
           {:else if is3D}
@@ -1590,7 +1651,7 @@
               ? "WASD fly · Drag or click canvas for FPS look"
               : "Drag rotate · Scroll zoom · Shift/right-drag pan"}
           {:else}
-            Click select · 2nd links · 3rd zoom · WASD pan
+            Click select · 2nd links · WASD pan
           {/if}
         </span>
         {#if is3D && flyMode3D && !isTouchDevice}

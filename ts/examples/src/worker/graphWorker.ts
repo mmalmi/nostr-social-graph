@@ -1009,6 +1009,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         self.postMessage({ id: req.id, ok: true, result: graph.getFollowingPubKeys(req.pubKey) });
         break;
       }
+      case "getSpotlightConnections": {
+        self.postMessage({
+          id: req.id,
+          ok: true,
+          result: graph.getNodeSpotlightConnections(req.pubKey, { maxTotal: req.maxTotal }),
+        });
+        break;
+      }
       case "filterSocialGraphPubKeys": {
         const maxDistance = req.maxDistance ?? 5;
         const allowed: string[] = [];

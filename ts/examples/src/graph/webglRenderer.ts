@@ -1,7 +1,13 @@
-import type { VisualGraphPayload } from "../worker/protocol";
+import type { SpotlightConnectionsResult, VisualGraphPayload } from "../worker/protocol";
 import { formatDisplayName, hasRealDisplayName } from "../utils/coolName";
 import { getSocialDistanceIndicator, type SocialDistanceIndicator } from "../ui/badge";
 import { AvatarCache } from "./avatarCache";
+import {
+  DEFAULT_SPOTLIGHT_FILTER,
+  resolveInitialSpotlightFilter,
+  selectSpotlightConnections,
+  type SpotlightFilter,
+} from "./spotlightFilter";
 import {
   VIEWPORT_PREFETCH_MAX_BATCH,
   VIEWPORT_PREFETCH_SMALL_SCREEN_MAX,
@@ -16,11 +22,8 @@ import {
   DISTANCE_PALETTE_CSS,
   DISTANCE_PALETTE_RGB,
   EDGE_INCOMING_CSS,
-  EDGE_INCOMING_RGB,
   EDGE_MUTUAL_CSS,
-  EDGE_MUTUAL_RGB,
   EDGE_OUTGOING_CSS,
-  EDGE_OUTGOING_RGB,
   colorForClusterCss,
   colorForClusterRgb,
   computeFollowerStarSize,
@@ -59,6 +62,8 @@ export interface LiveSparkleIcon {
   emojiUrl?: string;
 }
 
+export type { SpotlightFilter };
+
 export interface SpotlightSummary {
   index: number;
   pubKey: string;
@@ -71,6 +76,7 @@ export interface SpotlightSummary {
   mutualCount: number;
   outgoingCount: number;
   incomingCount: number;
+  filter: SpotlightFilter;
 }
 
 export interface ClusterSummary {
@@ -794,8 +800,8 @@ void main() {
     vec3 starCol = mix(vColor, vec3(1.0, 0.99, 1.0), falloff * falloff * mix(0.10, 0.72, bright));
     float alpha = falloff * 0.92 * bright * vDepthFade;
     if (vHighlight < -0.5) {
-      starCol *= 0.30;
-      alpha *= 0.22;
+      starCol *= 0.22;
+      alpha *= 0.12;
     }
     gl_FragColor = vec4(starCol, alpha);
     return;
@@ -825,8 +831,8 @@ void main() {
   vec3 starCol = mix(vColor, vec3(1.0, 0.99, 1.0), coreMix);
   float alpha = max(disc * 0.96, corona * 0.58) * bright * vDepthFade;
   if (vHighlight < -0.5) {
-    starCol *= 0.30;
-    alpha *= 0.22;
+    starCol *= 0.22;
+    alpha *= 0.12;
   }
   gl_FragColor = vec4(starCol, alpha);
 }
@@ -1537,10 +1543,13 @@ export class NetworkGraphRenderer {
   private hoveredClusterId = -1;
   private selectedIndex = -1;
   private spotlightIndex = -1;
+  private spotlightPubKey: string | null = null;
   private spotlightNeighbors = new Set<number>();
   private spotlightNeighborDir = new Map<number, 1 | 2 | 3>(); // 1 = mutual, 2 = outgoing, 3 = incoming
-  private spotlightEdges: number[] = [];
-  private spotlightEdgeDir: Uint8Array = new Uint8Array(0); // 1 = mutual, 2 = outgoing, 3 = incoming
+  private spotlightLinks: Array<{ u: number; v: number; dir: 1 | 2 | 3 }> = [];
+  private spotlightCustomConnections: SpotlightConnectionsResult | null = null;
+  private spotlightFilter: SpotlightFilter = { ...DEFAULT_SPOTLIGHT_FILTER };
+  private spotlightFilterUserCustomized = false;
   private drawnAvatars: {
     x: number;
     y: number;
@@ -1870,9 +1879,12 @@ export class NetworkGraphRenderer {
     this.selectedIndex = -1;
     // Start un-dimmed so all clusters and avatars shine immediately on load!
     this.spotlightIndex = -1;
+    this.spotlightPubKey = null;
     this.spotlightNeighbors.clear();
-    this.spotlightEdges = [];
-    this.spotlightEdgeDir = new Uint8Array(0);
+    this.spotlightLinks = [];
+    this.spotlightCustomConnections = null;
+    this.spotlightFilter = { ...DEFAULT_SPOTLIGHT_FILTER };
+    this.spotlightFilterUserCustomized = false;
     this.callbacks.onSelectionChange?.(-1);
     this.callbacks.onSpotlightChange?.(null);
 
@@ -2534,29 +2546,7 @@ export class NetworkGraphRenderer {
 
     // Refresh active spotlight pill if this user is currently spotlighted
     if (idx === this.spotlightIndex) {
-      let mutualCount = 0;
-      let outgoingCount = 0;
-      let incomingCount = 0;
-      for (let i = 0; i < this.spotlightEdgeDir.length; i++) {
-        const d = this.spotlightEdgeDir[i];
-        if (d === 1) mutualCount++;
-        else if (d === 2) outgoingCount++;
-        else if (d === 3) incomingCount++;
-      }
-      const cid = this.clusterIds[idx] ?? 0;
-      this.callbacks.onSpotlightChange?.({
-        index: idx,
-        pubKey: data.pubKeys[idx],
-        name: formatDisplayName(data.names[idx], data.pubKeys[idx], data.nip05s[idx]),
-        isPlaceholder: !hasRealDisplayName(data.names[idx], data.nip05s[idx]),
-        picture: data.pictures[idx],
-        followingCount: data.followingCounts[idx],
-        clusterId: cid,
-        clusterLabel: this.clusterLabelFor(cid),
-        mutualCount,
-        outgoingCount,
-        incomingCount,
-      });
+      this.emitSpotlightSummary(idx);
     }
 
     this.labelsDirty = true;
@@ -3267,37 +3257,101 @@ export class NetworkGraphRenderer {
     }
   }
 
+  /**
+   * Supply the full-graph, prioritized visible connections for the currently spotlighted node
+   * fetched on demand from the graph worker.
+   */
+  setSpotlightConnections(result: SpotlightConnectionsResult): void {
+    if (!this.data || this.spotlightIndex < 0 || this.spotlightIndex >= this.data.nodeCount) return;
+    const activePk = this.data.pubKeys[this.spotlightIndex]?.toLowerCase();
+    if (!activePk || activePk !== result.pubKey.toLowerCase()) return;
+    this.spotlightCustomConnections = result;
+    if (!this.spotlightFilterUserCustomized) {
+      this.spotlightFilter = resolveInitialSpotlightFilter(result);
+    }
+    this.rebuildHighlights();
+    this.rebuildParticles();
+    this.rebuildHaloGeometry();
+    this.emitSpotlightSummary(this.spotlightIndex);
+    this.labelsDirty = true;
+  }
+
+  /**
+   * Toggle which spotlight edge categories (mutual, outgoing following, incoming followers) are drawn.
+   */
+  setSpotlightFilter(filter: Partial<SpotlightFilter>): void {
+    this.spotlightFilterUserCustomized = true;
+    this.spotlightFilter = {
+      mutual: filter.mutual ?? this.spotlightFilter.mutual,
+      outgoing: filter.outgoing ?? this.spotlightFilter.outgoing,
+      incoming: filter.incoming ?? this.spotlightFilter.incoming,
+    };
+    if (this.spotlightIndex >= 0 && this.data && this.spotlightIndex < this.data.nodeCount) {
+      this.rebuildHighlights();
+      this.rebuildParticles();
+      this.rebuildHaloGeometry();
+      this.emitSpotlightSummary(this.spotlightIndex);
+      this.labelsDirty = true;
+    }
+  }
+
+  private emitSpotlightSummary(idx: number): void {
+    if (!this.data || idx < 0 || idx >= this.data.nodeCount) return;
+    const pk = this.data.pubKeys[idx];
+    const custom =
+      this.spotlightCustomConnections &&
+      this.spotlightCustomConnections.pubKey.toLowerCase() === pk.toLowerCase()
+        ? this.spotlightCustomConnections
+        : null;
+    let mutualCount = 0;
+    let outgoingCount = 0;
+    let incomingCount = 0;
+    if (custom) {
+      mutualCount = custom.mutualCount;
+      outgoingCount = custom.outgoingCount;
+      incomingCount = custom.incomingCount;
+    } else {
+      for (let i = 0; i < this.spotlightLinks.length; i++) {
+        const d = this.spotlightLinks[i].dir;
+        if (d === 1) mutualCount++;
+        else if (d === 2) outgoingCount++;
+        else if (d === 3) incomingCount++;
+      }
+    }
+    const cid = this.clusterIds[idx] ?? 0;
+    this.callbacks.onSpotlightChange?.({
+      index: idx,
+      pubKey: pk,
+      name: formatDisplayName(this.data.names[idx], pk, this.data.nip05s[idx]),
+      isPlaceholder: !hasRealDisplayName(this.data.names[idx], this.data.nip05s[idx]),
+      picture: this.data.pictures[idx],
+      followingCount: this.data.followingCounts[idx],
+      clusterId: cid,
+      clusterLabel: this.clusterLabelFor(cid),
+      mutualCount,
+      outgoingCount,
+      incomingCount,
+      filter: { ...this.spotlightFilter },
+    });
+  }
+
   private setSpotlight(idx: number, focusCamera: boolean): void {
     if (!this.data) return;
+    const nextPk =
+      idx >= 0 && idx < this.data.nodeCount ? this.data.pubKeys[idx]?.toLowerCase() : null;
+    if (nextPk !== this.spotlightPubKey) {
+      this.spotlightCustomConnections = null;
+      this.spotlightFilter = { ...DEFAULT_SPOTLIGHT_FILTER };
+      this.spotlightFilterUserCustomized = false;
+    }
+    this.spotlightPubKey = nextPk;
     this.spotlightIndex = idx;
     this.rebuildHighlights();
     this.rebuildParticles();
     this.rebuildHaloGeometry();
 
     if (idx >= 0 && idx < this.data.nodeCount) {
-      let mutualCount = 0;
-      let outgoingCount = 0;
-      let incomingCount = 0;
-      for (let i = 0; i < this.spotlightEdgeDir.length; i++) {
-        const d = this.spotlightEdgeDir[i];
-        if (d === 1) mutualCount++;
-        else if (d === 2) outgoingCount++;
-        else if (d === 3) incomingCount++;
-      }
-      const cid = this.clusterIds[idx] ?? 0;
-      this.callbacks.onSpotlightChange?.({
-        index: idx,
-        pubKey: this.data.pubKeys[idx],
-        name: formatDisplayName(this.data.names[idx], this.data.pubKeys[idx], this.data.nip05s[idx]),
-        isPlaceholder: !hasRealDisplayName(this.data.names[idx], this.data.nip05s[idx]),
-        picture: this.data.pictures[idx],
-        followingCount: this.data.followingCounts[idx],
-        clusterId: cid,
-        clusterLabel: this.clusterLabelFor(cid),
-        mutualCount,
-        outgoingCount,
-        incomingCount,
-      });
+      this.emitSpotlightSummary(idx);
       if (focusCamera) this.focusNode(idx);
     } else {
       this.callbacks.onSpotlightChange?.(null);
@@ -3552,32 +3606,60 @@ export class NetworkGraphRenderer {
 
     this.spotlightNeighbors.clear();
     this.spotlightNeighborDir.clear();
-    this.spotlightEdges = [];
-    const dirs: number[] = [];
+    this.spotlightLinks = [];
 
     if (active >= 0) {
       this.spotlightNeighbors.add(active);
-      for (let e = 0; e < E; e++) {
-        const u = edges[e * 2];
-        const v = edges[e * 2 + 1];
-        if (u === active || v === active) {
-          const other = u === active ? v : u;
+      const activePk = data.pubKeys[active]?.toLowerCase();
+      const custom =
+        activePk &&
+        this.spotlightCustomConnections &&
+        this.spotlightCustomConnections.pubKey.toLowerCase() === activePk
+          ? this.spotlightCustomConnections
+          : null;
+
+      if (custom) {
+        const selected = selectSpotlightConnections(custom.connections, this.spotlightFilter, 180);
+        for (let k = 0; k < selected.length; k++) {
+          const conn = selected[k];
+          const other = this.pubKeyToIndex.get(conn.pubKey.toLowerCase());
+          if (other === undefined || other === active || other < 0 || other >= N) continue;
           this.spotlightNeighbors.add(other);
-          this.spotlightEdges.push(e);
-          const isMutual = (data.edgeFlags[e] & 1) !== 0;
-          const dir: 1 | 2 | 3 = isMutual ? 1 : u === active ? 2 : 3;
-          dirs.push(dir);
-          // Promote to mutual if both one-way edges happen to exist
-          const prev = this.spotlightNeighborDir.get(other);
-          if (prev === undefined || dir === 1) {
-            this.spotlightNeighborDir.set(other, dir);
-          } else if (prev !== dir) {
-            this.spotlightNeighborDir.set(other, 1);
+          this.spotlightNeighborDir.set(other, conn.dir);
+          // Follow convention u -> v (follower -> followed): incoming points other -> active.
+          const u = conn.dir === 3 ? other : active;
+          const v = conn.dir === 3 ? active : other;
+          this.spotlightLinks.push({ u, v, dir: conn.dir });
+        }
+      } else {
+        const f = this.spotlightFilter;
+        for (let e = 0; e < E; e++) {
+          const u = edges[e * 2];
+          const v = edges[e * 2 + 1];
+          if (u === active || v === active) {
+            const other = u === active ? v : u;
+            const isMutual = (data.edgeFlags[e] & 1) !== 0;
+            const dir: 1 | 2 | 3 = isMutual ? 1 : u === active ? 2 : 3;
+            if (
+              (dir === 1 && !f.mutual) ||
+              (dir === 2 && !f.outgoing) ||
+              (dir === 3 && !f.incoming)
+            ) {
+              continue;
+            }
+            this.spotlightNeighbors.add(other);
+            this.spotlightLinks.push({ u, v, dir });
+            // Promote to mutual if both one-way edges happen to exist
+            const prev = this.spotlightNeighborDir.get(other);
+            if (prev === undefined || dir === 1) {
+              this.spotlightNeighborDir.set(other, dir);
+            } else if (prev !== dir) {
+              this.spotlightNeighborDir.set(other, 1);
+            }
           }
         }
       }
     }
-    this.spotlightEdgeDir = Uint8Array.from(dirs);
 
     for (let i = 0; i < N; i++) {
       if (i === this.externalHoverIndex) {
@@ -3615,26 +3697,11 @@ export class NetworkGraphRenderer {
                     : 0.22;
 
     if (active >= 0) {
-      const dimAlpha = Math.max(0.014, baseAlpha * 0.12);
+      // Hide unrelated background edges while spotlighted so the dimly glowing cluster stars
+      // act as a clean map underneath the spotlighted user's real Canvas2D connection fan.
       for (let e = 0; e < E; e++) {
-        this.edgeAlphas[e * 2] = dimAlpha;
-        this.edgeAlphas[e * 2 + 1] = dimAlpha;
-      }
-      for (let k = 0; k < this.spotlightEdges.length; k++) {
-        const e = this.spotlightEdges[k];
-        const dir = this.spotlightEdgeDir[k];
-        const rgb =
-          dir === 1 ? EDGE_MUTUAL_RGB : dir === 2 ? EDGE_OUTGOING_RGB : EDGE_INCOMING_RGB;
-        const a = dir === 1 ? 0.92 : 0.42;
-        const o = e * 6;
-        this.edgeColors[o] = rgb[0];
-        this.edgeColors[o + 1] = rgb[1];
-        this.edgeColors[o + 2] = rgb[2];
-        this.edgeColors[o + 3] = rgb[0];
-        this.edgeColors[o + 4] = rgb[1];
-        this.edgeColors[o + 5] = rgb[2];
-        this.edgeAlphas[e * 2] = a;
-        this.edgeAlphas[e * 2 + 1] = a;
+        this.edgeAlphas[e * 2] = 0.0;
+        this.edgeAlphas[e * 2 + 1] = 0.0;
       }
     } else {
       for (let e = 0; e < E; e++) {
@@ -4612,7 +4679,7 @@ export class NetworkGraphRenderer {
       if (this.screenZ[i] > 1 || this.screenZ[i] < -1) continue;
       const hi = this.nodeHighlights[i];
       const bright = hi > 0.5 ? 1.0 : distanceBrilliance(data.distances[i], useClusters ? "clusters" : "distance");
-      const alpha = hi < -0.5 ? 0.20 : 0.94 * bright;
+      const alpha = hi < -0.5 ? 0.12 : 0.94 * bright;
       const r = this.screenR[i];
       ctx.globalAlpha = alpha * 0.55;
       ctx.fillStyle = this.nodeColorCss(i);
@@ -4708,12 +4775,15 @@ export class NetworkGraphRenderer {
     ctx.scale(this.dpr, this.dpr);
     this.drawnAvatars.length = 0;
 
-    // 1. Draw crisp directional styling for clicked/spotlighted node's links:
-    //    - Mutual (two-way): solid emerald line + opposing arrowheads at BOTH ends (<───>)
-    //    - One-way (following / follower): dashed cyan / amber line + mid chevron + single arrowhead (──▸──▶)
-    if (this.spotlightIndex >= 0 && this.spotlightEdges.length > 0) {
-      const edges = data.edges;
-      const limit = Math.min(this.spotlightEdges.length, 150);
+    // 1. Draw crisp directional styling for clicked/spotlighted node's real connections:
+    //    - Painter's order: incoming (amber) -> outgoing (cyan) -> mutual (bright emerald on top)
+    //    - Density-aware stroke width, alpha, and arrowheads so 5 links look bold & 180 links stay airy
+    if (this.spotlightIndex >= 0 && this.spotlightLinks.length > 0) {
+      const totalLinks = this.spotlightLinks.length;
+      const density = Math.min(1, Math.max(0, (totalLinks - 12) / 140));
+      const sparseMode = totalLinks <= 28;
+      const useDash = totalLinks <= 32;
+
       const drawArrowHead = (tipX: number, tipY: number, dirX: number, dirY: number, headLen: number, headW: number) => {
         ctx.beginPath();
         ctx.moveTo(tipX, tipY);
@@ -4723,72 +4793,99 @@ export class NetworkGraphRenderer {
         ctx.fill();
       };
 
-      for (let k = 0; k < limit; k++) {
-        const dir = this.spotlightEdgeDir[k];
-        const e = this.spotlightEdges[k];
-        const u = edges[e * 2];
-        const v = edges[e * 2 + 1];
-        if (this.screenZ[u] < -1 || this.screenZ[u] > 1 || this.screenZ[v] < -1 || this.screenZ[v] > 1) {
-          continue;
-        }
-        const x1 = this.screenX[u];
-        const y1 = this.screenY[u];
-        const x2 = this.screenX[v];
-        const y2 = this.screenY[v];
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const len = Math.hypot(dx, dy);
-        if (len < 24) continue;
-        const ux = dx / len;
-        const uy = dy / len;
-        const srcR = Math.max(this.screenR[u], this.showAvatars && data.pictures[u] ? 9 : 4);
-        const dstR = Math.max(this.screenR[v], this.showAvatars && data.pictures[v] ? 9 : 4);
-        const sx = x1 + ux * (srcR + 4);
-        const sy = y1 + uy * (srcR + 4);
-        const ex = x2 - ux * (dstR + 4);
-        const ey = y2 - uy * (dstR + 4);
-        const segLen = Math.hypot(ex - sx, ey - sy);
-        if (segLen < 12) continue;
+      const drawPass = (targetDir: 1 | 2 | 3, maxPassArrows: number) => {
+        let passArrows = 0;
+        for (let k = 0; k < totalLinks; k++) {
+          const link = this.spotlightLinks[k];
+          if (link.dir !== targetDir) continue;
+          const u = link.u;
+          const v = link.v;
+          if (this.screenZ[u] < -1 || this.screenZ[u] > 1 || this.screenZ[v] < -1 || this.screenZ[v] > 1) {
+            continue;
+          }
+          const x1 = this.screenX[u];
+          const y1 = this.screenY[u];
+          const x2 = this.screenX[v];
+          const y2 = this.screenY[v];
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const len = Math.hypot(dx, dy);
+          if (len < 20) continue;
+          const ux = dx / len;
+          const uy = dy / len;
+          const srcR = Math.max(this.screenR[u], this.showAvatars && data.pictures[u] ? 9 : 4);
+          const dstR = Math.max(this.screenR[v], this.showAvatars && data.pictures[v] ? 9 : 4);
+          const sx = x1 + ux * (srcR + 4);
+          const sy = y1 + uy * (srcR + 4);
+          const ex = x2 - ux * (dstR + 4);
+          const ey = y2 - uy * (dstR + 4);
+          const segLen = Math.hypot(ex - sx, ey - sy);
+          if (segLen < 10) continue;
 
-        if (dir === 1) {
-          // Two-way mutual: solid bright emerald stroke + opposing arrowheads at BOTH ends
-          ctx.setLineDash([]);
-          ctx.strokeStyle = EDGE_MUTUAL_CSS;
-          ctx.lineWidth = 1.85;
-          ctx.globalAlpha = 0.68;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(ex, ey);
-          ctx.stroke();
+          if (targetDir === 1) {
+            ctx.setLineDash([]);
+            ctx.strokeStyle = EDGE_MUTUAL_CSS;
+            ctx.lineWidth = 2.0 - density * 0.7;
+            ctx.globalAlpha = 0.78 - density * 0.34;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
 
-          ctx.fillStyle = EDGE_MUTUAL_CSS;
-          ctx.globalAlpha = 0.96;
-          drawArrowHead(ex, ey, ux, uy, 8.0, 3.8);
-          drawArrowHead(sx, sy, -ux, -uy, 8.0, 3.8);
-        } else {
-          // One-way: crisp dashed stroke + midpoint chevron + single arrowhead into target
-          const oneWayCss = dir === 2 ? EDGE_OUTGOING_CSS : EDGE_INCOMING_CSS;
-          ctx.setLineDash([6, 4]);
-          ctx.strokeStyle = oneWayCss;
-          ctx.lineWidth = 1.3;
-          ctx.globalAlpha = 0.72;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(ex, ey);
-          ctx.stroke();
-          ctx.setLineDash([]);
+            if (passArrows < maxPassArrows) {
+              ctx.fillStyle = EDGE_MUTUAL_CSS;
+              ctx.globalAlpha = sparseMode ? 0.96 : 0.72;
+              const hLen = sparseMode ? 8.0 : 6.2;
+              const hW = sparseMode ? 3.8 : 2.9;
+              // Always draw arrow at the outer neighbor end; avoid piling 100 arrowheads on center star
+              drawArrowHead(ex, ey, ux, uy, hLen, hW);
+              if (sparseMode) {
+                drawArrowHead(sx, sy, -ux, -uy, hLen, hW);
+              }
+              passArrows++;
+            }
+          } else {
+            const oneWayCss = targetDir === 2 ? EDGE_OUTGOING_CSS : EDGE_INCOMING_CSS;
+            ctx.setLineDash(useDash ? [6, 4] : []);
+            ctx.strokeStyle = oneWayCss;
+            ctx.lineWidth = (targetDir === 2 ? 1.25 : 1.2) - density * 0.45;
+            ctx.globalAlpha = (targetDir === 2 ? 0.56 : 0.54) - density * 0.32;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+            ctx.setLineDash([]);
 
-          ctx.fillStyle = oneWayCss;
-          ctx.globalAlpha = 0.96;
-          drawArrowHead(ex, ey, ux, uy, 8.4, 4.0);
-          if (segLen > 84) {
-            const mx = (sx + ex) * 0.5 + ux * 3;
-            const my = (sy + ey) * 0.5 + uy * 3;
-            ctx.globalAlpha = 0.78;
-            drawArrowHead(mx, my, ux, uy, 6.2, 3.1);
+            if (passArrows < maxPassArrows) {
+              ctx.fillStyle = oneWayCss;
+              ctx.globalAlpha = sparseMode ? 0.96 : 0.66;
+              const hLen = sparseMode ? 8.4 : 6.0;
+              const hW = sparseMode ? 4.0 : 2.8;
+              if (sparseMode || targetDir === 2) {
+                // Outgoing points to outer star (ex, ey); in sparse mode also draw incoming tip at center
+                drawArrowHead(ex, ey, ux, uy, hLen, hW);
+              } else {
+                // In dense mode, mark incoming direction subtly near the outer follower star
+                const tx = sx + ux * Math.min(18, segLen * 0.25);
+                const ty = sy + uy * Math.min(18, segLen * 0.25);
+                drawArrowHead(tx, ty, ux, uy, hLen, hW);
+              }
+              if (sparseMode && segLen > 84) {
+                const mx = (sx + ex) * 0.5 + ux * 3;
+                const my = (sy + ey) * 0.5 + uy * 3;
+                ctx.globalAlpha = 0.78;
+                drawArrowHead(mx, my, ux, uy, 6.2, 3.1);
+              }
+              passArrows++;
+            }
           }
         }
-      }
+      };
+
+      // Draw order: incoming (underneath) -> outgoing (mid) -> mutual (brightest on top)
+      drawPass(3, sparseMode ? totalLinks : 12);
+      drawPass(2, sparseMode ? totalLinks : 16);
+      drawPass(1, sparseMode ? totalLinks : 32);
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
     }
@@ -4861,7 +4958,10 @@ export class NetworkGraphRenderer {
       if (this.spotlightIndex >= 0) {
         considerNode(this.spotlightIndex, 1.0, 950);
         for (const nb of this.spotlightNeighbors) {
-          if (nb !== this.spotlightIndex) considerNode(nb, 0.92, 260);
+          if (nb === this.spotlightIndex) continue;
+          const dir = this.spotlightNeighborDir.get(nb);
+          const priority = dir === 1 ? 340 : dir === 2 ? 260 : 200;
+          considerNode(nb, 0.92, priority);
         }
       } else {
         if (this.selectedIndex >= 0) {
@@ -6522,10 +6622,10 @@ export class NetworkGraphRenderer {
     };
 
     const handleNodeClick = (hit: number, liveEvent?: LiveLabelEventRef) => {
-      // Progressive 3-click cadence:
+      // Progressive 2-step click cadence (no surprise camera zoom):
       // 1st click: calmly select user & load profile (no link explosion, no dimming, no zoom)
-      // 2nd click on same selected node: show directed mutual / one-way connections (still no zoom)
-      // 3rd click on same spotlighted node: smoothly zoom in
+      // 2nd click on same selected node: show directed mutual / one-way connections (no zoom)
+      // 3rd click on same spotlighted node: toggle spotlight links off (keep selected, no zoom)
       this.autoRotate = false;
       if (liveEvent?.eventId) {
         this.selectedIndex = hit;
@@ -6539,7 +6639,8 @@ export class NetworkGraphRenderer {
         return;
       }
       if (hit === this.spotlightIndex) {
-        this.focusNode(hit);
+        this.selectedIndex = hit;
+        this.setSpotlight(-1, false);
       } else if (hit === this.selectedIndex) {
         this.setSpotlight(hit, false);
       } else {

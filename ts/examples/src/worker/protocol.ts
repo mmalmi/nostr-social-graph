@@ -3,6 +3,8 @@ import type {
   ListChangeAction,
   ListEventDiff,
   NostrListEvent,
+  SpotlightConnectionItem,
+  SpotlightConnectionsResult,
   VisualSubgraphData,
   VisualSubgraphOptions,
 } from "./compactGraph";
@@ -145,6 +147,7 @@ export type WorkerRequest =
   | { id: number; type: "markProfilesChecked"; pubKeys: string[] }
   | { id: number; type: "getTopProfiles"; ranking: TopProfileRanking; limit: number }
   | { id: number; type: "getFollowingPubKeys"; pubKey: string }
+  | { id: number; type: "getSpotlightConnections"; pubKey: string; maxTotal?: number }
   | { id: number; type: "filterSocialGraphPubKeys"; pubKeys: string[]; maxDistance?: number }
   | { id: number; type: "recalculateDistances" }
   | { id: number; type: "clearCache" }
@@ -162,5 +165,7 @@ export type {
   NostrListEvent,
   ProfileEntry,
   SearchHit,
+  SpotlightConnectionItem,
+  SpotlightConnectionsResult,
   VisualSubgraphOptions,
 };

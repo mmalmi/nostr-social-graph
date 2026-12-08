@@ -6,6 +6,11 @@ import { SocialGraph } from "../src/SocialGraph";
 import { CompactSocialGraph } from "../examples/src/worker/compactGraph";
 import { FastProfileStore } from "../examples/src/worker/profileIndex";
 import { detectCommunities } from "../examples/src/graph/community";
+import {
+  DEFAULT_SPOTLIGHT_FILTER,
+  resolveInitialSpotlightFilter,
+  selectSpotlightConnections,
+} from "../examples/src/graph/spotlightFilter";
 import { coolName, formatDisplayName } from "../examples/src/utils/coolName";
 import { classifyEventCategory, extractEventActors } from "../examples/src/utils/liveActivityStream";
 
@@ -193,5 +198,115 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(classifyEventCategory(9735)).toBe("zap");
     expect(classifyEventCategory(7)).toBe("reaction");
     expect(classifyEventCategory(6)).toBe("repost");
+  });
+
+  it("returns exact real spotlight counts and prioritized visible connections beyond visual edge caps", () => {
+    const root = "0".repeat(64);
+    const hub = "1".repeat(64);
+    const mk = (n: number) => n.toString(16).padStart(64, "0");
+
+    // Hub has 12 mutuals (root + 2..12), 10 one-way follows (13..22), and 15 one-way followers (23..37)
+    const hubFollows = [root];
+    const events: Array<{ id: string; pubkey: string; kind: number; created_at: number; tags: string[][] }> = [];
+    let eid = 1;
+    const pushList = (pubkey: string, targets: string[]) => {
+      events.push({
+        id: (eid++).toString(16).padStart(64, "0"),
+        pubkey,
+        kind: 3,
+        created_at: 1000 + eid,
+        tags: targets.map((t) => ["p", t]),
+      });
+    };
+
+    const rootFollows = [hub];
+    for (let i = 2; i <= 12; i++) {
+      const pk = mk(i);
+      hubFollows.push(pk);
+      rootFollows.push(pk);
+      pushList(pk, [hub]);
+    }
+    for (let i = 13; i <= 22; i++) {
+      hubFollows.push(mk(i));
+    }
+    for (let i = 23; i <= 37; i++) {
+      const pk = mk(i);
+      rootFollows.push(pk);
+      pushList(pk, [hub]);
+    }
+    pushList(root, rootFollows);
+    pushList(hub, hubFollows);
+
+    const g = CompactSocialGraph.empty(root);
+    g.applyEvents(events);
+    g.extractVisualSubgraph({ maxNodes: 100, maxDistance: 4 });
+
+    const full = g.getNodeSpotlightConnections(hub, { maxTotal: 100 });
+    expect(full.mutualCount).toBe(12);
+    expect(full.outgoingCount).toBe(10);
+    expect(full.incomingCount).toBe(15);
+    expect(full.connections).toHaveLength(37);
+    expect(full.connections.slice(0, 12).every((c) => c.dir === 1)).toBe(true);
+    expect(full.connections.slice(12, 22).every((c) => c.dir === 2)).toBe(true);
+    expect(full.connections.slice(22).every((c) => c.dir === 3)).toBe(true);
+
+    // When capped, exact full-graph counts are preserved while connections stay within maxTotal
+    const capped = g.getNodeSpotlightConnections(hub, {
+      maxTotal: 15,
+      maxMutual: 8,
+      maxOutgoing: 4,
+      maxIncoming: 3,
+    });
+    expect(capped.mutualCount).toBe(12);
+    expect(capped.outgoingCount).toBe(10);
+    expect(capped.incomingCount).toBe(15);
+    expect(capped.connections.length).toBeLessThanOrEqual(15);
+    expect(capped.connections.filter((c) => c.dir === 1).length).toBe(8);
+  });
+
+  it("defaults spotlight to follows only, falls back to followers when following is empty, and spills cap cleanly", () => {
+    expect(DEFAULT_SPOTLIGHT_FILTER).toEqual({ mutual: true, outgoing: true, incoming: false });
+    expect(resolveInitialSpotlightFilter({ mutualCount: 5, outgoingCount: 2, incomingCount: 100 })).toEqual({
+      mutual: true,
+      outgoing: true,
+      incoming: false,
+    });
+    expect(resolveInitialSpotlightFilter({ mutualCount: 0, outgoingCount: 0, incomingCount: 42 })).toEqual({
+      mutual: false,
+      outgoing: false,
+      incoming: true,
+    });
+
+    const mk = (n: number) => n.toString(16).padStart(64, "0");
+    const connections = [
+      ...Array.from({ length: 120 }, (_, i) => ({ pubKey: mk(i + 1), dir: 1 as const })),
+      ...Array.from({ length: 100 }, (_, i) => ({ pubKey: mk(1000 + i), dir: 2 as const })),
+      ...Array.from({ length: 120 }, (_, i) => ({ pubKey: mk(2000 + i), dir: 3 as const })),
+    ];
+
+    // Default follows-only excludes incoming followers and splits budget across mutuals + outgoing
+    const followsOnly = selectSpotlightConnections(connections, DEFAULT_SPOTLIGHT_FILTER, 100);
+    expect(followsOnly).toHaveLength(100);
+    expect(followsOnly.some((c) => c.dir === 3)).toBe(false);
+    expect(followsOnly.filter((c) => c.dir === 1)).toHaveLength(60);
+    expect(followsOnly.filter((c) => c.dir === 2)).toHaveLength(40);
+
+    // Followers-only uses the full budget on incoming followers
+    const followersOnly = selectSpotlightConnections(
+      connections,
+      { mutual: false, outgoing: false, incoming: true },
+      100
+    );
+    expect(followersOnly).toHaveLength(100);
+    expect(followersOnly.every((c) => c.dir === 3)).toBe(true);
+
+    // Spillover gives unused mutual slots to outgoing when mutuals are sparse
+    const sparseMutuals = [
+      ...Array.from({ length: 10 }, (_, i) => ({ pubKey: mk(i + 1), dir: 1 as const })),
+      ...Array.from({ length: 100 }, (_, i) => ({ pubKey: mk(1000 + i), dir: 2 as const })),
+    ];
+    const spilled = selectSpotlightConnections(sparseMutuals, DEFAULT_SPOTLIGHT_FILTER, 100);
+    expect(spilled.filter((c) => c.dir === 1)).toHaveLength(10);
+    expect(spilled.filter((c) => c.dir === 2)).toHaveLength(90);
   });
 });

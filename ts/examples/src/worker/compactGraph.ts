@@ -204,6 +204,26 @@ export interface ListEventDiff {
   targetPubKey?: string;
 }
 
+export interface SpotlightConnectionItem {
+  pubKey: string;
+  /** 1 = mutual, 2 = outgoing (pubKey follows neighbor), 3 = incoming (neighbor follows pubKey) */
+  dir: 1 | 2 | 3;
+}
+
+export interface SpotlightConnectionsResult {
+  pubKey: string;
+  /** Full-graph counts (respecting includeOvermuted filtering) */
+  mutualCount: number;
+  outgoingCount: number;
+  incomingCount: number;
+  /** Subset of those connections whose neighbor is present in the active visual subgraph */
+  visibleMutualCount: number;
+  visibleOutgoingCount: number;
+  visibleIncomingCount: number;
+  /** Prioritized, capped list of visible connections (mutuals -> outgoing -> incoming) */
+  connections: SpotlightConnectionItem[];
+}
+
 export interface VisualSubgraphOptions {
   maxDistance: number;
   nodeLimit: number;
@@ -302,6 +322,7 @@ export class CompactSocialGraph {
   private visibleCountByDistance: Uint32Array = new Uint32Array(0);
   private visibleReachableCount = 0;
   private includeOvermuted = false;
+  private lastVisualSelectedIdx: Int32Array | null = null;
 
   private constructor(
     baseNodeCount: number,
@@ -2675,6 +2696,8 @@ export class CompactSocialGraph {
       }
     }
 
+    this.lastVisualSelectedIdx = selectedIdx;
+
     return {
       nodeCount,
       edgeCount,
@@ -2690,6 +2713,140 @@ export class CompactSocialGraph {
       edgeDistances: edgeDistBuf.slice(0, edgeCount),
       edgeFlags: edgeFlagBuf.slice(0, edgeCount),
       userCountByDistance,
+    };
+  }
+
+  /**
+   * Compute a single user's real spotlight connections (mutual, outgoing, incoming) on demand
+   * from the full CSR graph, prioritized and capped for clean rendering across the currently
+   * extracted visual subgraph without inflating the background graph's edge budget.
+   */
+  getNodeSpotlightConnections(
+    pubKey: string,
+    options: {
+      maxTotal?: number;
+      maxMutual?: number;
+      maxOutgoing?: number;
+      maxIncoming?: number;
+    } = {}
+  ): SpotlightConnectionsResult {
+    const normalized = pubKey.toLowerCase();
+    const uGid = this.idOf(normalized);
+    if (uGid < 0) {
+      return {
+        pubKey: normalized,
+        mutualCount: 0,
+        outgoingCount: 0,
+        incomingCount: 0,
+        visibleMutualCount: 0,
+        visibleOutgoingCount: 0,
+        visibleIncomingCount: 0,
+        connections: [],
+      };
+    }
+
+    const baseMaxMutual = Math.max(0, options.maxMutual ?? 160);
+    const baseMaxOutgoing = Math.max(0, options.maxOutgoing ?? 140);
+    const baseMaxIncoming = Math.max(0, options.maxIncoming ?? 140);
+    const defaultTotal = baseMaxMutual + baseMaxOutgoing + baseMaxIncoming;
+    const maxTotal =
+      options.maxTotal !== undefined
+        ? Math.max(12, Math.min(600, options.maxTotal))
+        : Math.max(12, Math.min(600, defaultTotal));
+    const cappedMaxMutual = Math.min(maxTotal, baseMaxMutual);
+    const cappedMaxOutgoing = Math.min(maxTotal, baseMaxOutgoing);
+    const cappedMaxIncoming = Math.min(maxTotal, baseMaxIncoming);
+
+    const visIdx = this.lastVisualSelectedIdx;
+    const isVisible = (gid: number): boolean =>
+      visIdx === null || (gid >= 0 && gid < visIdx.length && visIdx[gid] >= 0);
+
+    const rankScore = (gid: number): number => {
+      const d = this.getDistanceById(gid);
+      const distBonus =
+        d === 0 ? 10_000 : d === 1 ? 5_000 : d === 2 ? 1_500 : d === 3 ? 400 : 0;
+      return distBonus + Math.log2(this.followerCountById(gid) + 2) * 120;
+    };
+
+    const followingSet = new Set<number>();
+    this.forEachFollowedId(uGid, (v) => {
+      if (v !== uGid && !this.isHiddenById(v)) {
+        followingSet.add(v);
+      }
+    });
+
+    const mutualSet = new Set<number>();
+    const visMutuals: Array<{ id: number; score: number }> = [];
+    const visIncoming: Array<{ id: number; score: number }> = [];
+    let mutualCount = 0;
+    let incomingCount = 0;
+
+    this.forEachFollowerId(uGid, (v) => {
+      if (v === uGid || this.isHiddenById(v)) return;
+      if (followingSet.has(v)) {
+        if (!mutualSet.has(v)) {
+          mutualSet.add(v);
+          mutualCount++;
+          if (isVisible(v)) {
+            visMutuals.push({ id: v, score: rankScore(v) });
+          }
+        }
+      } else {
+        incomingCount++;
+        if (isVisible(v)) {
+          visIncoming.push({ id: v, score: rankScore(v) });
+        }
+      }
+    });
+
+    const visOutgoing: Array<{ id: number; score: number }> = [];
+    let outgoingCount = 0;
+    for (const v of followingSet) {
+      if (mutualSet.has(v)) continue;
+      outgoingCount++;
+      if (isVisible(v)) {
+        visOutgoing.push({ id: v, score: rankScore(v) });
+      }
+    }
+
+    const byScoreDesc = (a: { score: number }, b: { score: number }) => b.score - a.score;
+    visMutuals.sort(byScoreDesc);
+    visOutgoing.sort(byScoreDesc);
+    visIncoming.sort(byScoreDesc);
+
+    // Let unused mutual/outgoing slots flow into the other categories while capping incoming hubs.
+    const takeMutual = Math.min(
+      visMutuals.length,
+      Math.min(maxTotal, cappedMaxMutual + Math.max(0, cappedMaxOutgoing - visOutgoing.length))
+    );
+    const remAfterMutual = maxTotal - takeMutual;
+    const takeOutgoing = Math.min(
+      visOutgoing.length,
+      Math.min(remAfterMutual, cappedMaxOutgoing + Math.max(0, cappedMaxMutual - takeMutual))
+    );
+    const remAfterOut = maxTotal - takeMutual - takeOutgoing;
+    const takeIncoming = Math.min(visIncoming.length, Math.min(remAfterOut, cappedMaxIncoming));
+
+    const connections: SpotlightConnectionItem[] = [];
+    for (let i = 0; i < takeMutual; i++) {
+      connections.push({ pubKey: this.strOf(visMutuals[i].id), dir: 1 });
+    }
+    for (let i = 0; i < takeOutgoing; i++) {
+      connections.push({ pubKey: this.strOf(visOutgoing[i].id), dir: 2 });
+    }
+    for (let i = 0; i < takeIncoming; i++) {
+      connections.push({ pubKey: this.strOf(visIncoming[i].id), dir: 3 });
+    }
+
+    return {
+      pubKey: normalized,
+      mutualCount,
+      outgoingCount,
+      incomingCount,
+      visibleMutualCount: visMutuals.length,
+      visibleOutgoingCount: visOutgoing.length,
+      visibleIncomingCount: visIncoming.length,
+      connections,
     };
   }
 }

@@ -14,6 +14,7 @@ import type {
   RelationKind,
   RelationsPage,
   SearchHit,
+  SpotlightConnectionsResult,
   TopProfileItem,
   TopProfileRanking,
   VisualGraphPayload,
@@ -715,6 +716,14 @@ class GraphWorkerClient {
 
   getFollowingPubKeys(pubKey: string): Promise<string[]> {
     return this.call({ type: "getFollowingPubKeys", pubKey: pubKey.toLowerCase() });
+  }
+
+  getSpotlightConnections(pubKey: string, maxTotal?: number): Promise<SpotlightConnectionsResult> {
+    return this.call({
+      type: "getSpotlightConnections",
+      pubKey: pubKey.toLowerCase(),
+      maxTotal,
+    });
   }
 
   /**
