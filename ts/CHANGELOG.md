@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.3.0 - 2026-12-08
+
+- Add separate NIP-56 (`kind 1984`) report tracking and NIP-09 (`kind 5`) deletion support in Rust (`nostr-social-graph` 0.2.6) and TypeScript (`SocialGraph`):
+  - Keep `kind 1984` reports separate from replaceable `kind 10000` mute lists while unifying `mutes ∪ (reports \ follows)` (deduplicated per pair) in `isOvermuted`, allowlist export, and ranking.
+  - Count any valid `p`-tagged `kind 1984` report (including `other` and unspecified/client-formatted tags), skipping explicit retraction tags (`unhidden`), with follow negation and author-checked `kind 5` deletions (including duplicate report counting and out-of-order tombstones).
+- Add fast inverted-pass bad-neighborhood bridge filtering (`>= 10` overmuted follows and `>= 10%` of follows overmuted, non-root only):
+  - Bridges themselves stay visible/allowed if not overmuted, but outgoing follows do not propagate through them in allowlists, mobile projections, policy-filtered ranking, and the `graph.iris.to` compact CSR worker (`CompactSocialGraph`).
+  - Dense bitset/array inverted scan runs in ~15 ms (TS) / ~24 ms (Rust) across 459k users and 17.7M follows with exact Rust/TS parity.
+- Add rolling 64-hour `kind 3` follow-churn tracker (`FollowChurnTracker`), live + crawl `kind 1984`/`kind 5` sync, and atomic `graph-reports.bin` / `follow-churn.json` sidecar persistence in `nostr-social-graph-server`.
+
 ## 4.2.10 - 2026-12-06
 
 - Replace all barrel `nostr-tools` imports in `ts/src` with exact subpath imports (`nostr-tools/pure`, `nostr-tools/nip19`, `nostr-tools/nip44`, `nostr-tools/filter`) to reduce consumer bundle size and avoid pulling unused transport/pool modules.
