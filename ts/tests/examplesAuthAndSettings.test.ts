@@ -10,6 +10,7 @@ import {
   resolvePostSignInViewAs,
 } from "../examples/src/utils/auth";
 import {
+  DEFAULT_GRAPH_MAX_CLUSTERS,
   DEFAULT_GRAPH_RELAYS,
   defaultGraphNodeLimit,
   GRAPH_MAX_CLUSTERS_OPTIONS,
@@ -283,7 +284,7 @@ describe("examples settings store", () => {
     expect(settingsStore.getState().showClusterLabels).toBe(false);
     expect(settingsStore.getState().graphMaxDistance).toBe(4);
     expect(settingsStore.getState().graphNodeLimit).toBeNull();
-    expect(settingsStore.getState().graphMaxClusters).toBe(INFINITE_GRAPH_MAX_CLUSTERS);
+    expect(settingsStore.getState().graphMaxClusters).toBe(DEFAULT_GRAPH_MAX_CLUSTERS);
     expect(settingsStore.getState().graphColorMode).toBe("clusters");
     expect(settingsStore.getState().graphIs3D).toBe(false);
     expect(settingsStore.getState().graph3DFlyMode).toBe(false);
@@ -297,7 +298,7 @@ describe("examples settings store", () => {
       showClusterLabels: true,
       graphMaxDistance: 2,
       graphNodeLimit: 10000,
-      graphMaxClusters: 25,
+      graphMaxClusters: 50,
       graphColorMode: "distance",
       graphIs3D: true,
       graph3DFlyMode: true,
@@ -311,7 +312,7 @@ describe("examples settings store", () => {
       showClusterLabels: true,
       graphMaxDistance: 2,
       graphNodeLimit: 10000,
-      graphMaxClusters: 25,
+      graphMaxClusters: 50,
       graphColorMode: "distance",
       graphIs3D: true,
       graph3DFlyMode: true,
@@ -344,7 +345,7 @@ describe("examples settings store", () => {
     } as Record<string, unknown>);
     expect(fallbackNorm.graphMaxDistance).toBe(4);
     expect(fallbackNorm.graphNodeLimit).toBeNull();
-    expect(fallbackNorm.graphMaxClusters).toBe(INFINITE_GRAPH_MAX_CLUSTERS);
+    expect(fallbackNorm.graphMaxClusters).toBe(DEFAULT_GRAPH_MAX_CLUSTERS);
     expect(fallbackNorm.graphColorMode).toBe("clusters");
     expect("graphDirection" in fallbackNorm).toBe(false);
 

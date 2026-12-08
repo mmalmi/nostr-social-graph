@@ -25,6 +25,7 @@ export const GRAPH_NODE_LIMIT_OPTIONS = [
 ] as const;
 export const VALID_GRAPH_NODE_LIMITS = new Set<number>(GRAPH_NODE_LIMIT_OPTIONS);
 export const INFINITE_GRAPH_MAX_CLUSTERS = 0;
+export const DEFAULT_GRAPH_MAX_CLUSTERS = 25;
 export const GRAPH_MAX_CLUSTERS_OPTIONS = [
   10,
   25,
@@ -96,7 +97,7 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   showClusterLabels: false,
   graphMaxDistance: 4,
   graphNodeLimit: null,
-  graphMaxClusters: INFINITE_GRAPH_MAX_CLUSTERS,
+  graphMaxClusters: DEFAULT_GRAPH_MAX_CLUSTERS,
   graphColorMode: "clusters",
   graphIs3D: false,
   graph3DFlyMode: false,

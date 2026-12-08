@@ -744,12 +744,14 @@ function initializeClusterPositions(
     if (r > maxOrganicR) maxOrganicR = r;
   }
 
-  // Pull cross-cluster bridge nodes gently toward their connected neighboring clusters so
-  // inter-cluster filaments emerge cleanly along facing borders of organic continents.
-  const bridgeX = new Float64Array(N);
-  const bridgeY = new Float64Array(N);
-  const bridgeZ = new Float64Array(N);
-  const bridgeCnt = new Uint16Array(N);
+  // Compute one shared organic satellite anchor per untracked tail cluster (>256 or size<5)
+  // using all cross-cluster edges of that cluster, so a tail cluster's bridge hub and followers
+  // NEVER split onto opposite sides of the graph into long radial beams.
+  const cCount = Math.max(1, clusterCount);
+  const tailBridgeX = new Float64Array(cCount);
+  const tailBridgeY = new Float64Array(cCount);
+  const tailBridgeZ = new Float64Array(cCount);
+  const tailBridgeW = new Float64Array(cCount);
   const slotLen = clusterToSlot.length;
   for (let e = 0; e < edgeCount; e++) {
     const u = edges[e * 2];
@@ -757,25 +759,52 @@ function initializeClusterPositions(
     if (u >= N || v >= N || u === rootIdx || v === rootIdx) continue;
     const cu = clusterIds[u];
     const cv = clusterIds[v];
-    if (cu === cv || cu >= slotLen || cv >= slotLen) continue;
-    const su = clusterToSlot[cu];
-    const sv = clusterToSlot[cv];
-    if (sv >= 0 && sv < sectorCount) {
-      bridgeX[u] += sectorX[sv];
-      bridgeY[u] += sectorY[sv];
-      bridgeZ[u] += sectorZ[sv];
-      bridgeCnt[u]++;
-    }
-    if (su >= 0 && su < sectorCount) {
-      bridgeX[v] += sectorX[su];
-      bridgeY[v] += sectorY[su];
-      bridgeZ[v] += sectorZ[su];
-      bridgeCnt[v]++;
+    if (cu === cv || cu >= cCount || cv >= cCount) continue;
+    const su = cu < slotLen ? clusterToSlot[cu] : -1;
+    const sv = cv < slotLen ? clusterToSlot[cv] : -1;
+    const w = (edgeFlags[e] & 1) ? 2.5 : 1.0;
+    if (su < 0 && sv >= 0 && sv < sectorCount) {
+      tailBridgeX[cu] += sectorX[sv] * w;
+      tailBridgeY[cu] += sectorY[sv] * w;
+      tailBridgeZ[cu] += sectorZ[sv] * w;
+      tailBridgeW[cu] += w;
+    } else if (sv < 0 && su >= 0 && su < sectorCount) {
+      tailBridgeX[cv] += sectorX[su] * w;
+      tailBridgeY[cv] += sectorY[su] * w;
+      tailBridgeZ[cv] += sectorZ[su] * w;
+      tailBridgeW[cv] += w;
     }
   }
 
-  const seenInCluster = new Uint32Array(Math.max(1, clusterCount));
+  const tailAnchorX = new Float32Array(cCount);
+  const tailAnchorY = new Float32Array(cCount);
+  const tailAnchorZ = new Float32Array(cCount);
   const outerBaseR = maxOrganicR * 1.04;
+  for (let c = 0; c < cCount; c++) {
+    const slot = c < slotLen ? clusterToSlot[c] : -1;
+    if (slot >= 0 && slot < sectorCount) continue;
+    const cSize = Math.max(1, clusterSizes[c] ?? 1);
+    const tailSpread = Math.min(20 + Math.sqrt(cSize) * 3.0, 56);
+    const ang = goldenAngle * (c + 1);
+    if (tailBridgeW[c] > 0) {
+      const invW = 1 / tailBridgeW[c];
+      const cx = tailBridgeX[c] * invW;
+      const cy = tailBridgeY[c] * invW;
+      const cz = is3D ? tailBridgeZ[c] * invW : 0;
+      const offsetDist = tailSpread * 1.6 + 42;
+      const zOff = is3D ? (hashUnit(c * 131 + 17) * 2 - 1) * offsetDist * 0.7 : 0;
+      const xyR = is3D ? Math.sqrt(Math.max(0, offsetDist * offsetDist - zOff * zOff)) : offsetDist;
+      tailAnchorX[c] = cx + Math.cos(ang) * xyR;
+      tailAnchorY[c] = cy + Math.sin(ang) * xyR;
+      tailAnchorZ[c] = cz + zOff;
+    } else {
+      tailAnchorX[c] = Math.cos(ang) * outerBaseR;
+      tailAnchorY[c] = Math.sin(ang) * outerBaseR;
+      tailAnchorZ[c] = is3D ? Math.sin((c + 1) * 1.13) * outerBaseR * 0.55 : 0;
+    }
+  }
+
+  const seenInCluster = new Uint32Array(cCount);
 
   for (let i = 0; i < N; i++) {
     const d = Math.min(distances[i], 15);
@@ -803,16 +832,10 @@ function initializeClusterPositions(
       baseY = sectorY[slot];
       baseZ = sectorZ[slot];
       clusterSpread = slotRadius[slot];
-    } else if (bridgeCnt[i] > 0) {
-      baseX = bridgeX[i] / bridgeCnt[i];
-      baseY = bridgeY[i] / bridgeCnt[i];
-      baseZ = is3D ? bridgeZ[i] / bridgeCnt[i] : 0;
-      clusterSpread = 22 + Math.sqrt(cSize) * 3.0;
     } else {
-      const ang = goldenAngle * (c + 1);
-      baseX = Math.cos(ang) * outerBaseR;
-      baseY = Math.sin(ang) * outerBaseR;
-      baseZ = is3D ? Math.sin((c + 1) * 1.13) * outerBaseR * 0.55 : 0;
+      baseX = tailAnchorX[c];
+      baseY = tailAnchorY[c];
+      baseZ = tailAnchorZ[c];
       clusterSpread = Math.min(20 + Math.sqrt(cSize) * 3.0, 56);
     }
 
