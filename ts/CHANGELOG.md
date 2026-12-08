@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.1 - 2026-12-08
+
+- Refreshed bundled `data/socialGraph.bin` and `data/socialGraph.json` from the signed `v4.3.0` graph snapshot (`graphCompletedAt: 1796718597`, including NIP-56 `kind 1984` reports and bad-neighborhood bridge filtering).
+
 ## 4.3.0 - 2026-12-08
 
 - Add separate NIP-56 (`kind 1984`) report tracking and NIP-09 (`kind 5`) deletion support in Rust (`nostr-social-graph` 0.2.6) and TypeScript (`SocialGraph`):

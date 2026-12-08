@@ -18,10 +18,10 @@ chooses their own starting point and moderation rules.
 ## Quickstart
 
 Install a versioned archive from [GitHub Releases](https://github.com/mmalmi/nostr-social-graph/releases).
-This example pins **4.3.0**; choose and pin the release you intend to use.
+This example pins **4.3.1**; choose and pin the release you intend to use.
 
 ```sh
-npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.0/nostr-social-graph-4.3.0.tgz
+npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz
 ```
 
 ```ts
