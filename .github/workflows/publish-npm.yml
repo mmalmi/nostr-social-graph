@@ -1,0 +1,79 @@
+name: Publish npm package
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish new version directly to npm (false previews archive only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publishing
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      npm_config_ignore_scripts: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install verified release tools
+        run: bash scripts/setup-ts-release-tools.sh verify
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build TypeScript package and verify types
+        run: pnpm --filter nostr-social-graph build
+      - name: Verify committed bootstrap snapshot offline
+        run: pnpm --filter nostr-social-graph run snapshot:verify
+      - name: Run unit tests
+        run: pnpm --filter nostr-social-graph exec vitest run
+      - name: Pack and dry-run verify npm archive
+        run: node ts/scripts/publish-npm.mjs --dry-run
+      - name: Retain verified tool inventories
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: typescript-release-tools
+          path: ${{ runner.temp }}/nsg-ts-tools/*.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-packages
+          path: ts/dist-npm/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: verify
+    if: inputs.publish && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install verified publishing tools
+        run: bash scripts/setup-ts-release-tools.sh publish
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: npm-packages
+          path: ts/dist-npm/
+      - name: Publish verified archive using OIDC
+        env:
+          # npm reports the OIDC exchange failure reason only at verbose level.
+          NPM_CONFIG_LOGLEVEL: verbose
+        run: node ts/scripts/publish-npm.mjs --prepared
