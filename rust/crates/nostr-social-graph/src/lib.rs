@@ -24,6 +24,13 @@ pub use revision::*;
 mod rating;
 pub use rating::*;
 
+pub mod graph_builder;
+pub use graph_builder::{
+    DEFAULT_PPR_BFS_WARMUP_DISTANCE, DEFAULT_PPR_DAMPING, DEFAULT_PPR_MAX_ITERATIONS,
+    DEFAULT_PPR_MIN_RANK_RATIO, DEFAULT_PPR_TOLERANCE, GraphBuildOptions, GraphBuildProgress,
+    GraphBuildResult, GraphBuildStage, GraphBuilderMode,
+};
+
 pub mod ranking;
 
 mod storage;

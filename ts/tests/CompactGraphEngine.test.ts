@@ -340,4 +340,42 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(spilled.filter((c) => c.dir === 1)).toHaveLength(10);
     expect(spilled.filter((c) => c.dir === 2)).toHaveLength(90);
   });
+
+  it("reports monotonic subgraph and community progress and supports ppr/bfs visual builders", () => {
+    const expandedBytes = new Uint8Array(
+      fs.readFileSync(path.join(tsRoot, "examples/public/social-graph-expanded.bin"))
+    );
+    const g = CompactSocialGraph.fromBinary(DEFAULT_ROOT, expandedBytes);
+
+    const extProgress: Array<{ stage: string; progress: number }> = [];
+    const subPpr = g.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 5000, builder: "ppr" }, (p) => {
+      extProgress.push(p);
+    });
+    expect(subPpr.nodeCount).toBe(5000);
+    expect(extProgress.length).toBeGreaterThanOrEqual(2);
+    expect(extProgress[extProgress.length - 1]!.progress).toBe(1);
+    for (let i = 1; i < extProgress.length; i++) {
+      expect(extProgress[i]!.progress).toBeGreaterThanOrEqual(extProgress[i - 1]!.progress - 1e-9);
+    }
+
+    const commProgress: number[] = [];
+    const comm = detectCommunities(
+      subPpr.nodeCount,
+      subPpr.edges,
+      subPpr.edgeFlags,
+      subPpr.rootIndex,
+      1.12,
+      25,
+      (p) => commProgress.push(p)
+    );
+    expect(comm.clusterCount).toBeLessThanOrEqual(25);
+    expect(commProgress.length).toBeGreaterThanOrEqual(2);
+    expect(commProgress[commProgress.length - 1]).toBe(1);
+    for (let i = 1; i < commProgress.length; i++) {
+      expect(commProgress[i]!).toBeGreaterThanOrEqual(commProgress[i - 1]! - 1e-9);
+    }
+
+    const subBfs = g.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 5000, builder: "bfs" });
+    expect(subBfs.nodeCount).toBe(5000);
+  });
 });

@@ -164,8 +164,17 @@ pub fn allowed_pubkeys_from_graph(
     graph: &SocialGraph,
     max_distance: Option<u32>,
 ) -> BTreeSet<String> {
+    let options = nostr_social_graph::GraphBuildOptions {
+        max_distance,
+        policy: nostr_social_graph::PropagationPolicy {
+            overmute_threshold: DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+            ..nostr_social_graph::PropagationPolicy::default()
+        },
+        ..nostr_social_graph::GraphBuildOptions::ppr()
+    };
     graph
-        .non_overmuted_users_in_distance_order(max_distance, DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD)
+        .build_graph_users(&options, &[])
+        .users
         .into_iter()
         .collect()
 }

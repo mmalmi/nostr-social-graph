@@ -150,6 +150,8 @@
   let liveNoteDraft = $state("");
   let livePostError = $state<string | null>(null);
   let extracting = $state(false);
+  let extractProgress = $state(0);
+  let extractStage = $state("");
   let fps = $state(0);
   let hasSelection = $state(false);
   let spotlight = $state<SpotlightSummary | null>(null);
@@ -314,7 +316,11 @@
     worker.onmessage = (event: MessageEvent<LayoutWorkerOut>) => {
       const msg = event.data;
       if (msg.runId !== runId) return;
-      if (msg.type === "clusters") {
+      if (msg.type === "progress") {
+        const mapped = 0.4 + msg.progress * 0.59;
+        if (mapped > extractProgress) extractProgress = mapped;
+        if (msg.stage) extractStage = msg.stage;
+      } else if (msg.type === "clusters") {
         r.setClusters(
           msg.clusterIds,
           msg.clusterCount,
@@ -325,6 +331,8 @@
       } else if (msg.type === "positions") {
         r.updatePositions(msg.positions);
         extracting = false;
+        extractProgress = 1;
+        extractStage = "";
         if (pendingCenterPubKey && r.focusPubKey(pendingCenterPubKey)) {
           pendingCenterPubKey = null;
         }
@@ -913,17 +921,27 @@
       Boolean(renderer?.hasReadyLayout());
     if (!canTryPatch) {
       extracting = true;
+      extractProgress = 0.02;
+      extractStage = "Selecting nodes";
       hasSelection = false;
       spotlight = null;
     }
 
     const t0 = performance.now();
     graphClient
-      .extractVisualSubgraph({
-        maxDistance: maxDist,
-        nodeLimit: limit,
-        focusPubKey: untrack(() => selectedPubKey) || root,
-      })
+      .extractVisualSubgraph(
+        {
+          maxDistance: maxDist,
+          nodeLimit: limit,
+          focusPubKey: untrack(() => selectedPubKey) || root,
+        },
+        (stage, progress) => {
+          if (cancelled || myRunId !== runId || !extracting) return;
+          const mapped = progress * 0.4;
+          if (mapped > extractProgress) extractProgress = mapped;
+          if (stage) extractStage = stage;
+        }
+      )
       .then((payload) => {
         if (cancelled || myRunId !== runId) return;
         const extractMs = +(performance.now() - t0).toFixed(1);
@@ -1009,6 +1027,8 @@
 
         if (layoutWorker) {
           extracting = true;
+          if (extractProgress < 0.4) extractProgress = 0.4;
+          extractStage = "Finding communities";
           layoutWorker.postMessage(
             {
               type: "start",
@@ -1026,12 +1046,16 @@
           );
         } else {
           extracting = false;
+          extractProgress = 1;
+          extractStage = "";
         }
       })
       .catch((err) => {
         if (!cancelled) {
           console.error("Failed to extract visual subgraph:", err);
           extracting = false;
+          extractProgress = 0;
+          extractStage = "";
         }
       });
 
@@ -1397,11 +1421,40 @@
 
   <!-- Loading / subgraph building indicator -->
   {#if !ready || extracting}
+    {@const pct = Math.min(100, Math.max(0, Math.round(extractProgress * 100)))}
     <div class="absolute inset-0 z-20 flex items-center justify-center bg-[#090b13]/55 pointer-events-none">
-      <div class="flex items-center gap-2 px-3.5 py-2 rounded-full border glass-popover text-xs text-slate-200">
-        <span class="loading loading-spinner loading-xs text-violet-400"></span>
-        <span>{!ready ? "Loading graph…" : "Building subgraph…"}</span>
-      </div>
+      {#if !ready}
+        <div class="flex items-center gap-2 px-3.5 py-2 rounded-full border glass-popover text-xs text-slate-200">
+          <span class="loading loading-spinner loading-xs text-violet-400"></span>
+          <span>Loading graph…</span>
+        </div>
+      {:else}
+        <div
+          class="flex flex-col gap-1.5 px-4 py-2.5 rounded-2xl border glass-popover text-xs text-slate-200 min-w-[210px]"
+          role="progressbar"
+          aria-label="Building subgraph"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={pct}
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <span class="loading loading-spinner loading-xs text-violet-400"></span>
+              <span>Building subgraph…</span>
+            </div>
+            <span class="text-slate-400 tabular-nums font-medium">{pct}%</span>
+          </div>
+          <div class="h-1 w-full rounded-full bg-slate-800/90 overflow-hidden">
+            <div
+              class="h-full rounded-full bg-violet-400 transition-[width] duration-100"
+              style:width={`${Math.max(4, pct)}%`}
+            ></div>
+          </div>
+          {#if extractStage}
+            <div class="text-[11px] text-slate-400 truncate">{extractStage}</div>
+          {/if}
+        </div>
+      {/if}
     </div>
   {/if}
 

@@ -46,6 +46,12 @@ export type LayoutWorkerIn =
 
 export type LayoutWorkerOut =
   | {
+      type: "progress";
+      runId: number;
+      stage: string;
+      progress: number;
+    }
+  | {
       type: "clusters";
       runId: number;
       clusterIds: Uint16Array;
@@ -1244,11 +1250,31 @@ function clearLoop(): void {
   }
 }
 
+let lastProgressMs = 0;
+
+function emitLayoutProgress(stage: string, progress: number, force = false): void {
+  const now = performance.now();
+  if (!force && now - lastProgressMs < 32) return;
+  lastProgressMs = now;
+  const msg: LayoutWorkerOut = {
+    type: "progress",
+    runId,
+    stage,
+    progress: Math.max(0, Math.min(1, progress)),
+  };
+  self.postMessage(msg);
+}
+
 const PRESETTLE_NODE_THRESHOLD = 5_000;
 
-function preSettleTicks(maxTicks: number, minAlpha = 0.008): void {
+function preSettleTicks(
+  maxTicks: number,
+  minAlpha = 0.008,
+  onTick?: (completed: number, total: number) => void
+): void {
   for (let t = 0; t < maxTicks && alpha > minAlpha; t++) {
     stepPhysics();
+    onTick?.(t + 1, maxTicks);
   }
 }
 
@@ -1343,7 +1369,10 @@ function runFreshLayout(msg: {
   nodeWeight = new Float32Array(N);
 
   // Run Louvain community detection before seeding organic layout positions
-  const comm = detectCommunities(N, edges, edgeFlags, rootIdx, 1.12, maxClustersLimit);
+  emitLayoutProgress("Finding communities", 0.02, true);
+  const comm = detectCommunities(N, edges, edgeFlags, rootIdx, 1.12, maxClustersLimit, (p) => {
+    emitLayoutProgress("Finding communities", 0.02 + p * 0.4);
+  });
   clusterIds = comm.clusterIds;
   clusterCount = comm.clusterCount;
 
@@ -1373,6 +1402,7 @@ function runFreshLayout(msg: {
   lastRootShareIds = comm.rootClusterIds;
   lastRootShares = comm.rootClusterShares;
 
+  emitLayoutProgress("Arranging clusters", 0.45, true);
   initializeClusterPositions(
     msg.distances,
     msg.followerCounts,
@@ -1380,17 +1410,26 @@ function runFreshLayout(msg: {
     comm.rootClusterIds,
     comm.rootClusterShares
   );
+  emitLayoutProgress("Settling layout", 0.56, true);
   alpha = 1.0;
   lastEmitMs = 0;
   if (N > PRESETTLE_NODE_THRESHOLD) {
     // Large graphs: pre-settle offscreen inside the worker using O(N) grid repulsion
     // (~60ms at 25k, ~220ms at 100k, ~500ms at 370k) and deliver one clean settled frame with zero choppy stepping.
-    preSettleTicks(N > 150_000 ? 32 : N > 40_000 ? 55 : 65, 0.01);
+    preSettleTicks(N > 150_000 ? 32 : N > 40_000 ? 55 : 65, 0.01, (done, total) => {
+      emitLayoutProgress("Settling layout", 0.56 + 0.43 * (done / total));
+    });
     alpha = 0;
+    emitLayoutProgress("Settling layout", 1, true);
     emitPositions(true);
   } else {
     // Small/medium graphs: warm up 10 ticks so it starts organic, then settle at silky 60fps.
-    if (N > 1) preSettleTicks(10, 0.02);
+    if (N > 1) {
+      preSettleTicks(10, 0.02, (done, total) => {
+        emitLayoutProgress("Settling layout", 0.56 + 0.43 * (done / total));
+      });
+    }
+    emitLayoutProgress("Settling layout", 1, true);
     emitPositions(N <= 1 || alpha <= 0.006);
     if (!paused && N > 1 && alpha > 0.006) {
       timerId = setTimeout(loop, 8);

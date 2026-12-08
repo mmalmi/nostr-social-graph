@@ -1,6 +1,12 @@
 import {describe, expect, it} from 'vitest';
 import {SocialGraph} from '../src/SocialGraph';
-import {calculateRanking, createRankingSnapshot} from '../src/ranking';
+import {
+  buildGraphUsers,
+  calculateRanking,
+  crawlFrontierAtDistance,
+  createRankingSnapshot,
+  type GraphBuildProgress,
+} from '../src/ranking';
 const key = (n: number) => n.toString(16).padStart(64, '0');
 function graph(edges: number[][]) {
   const g = new SocialGraph(key(0));
@@ -125,5 +131,58 @@ describe('optional ranking', () => {
     expect(bounded.work).toBeLessThanOrEqual(10); expect(bounded.converged).toBe(false);
     expect(calculateRanking(snap,{maxIterations:1}).iterations).toBe(1);
     for (const damping of [0,1,NaN,Infinity]) expect(() => calculateRanking(snap,{damping})).toThrow('damping');
+  });
+
+  it('buildGraphUsers defaults to PPR, preserves bridge/overmute rules, and supports optional BFS + progress', () => {
+    const g = new SocialGraph(key(0));
+    const friends = Array.from({length: 20}, (_, i) => key(10 + i));
+    g.handleEvent({kind: 3, pubkey: key(0), created_at: 100, content: '', sig: '', tags: friends.map((p) => ['p', p])}, true);
+    const hop2 = Array.from({length: 200}, (_, i) => key(1000 + i));
+    g.handleEvent({kind: 3, pubkey: friends[0], created_at: 101, content: '', sig: '', tags: hop2.map((p) => ['p', p])}, true);
+
+    const organicH3 = key(2000), organicH4 = key(2001);
+    for (let i = 0; i < 5; i++) {
+      g.handleEvent({kind: 3, pubkey: hop2[i], created_at: 102, content: '', sig: '', tags: [['p', organicH3]]}, true);
+    }
+    g.handleEvent({kind: 3, pubkey: organicH3, created_at: 103, content: '', sig: '', tags: [['p', organicH4]]}, true);
+
+    const sybilFeeder = key(3000);
+    const h2Junk = Array.from({length: 1000}, (_, i) => key(3000 + i));
+    g.handleEvent({kind: 3, pubkey: hop2[199], created_at: 104, content: '', sig: '', tags: h2Junk.map((p) => ['p', p])}, true);
+    const sybilBots = Array.from({length: 1000}, (_, i) => key(5000 + i));
+    g.handleEvent({kind: 3, pubkey: sybilFeeder, created_at: 105, content: '', sig: '', tags: sybilBots.map((p) => ['p', p])}, true);
+
+    // Bad-neighborhood bridge at hop 1 following 10 root-muted spammers + bridgeChild
+    const spammers = Array.from({length: 10}, (_, i) => key(9000 + i));
+    const bridgeChild = key(9999);
+    g.handleEvent({kind: 10000, pubkey: key(0), created_at: 106, content: '', sig: '', tags: spammers.map((p) => ['p', p])}, true);
+    g.handleEvent({kind: 3, pubkey: friends[1], created_at: 107, content: '', sig: '', tags: [...spammers, bridgeChild].map((p) => ['p', p])}, true);
+
+    const progress: GraphBuildProgress[] = [];
+    const ppr = buildGraphUsers(g, {onProgress: (p) => progress.push(p)});
+    expect(ppr.mode).toBe('ppr');
+    expect(ppr.users).toContain(organicH3);
+    expect(ppr.users).toContain(organicH4);
+    expect(ppr.users).not.toContain(sybilBots[0]);
+    expect(ppr.users).not.toContain(spammers[0]);
+    expect(ppr.users).not.toContain(bridgeChild);
+    expect(ppr.filteredOutByPpr).toBeGreaterThanOrEqual(1000);
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress[progress.length - 1].progress).toBe(1);
+    for (let i = 1; i < progress.length; i++) {
+      expect(progress[i].progress).toBeGreaterThanOrEqual(progress[i - 1].progress - 1e-9);
+    }
+
+    const bfs = buildGraphUsers(g, {mode: 'bfs'});
+    expect(bfs.users).toContain(organicH4);
+    expect(bfs.users).toContain(sybilBots[0]);
+    expect(bfs.users).not.toContain(bridgeChild);
+
+    const frontier4 = crawlFrontierAtDistance(g, 4, {mode: 'ppr'});
+    expect(frontier4).toContain(organicH4);
+    expect(frontier4).not.toContain(sybilBots[0]);
+    const frontier1 = crawlFrontierAtDistance(g, 1, {mode: 'ppr'});
+    expect(frontier1).toContain(friends[0]);
+    expect(frontier1).not.toContain(friends[1]); // bad-neighborhood bridge not expanded
   });
 });

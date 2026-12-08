@@ -181,10 +181,11 @@ impl Forwarder {
     pub fn refresh_allowlist_if_dirty(
         &self,
         graph: &nostr_social_graph::SocialGraph,
+        options: &nostr_social_graph::GraphBuildOptions,
         extra_non_propagating: &[String],
     ) {
         if let Err(error) = refresh_dirty_allowlist(&self.allowlist_dirty, || {
-            refresh_allowlist(graph, extra_non_propagating)
+            refresh_allowlist(graph, options, extra_non_propagating)
         }) {
             let mut status = self.freshness.write().expect("freshness lock");
             status.forwarding_failures = status.forwarding_failures.saturating_add(1);
@@ -382,6 +383,7 @@ fn parse_free_bytes(output: &str) -> Option<u64> {
 
 pub(crate) fn refresh_allowlist(
     graph: &nostr_social_graph::SocialGraph,
+    options: &nostr_social_graph::GraphBuildOptions,
     extra_non_propagating: &[String],
 ) -> Result<()> {
     let Some(path) = std::env::var_os("GRAPH_FORWARD_ALLOWLIST_PATH").map(PathBuf::from) else {
@@ -389,14 +391,8 @@ pub(crate) fn refresh_allowlist(
     };
     let temporary = path.with_extension("tmp");
     let mut contents = graph
-        .non_overmuted_users_with_policy(
-            None,
-            nostr_social_graph::PropagationPolicy {
-                overmute_threshold: crate::relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
-                ..nostr_social_graph::PropagationPolicy::default()
-            },
-            extra_non_propagating,
-        )
+        .build_graph_users(options, extra_non_propagating)
+        .users
         .join("\n");
     contents.push('\n');
     std::fs::write(&temporary, contents)?;

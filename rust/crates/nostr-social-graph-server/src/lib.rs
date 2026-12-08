@@ -18,7 +18,10 @@ use nostr_sdk::{
     Alphabet, Client as NostrClient, Filter, Keys, Kind, PublicKey, RelayPoolNotification,
     SingleLetterTag, Timestamp, ToBech32,
 };
-use nostr_social_graph::{BinaryBudget, NostrEvent, PropagationPolicy, ReportState, SocialGraph};
+use nostr_social_graph::{
+    BinaryBudget, DEFAULT_PPR_BFS_WARMUP_DISTANCE, DEFAULT_PPR_DAMPING, DEFAULT_PPR_MIN_RANK_RATIO,
+    GraphBuildOptions, GraphBuilderMode, NostrEvent, PropagationPolicy, ReportState, SocialGraph,
+};
 use nostr_social_graph_hashtree::GraphCheckpoint;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -591,6 +594,7 @@ pub struct AppState {
     profile_index_path: Arc<PathBuf>,
     freshness: Arc<RwLock<GraphFreshness>>,
     churn: Arc<RwLock<FollowChurnTracker>>,
+    graph_build_options: GraphBuildOptions,
     mobile_snapshot: Arc<Mutex<BTreeMap<String, MobileSnapshot>>>,
 }
 
@@ -614,12 +618,29 @@ impl AppState {
         profile_index_path: impl AsRef<Path>,
         churn: Arc<RwLock<FollowChurnTracker>>,
     ) -> Self {
+        Self::new_shared_with_options(
+            graph,
+            profiles,
+            profile_index_path,
+            churn,
+            default_allowlist_build_options(),
+        )
+    }
+
+    pub fn new_shared_with_options(
+        graph: Arc<RwLock<SocialGraph>>,
+        profiles: Arc<RwLock<ProfileStore>>,
+        profile_index_path: impl AsRef<Path>,
+        churn: Arc<RwLock<FollowChurnTracker>>,
+        graph_build_options: GraphBuildOptions,
+    ) -> Self {
         Self {
             graph,
             profiles,
             profile_index_path: Arc::new(profile_index_path.as_ref().to_path_buf()),
             freshness: Arc::new(RwLock::new(GraphFreshness::default())),
             churn,
+            graph_build_options,
             mobile_snapshot: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -694,6 +715,10 @@ pub struct ServerConfig {
     pub profile_index_path: PathBuf,
     pub root: String,
     pub relay_urls: Vec<String>,
+    pub graph_builder: GraphBuilderMode,
+    pub ppr_damping: f64,
+    pub ppr_min_rank_ratio: f64,
+    pub ppr_bfs_warmup_distance: u32,
     pub crawl_distance: Option<u32>,
     pub report_crawl_distance: Option<u32>,
     pub profile_distance: Option<u32>,
@@ -704,7 +729,60 @@ pub struct ServerConfig {
     pub allow_origin: Option<String>,
 }
 
+fn default_allowlist_build_options() -> GraphBuildOptions {
+    GraphBuildOptions {
+        policy: PropagationPolicy {
+            overmute_threshold: relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+            ..PropagationPolicy::default()
+        },
+        ..GraphBuildOptions::ppr()
+    }
+}
+
+fn parse_graph_builder_mode(raw: Option<String>) -> GraphBuilderMode {
+    match raw {
+        Some(value) => match value.parse::<GraphBuilderMode>() {
+            Ok(mode) => mode,
+            Err(error) => {
+                warn!("invalid GRAPH_BUILDER value; falling back to ppr: {error}");
+                GraphBuilderMode::Ppr
+            }
+        },
+        None => GraphBuilderMode::Ppr,
+    }
+}
+
+fn parse_env_f64(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(default)
+}
+
+fn parse_env_u32(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(default)
+}
+
 impl ServerConfig {
+    pub fn graph_build_options(&self, max_distance: Option<u32>) -> GraphBuildOptions {
+        GraphBuildOptions {
+            mode: self.graph_builder,
+            max_distance,
+            policy: PropagationPolicy {
+                overmute_threshold: relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+                ..PropagationPolicy::default()
+            },
+            ppr_damping: self.ppr_damping,
+            ppr_min_rank_ratio: self.ppr_min_rank_ratio,
+            ppr_bfs_warmup_distance: self.ppr_bfs_warmup_distance,
+            ..GraphBuildOptions::ppr()
+        }
+    }
+
     pub fn from_env() -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let data_dir = std::env::var_os("DATA_DIR")
@@ -732,6 +810,17 @@ impl ServerConfig {
             root: std::env::var("SOCIAL_GRAPH_ROOT")
                 .unwrap_or_else(|_| DEFAULT_SOCIAL_GRAPH_ROOT.to_string()),
             relay_urls: parse_relay_urls(std::env::var("RELAY_URLS").ok()),
+            graph_builder: parse_graph_builder_mode(
+                std::env::var("GRAPH_BUILDER")
+                    .ok()
+                    .or_else(|| std::env::var("SOCIAL_GRAPH_BUILDER").ok()),
+            ),
+            ppr_damping: parse_env_f64("PPR_DAMPING", DEFAULT_PPR_DAMPING),
+            ppr_min_rank_ratio: parse_env_f64("PPR_MIN_RANK_RATIO", DEFAULT_PPR_MIN_RANK_RATIO),
+            ppr_bfs_warmup_distance: parse_env_u32(
+                "PPR_BFS_WARMUP_DISTANCE",
+                DEFAULT_PPR_BFS_WARMUP_DISTANCE,
+            ),
             crawl_distance: parse_optional_distance(
                 std::env::var("SOCIAL_GRAPH_CRAWL_DISTANCE")
                     .ok()
@@ -950,23 +1039,26 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     profiles.write_profile_index(&config.profile_index_path)?;
 
     info!(
-        "loaded graph with {} users, {} reports, {} high-churn bridges and {} profiles",
+        "loaded graph with {} users, {} reports, {} high-churn bridges and {} profiles (builder={})",
         graph.size().users,
         graph.report_count(),
         initial_churn_bridges.len(),
-        profiles.profile_count()
+        profiles.profile_count(),
+        config.graph_builder
     );
 
-    forwarding::refresh_allowlist(&graph, &initial_churn_bridges)?;
+    let initial_build_options = config.graph_build_options(None);
+    forwarding::refresh_allowlist(&graph, &initial_build_options, &initial_churn_bridges)?;
     trim_allocator();
     let graph = Arc::new(RwLock::new(graph));
     let churn = Arc::new(RwLock::new(churn_tracker));
     let profiles = Arc::new(RwLock::new(profiles));
-    let state = AppState::new_shared_with_churn(
+    let state = AppState::new_shared_with_options(
         Arc::clone(&graph),
         Arc::clone(&profiles),
         &config.profile_index_path,
         Arc::clone(&churn),
+        initial_build_options,
     );
 
     state
@@ -1018,6 +1110,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     let profile_client = client.clone();
     let profile_config = config.clone();
     let profile_graph = Arc::clone(&graph);
+    let profile_churn = Arc::clone(&churn);
     let profile_store = Arc::clone(&profiles);
     let profile_freshness = Arc::clone(&freshness);
     tokio::spawn(async move {
@@ -1025,6 +1118,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
             profile_client,
             profile_config,
             profile_graph,
+            profile_churn,
             profile_store,
             profile_freshness,
         )
@@ -1087,6 +1181,9 @@ struct SocialGraphQuery {
     max_distance: Option<u32>,
     #[serde(rename = "maxEdgesPerNode")]
     max_edges_per_node: Option<usize>,
+    builder: Option<String>,
+    #[serde(rename = "minRankRatio")]
+    min_rank_ratio: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1235,6 +1332,7 @@ async fn health(State(state): State<AppState>) -> Response {
             "mutes": stats.mutes,
             "reports": reports,
             "high_churn_bridges": high_churn_bridges,
+            "graph_builder": state.graph_build_options.mode.as_str(),
         })),
     )
         .into_response();
@@ -1405,18 +1503,14 @@ async fn social_graph_binary(
 
 fn allowlist_text(
     graph: &SocialGraph,
-    max_distance: Option<u32>,
+    options: &GraphBuildOptions,
     extra_non_propagating: &[String],
 ) -> String {
     let mut body = String::new();
-    for pubkey in graph.non_overmuted_users_with_policy(
-        max_distance,
-        PropagationPolicy {
-            overmute_threshold: relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
-            ..PropagationPolicy::default()
-        },
-        extra_non_propagating,
-    ) {
+    for pubkey in graph
+        .build_graph_users(options, extra_non_propagating)
+        .users
+    {
         body.push_str(&pubkey);
         body.push('\n');
     }
@@ -1427,13 +1521,31 @@ async fn allowlist(
     State(state): State<AppState>,
     Query(query): Query<SocialGraphQuery>,
 ) -> Response {
+    let mut options = state.graph_build_options;
+    options.max_distance = query.max_distance;
+    if let Some(builder) = query.builder.as_deref() {
+        match builder.parse::<GraphBuilderMode>() {
+            Ok(mode) => options.mode = mode,
+            Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+        }
+    }
+    if let Some(min_rank_ratio) = query.min_rank_ratio {
+        if !min_rank_ratio.is_finite() || min_rank_ratio < 0.0 {
+            return (
+                StatusCode::BAD_REQUEST,
+                "minRankRatio must be a non-negative finite number",
+            )
+                .into_response();
+        }
+        options.ppr_min_rank_ratio = min_rank_ratio;
+    }
     let churn_bridges = state
         .churn
         .read()
         .expect("churn lock poisoned")
         .high_churn_pubkeys(unix_timestamp());
     let graph = state.graph.read().expect("graph lock poisoned");
-    let body = allowlist_text(&graph, query.max_distance, &churn_bridges);
+    let body = allowlist_text(&graph, &options, &churn_bridges);
     let mut response = body.into_response();
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -1580,6 +1692,7 @@ async fn with_live_allowlist_maintenance<F: std::future::Future>(
     tick: &mut tokio::time::Interval,
     graph: &Arc<RwLock<SocialGraph>>,
     churn: &Arc<RwLock<FollowChurnTracker>>,
+    allowlist_options: &GraphBuildOptions,
     forwarder: Option<&Forwarder>,
 ) -> F::Output {
     tokio::pin!(future);
@@ -1594,6 +1707,7 @@ async fn with_live_allowlist_maintenance<F: std::future::Future>(
                         .high_churn_pubkeys(unix_timestamp());
                     forwarder.refresh_allowlist_if_dirty(
                         &graph.read().expect("graph lock"),
+                        allowlist_options,
                         &churn_bridges,
                     );
                 }
@@ -1640,6 +1754,7 @@ async fn sync_loop(
     freshness: Arc<RwLock<GraphFreshness>>,
     forwarder: Option<Forwarder>,
 ) -> Result<()> {
+    let allowlist_options = config.graph_build_options(None);
     let mut publisher = publisher::SnapshotPublisher::from_env().unwrap_or_else(|error| {
         error!("named snapshot publisher disabled: {error}");
         None
@@ -1656,6 +1771,7 @@ async fn sync_loop(
                 &mut maintenance,
                 &graph,
                 &churn,
+                &allowlist_options,
                 forwarder.as_ref(),
             )
             .await;
@@ -1693,6 +1809,7 @@ async fn sync_loop(
             &mut maintenance,
             &graph,
             &churn,
+            &allowlist_options,
             forwarder.as_ref(),
         )
         .await
@@ -1706,6 +1823,7 @@ async fn sync_loop(
                 &mut maintenance,
                 &graph,
                 &churn,
+                &allowlist_options,
                 Some(forwarder),
             )
             .await;
@@ -1743,7 +1861,12 @@ async fn sync_loop(
                 if let Some(bytes) =
                     persist_graph_checkpoint(&config, &mut checkpoint, &graph_guard, capture)?
                 {
-                    match publisher::GraphFiles::capture(&graph_guard, bytes, &churn_bridges) {
+                    match publisher::GraphFiles::capture(
+                        &graph_guard,
+                        bytes,
+                        &allowlist_options,
+                        &churn_bridges,
+                    ) {
                         Ok(files) => committed_bytes = Some(files),
                         Err(error) => warn!("could not capture named graph export: {error}"),
                     }
@@ -1751,7 +1874,7 @@ async fn sync_loop(
                 if let Err(error) = save_report_state(&config.data_dir, &graph_guard) {
                     warn!("could not persist report state sidecar: {error}");
                 }
-                forwarding::refresh_allowlist(&graph_guard, &churn_bridges)?;
+                forwarding::refresh_allowlist(&graph_guard, &allowlist_options, &churn_bridges)?;
             }
             if let Some(error) = graph_error {
                 return Err(error);
@@ -1830,6 +1953,7 @@ async fn sync_loop(
             &mut maintenance,
             &graph,
             &churn,
+            &allowlist_options,
             forwarder.as_ref(),
         )
         .await;
@@ -1840,6 +1964,7 @@ async fn sync_profile_loop(
     client: NostrClient,
     config: ServerConfig,
     graph: Arc<RwLock<SocialGraph>>,
+    churn: Arc<RwLock<FollowChurnTracker>>,
     profiles: Arc<RwLock<ProfileStore>>,
     freshness: Arc<RwLock<GraphFreshness>>,
 ) {
@@ -1856,6 +1981,7 @@ async fn sync_profile_loop(
             &client,
             &config,
             &graph,
+            &churn,
             &profiles,
             since,
             &covered_authors,
@@ -2016,6 +2142,7 @@ async fn sync_graph_once(
     forwarder: Option<&Forwarder>,
 ) -> Result<()> {
     let mut current_distance = 0u32;
+    let build_options = config.graph_build_options(None);
 
     loop {
         if config
@@ -2025,17 +2152,15 @@ async fn sync_graph_once(
             break;
         }
 
-        {
-            let churn_bridges = churn
-                .read()
-                .expect("churn lock")
-                .high_churn_pubkeys(unix_timestamp());
-            forwarding::refresh_allowlist(&graph.read().expect("graph lock"), &churn_bridges)?;
-        }
-        let authors = graph
+        let churn_bridges = churn
             .read()
-            .expect("graph lock poisoned")
-            .get_users_by_follow_distance(current_distance);
+            .expect("churn lock")
+            .high_churn_pubkeys(unix_timestamp());
+        let authors = {
+            let guard = graph.read().expect("graph lock poisoned");
+            forwarding::refresh_allowlist(&guard, &build_options, &churn_bridges)?;
+            guard.crawl_frontier_at_distance(current_distance, &build_options, &churn_bridges)
+        };
 
         if authors.is_empty() {
             let max_known_distance = graph
@@ -2053,6 +2178,12 @@ async fn sync_graph_once(
             current_distance = current_distance.saturating_add(1);
             continue;
         }
+        info!(
+            "crawling {} authors at distance {} via {} builder",
+            authors.len(),
+            current_distance,
+            config.graph_builder
+        );
 
         graph_crawl::fetch_distance(
             client,
@@ -2398,10 +2529,12 @@ fn handle_live_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_profiles_once(
     client: &NostrClient,
     config: &ServerConfig,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     profiles: &Arc<RwLock<ProfileStore>>,
     since: Option<u64>,
     covered_authors: &HashSet<String>,
@@ -2410,10 +2543,16 @@ async fn sync_profiles_once(
     if forwarding_needs_repair(freshness) {
         return Err(std::io::Error::other("profile crawl deferred for forwarding repair").into());
     }
+    let churn_bridges = churn
+        .read()
+        .expect("churn lock poisoned")
+        .high_churn_pubkeys(unix_timestamp());
+    let profile_options = config.graph_build_options(config.profile_distance);
     let mut authors = graph
         .read()
         .expect("graph lock poisoned")
-        .users_in_distance_order(config.profile_distance);
+        .build_graph_users(&profile_options, &churn_bridges)
+        .users;
     if let Some(limit) = config.profile_limit {
         authors.truncate(limit);
     }

@@ -44,7 +44,11 @@ class GraphWorkerClient {
   private nextId = 1;
   private pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (err: Error) => void }
+    {
+      resolve: (value: unknown) => void;
+      reject: (err: Error) => void;
+      onProgress?: (stage: string, progress: number) => void;
+    }
   >();
   private listeners = new Set<Listener>();
   private profileListeners = new Set<ProfileListener>();
@@ -127,6 +131,10 @@ class GraphWorkerClient {
         }
         this.currentStatus = msg.status;
         for (const fn of this.listeners) fn(msg.status);
+        return;
+      }
+      if ("type" in msg && msg.type === "progress") {
+        this.pending.get(msg.id)?.onProgress?.(msg.stage, msg.progress);
         return;
       }
       const entry = this.pending.get(msg.id);
@@ -390,12 +398,17 @@ class GraphWorkerClient {
     return undefined;
   }
 
-  private call<T>(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<T> {
+  private call<T>(
+    payload: Record<string, unknown>,
+    transfer?: Transferable[],
+    onProgress?: (stage: string, progress: number) => void
+  ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
+        onProgress,
       });
       this.worker.postMessage({ id, ...payload }, transfer ?? []);
     });
@@ -579,8 +592,15 @@ class GraphWorkerClient {
     return hits;
   }
 
-  async extractVisualSubgraph(options: VisualSubgraphOptions): Promise<VisualGraphPayload> {
-    const payload = await this.call<VisualGraphPayload>({ type: "extractVisualSubgraph", options });
+  async extractVisualSubgraph(
+    options: VisualSubgraphOptions,
+    onProgress?: (stage: string, progress: number) => void
+  ): Promise<VisualGraphPayload> {
+    const payload = await this.call<VisualGraphPayload>(
+      { type: "extractVisualSubgraph", options },
+      undefined,
+      onProgress
+    );
     const indexByPubKey = new Map<string, number>();
     const checked = payload.profileChecked;
     for (let i = 0; i < payload.pubKeys.length; i++) {

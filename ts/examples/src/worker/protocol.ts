@@ -5,8 +5,10 @@ import type {
   NostrListEvent,
   SpotlightConnectionItem,
   SpotlightConnectionsResult,
+  VisualGraphBuilderMode,
   VisualSubgraphData,
   VisualSubgraphOptions,
+  VisualSubgraphProgress,
 } from "./compactGraph";
 import type { ProfileEntry, SearchHit } from "./profileIndex";
 
@@ -155,6 +157,7 @@ export type WorkerRequest =
 
 export type WorkerResponse =
   | { type: "status"; status: GraphStatusSnapshot }
+  | { type: "progress"; id: number; stage: string; progress: number }
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: string };
 
@@ -167,5 +170,7 @@ export type {
   SearchHit,
   SpotlightConnectionItem,
   SpotlightConnectionsResult,
+  VisualGraphBuilderMode,
   VisualSubgraphOptions,
+  VisualSubgraphProgress,
 };

@@ -837,7 +837,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       case "extractVisualSubgraph": {
         if (profileInitPromise) await profileInitPromise;
-        const sub = graph.extractVisualSubgraph(req.options);
+        const postExtractProgress = (stage: string, progress: number) => {
+          self.postMessage({
+            type: "progress",
+            id: req.id,
+            stage,
+            progress: Math.max(0, Math.min(1, progress)),
+          });
+        };
+        const sub = graph.extractVisualSubgraph(req.options, ({ stage, progress }) => {
+          postExtractProgress(stage, progress * 0.88);
+        });
+        postExtractProgress("Loading profiles", 0.9);
         const names = new Array<string>(sub.nodeCount);
         const nip05s = new Array<string>(sub.nodeCount);
         const pictures = new Array<string | undefined>(sub.nodeCount);
@@ -853,6 +864,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             profileChecked[i] = 1;
           }
         }
+        postExtractProgress("Loading profiles", 1);
         const payload: VisualGraphPayload = {
           ...sub,
           names,

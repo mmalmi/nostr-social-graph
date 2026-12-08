@@ -128,6 +128,26 @@ function nextPow2(n: number): number {
   return p;
 }
 
+function gallopLowerBound(arr: Uint32Array, start: number, end: number, target: number): number {
+  if (start >= end || arr[start] >= target) return start;
+  let step = 1;
+  let prev = start;
+  let cur = start + 1;
+  while (cur < end && arr[cur] < target) {
+    prev = cur;
+    step <<= 1;
+    cur = start + step;
+  }
+  let lo = prev + 1;
+  let hi = cur < end ? cur : end - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
 function binarySearchRange(arr: Uint32Array, start: number, end: number, target: number): boolean {
   let lo = start;
   let hi = end - 1;
@@ -224,10 +244,22 @@ export interface SpotlightConnectionsResult {
   connections: SpotlightConnectionItem[];
 }
 
+export type VisualGraphBuilderMode = "ppr" | "bfs";
+
+export interface VisualSubgraphProgress {
+  stage: string;
+  /** Normalized progress within subgraph extraction (`0..1`). */
+  progress: number;
+}
+
+export type SubgraphProgressCallback = (progress: VisualSubgraphProgress) => void;
+
 export interface VisualSubgraphOptions {
   maxDistance: number;
   nodeLimit: number;
   focusPubKey?: string;
+  /** Node-ranking builder strategy (`"ppr"` default, `"bfs"` optional). */
+  builder?: VisualGraphBuilderMode;
 }
 
 /**
@@ -314,7 +346,11 @@ export class CompactSocialGraph {
   private rootFollowBits: Uint32Array = new Uint32Array(0);
   private rootMuteBits: Uint32Array = new Uint32Array(0);
   private overmutedBits: Uint32Array = new Uint32Array(0);
+  private nonPropBits: Uint32Array = new Uint32Array(0);
   private overmutedIds: number[] = [];
+  private cachedOvermutedPubKeys: string[] | null = null;
+  private cachedMutualFriendCounts: Uint16Array | null = null;
+  private cachedPprScores: { scores: Float32Array; directSeed: number } | null = null;
   private visibleDistances: Int32Array = new Int32Array(0);
   private visibleBfsOrder: Uint32Array = new Uint32Array(0);
   private visibleDistanceOffsets: Uint32Array = new Uint32Array(1);
@@ -1099,7 +1135,11 @@ export class CompactSocialGraph {
     }
 
     this.overmutedBits = bits;
+    this.nonPropBits = nonPropBits;
     this.overmutedIds = overmutedIds;
+    this.cachedOvermutedPubKeys = null;
+    this.cachedMutualFriendCounts = null;
+    this.cachedPprScores = null;
     this.visibleDistances = visDistances;
     this.visibleBfsOrder = visQueue;
     this.visibleDistanceOffsets = Uint32Array.from(visOffsets);
@@ -1152,6 +1192,8 @@ export class CompactSocialGraph {
     const next = Boolean(include);
     if (this.includeOvermuted === next) return false;
     this.includeOvermuted = next;
+    this.cachedMutualFriendCounts = null;
+    this.cachedPprScores = null;
     return true;
   }
 
@@ -1160,11 +1202,264 @@ export class CompactSocialGraph {
   }
 
   getOvermutedPubKeys(): string[] {
-    const out = new Array<string>(this.overmutedIds.length);
-    for (let i = 0; i < this.overmutedIds.length; i++) {
-      out[i] = this.strOf(this.overmutedIds[i]);
+    if (this.cachedOvermutedPubKeys !== null) {
+      return this.cachedOvermutedPubKeys;
     }
+    const len = this.overmutedIds.length;
+    const out = new Array<string>(len);
+    const baseN = this.baseNodeCount;
+    const isPubkey = this.isPubkey;
+    const pubkeyBytes = this.pubkeyBytes;
+    if (ASCII_DECODER !== null && len >= 64) {
+      const hexAsciiBytes = new Uint8Array(len * 64);
+      const hexAscii16 = new Uint16Array(hexAsciiBytes.buffer);
+      const batchIndices = new Int32Array(len);
+      let batchCount = 0;
+      for (let i = 0; i < len; i++) {
+        const gid = this.overmutedIds[i];
+        if (gid < baseN && isPubkey[gid] === 1) {
+          const src = gid * 32;
+          const dst = batchCount * 32;
+          for (let j = 0; j < 32; j++) {
+            hexAscii16[dst + j] = BYTE_HEX_U16[pubkeyBytes[src + j]];
+          }
+          batchIndices[batchCount++] = i;
+        } else {
+          out[i] = this.strOf(gid);
+        }
+      }
+      if (batchCount > 0) {
+        const joined = ASCII_DECODER.decode(hexAsciiBytes.subarray(0, batchCount * 64));
+        for (let k = 0; k < batchCount; k++) {
+          const off = k * 64;
+          out[batchIndices[k]] = joined.slice(off, off + 64);
+        }
+      }
+    } else {
+      for (let i = 0; i < len; i++) {
+        out[i] = this.strOf(this.overmutedIds[i]);
+      }
+    }
+    this.cachedOvermutedPubKeys = out;
     return out;
+  }
+
+  /**
+   * Compute exact followedByFriendsCount for every node in a single ~1ms forward pass
+   * over root's visible direct follows, cached until the next graph/root mutation.
+   */
+  private getCachedMutualFriendCounts(): Uint16Array {
+    if (this.cachedMutualFriendCounts !== null) {
+      return this.cachedMutualFriendCounts;
+    }
+    const total = this.totalNodeCount;
+    const counts = new Uint16Array(total);
+    const baseN = this.baseNodeCount;
+    const followOffsets = this.followOffsets;
+    const followTargets = this.followTargets;
+    const hasFollowOverlay = this.followOverlay.size > 0;
+    const includeOvermuted = this.includeOvermuted;
+    const overmutedBits = this.overmutedBits;
+    const overmutedBitsLen = overmutedBits.length;
+    const rootId = this.rootId;
+
+    const visitFriend = (friendId: number) => {
+      if (
+        !includeOvermuted &&
+        friendId !== rootId &&
+        (friendId >>> 5) < overmutedBitsLen &&
+        ((overmutedBits[friendId >>> 5] >>> (friendId & 31)) & 1) === 1
+      ) {
+        return;
+      }
+      if (hasFollowOverlay) {
+        const over = this.followOverlay.get(friendId);
+        if (over !== undefined) {
+          for (let k = 0; k < over.length; k++) {
+            const v = over[k];
+            if (counts[v] < 65535) counts[v]++;
+          }
+          return;
+        }
+      }
+      if (friendId < baseN) {
+        const fs = followOffsets[friendId];
+        const fe = followOffsets[friendId + 1];
+        for (let p = fs; p < fe; p++) {
+          const v = followTargets[p];
+          if (counts[v] < 65535) counts[v]++;
+        }
+      }
+    };
+    this.forEachFollowedId(rootId, visitFriend);
+    this.cachedMutualFriendCounts = counts;
+    return counts;
+  }
+
+  /**
+   * Personalized PageRank directly over the flat CSR arrays, respecting overmuted
+   * exclusions and non-propagating bad-neighborhood bridges. Cached per (root, version).
+   */
+  computePageRankScores(
+    onProgress?: (fraction: number) => void
+  ): { scores: Float32Array; directSeed: number } {
+    if (this.cachedPprScores !== null) {
+      onProgress?.(1);
+      return this.cachedPprScores;
+    }
+    const total = this.totalNodeCount;
+    const rootId = this.rootId;
+    const activeOrder = this.activeBfsOrder();
+    const activeCount = this.includeOvermuted ? this.reachableCount : this.visibleReachableCount;
+    if (activeCount <= 1 || rootId < 0 || rootId >= total) {
+      const empty = { scores: new Float32Array(total), directSeed: 0 };
+      if (rootId >= 0 && rootId < total) empty.scores[rootId] = 1;
+      this.cachedPprScores = empty;
+      onProgress?.(1);
+      return empty;
+    }
+
+    const baseN = this.baseNodeCount;
+    const followOffsets = this.followOffsets;
+    const followTargets = this.followTargets;
+    const hasOverlay = this.followOverlay.size > 0;
+    const includeOvermuted = this.includeOvermuted;
+    const overmutedBits = this.overmutedBits;
+    const overmutedBitsLen = overmutedBits.length;
+    const nonPropBits = this.nonPropBits;
+    const nonPropBitsLen = nonPropBits.length;
+    const damping = 0.5;
+    const restart = 1 - damping;
+    const tolerance = 1e-7;
+    const maxIterations = 24;
+
+    const scales = new Float64Array(total);
+    let rootCleanOutDeg = 0;
+
+    for (let k = 0; k < activeCount; k++) {
+      const u = activeOrder[k];
+      if (
+        !includeOvermuted &&
+        u !== rootId &&
+        (u >>> 5) < nonPropBitsLen &&
+        ((nonPropBits[u >>> 5] >>> (u & 31)) & 1) === 1
+      ) {
+        continue;
+      }
+      let deg = 0;
+      const over = hasOverlay ? this.followOverlay.get(u) : undefined;
+      if (over !== undefined) {
+        if (includeOvermuted) {
+          deg = over.length;
+        } else {
+          for (let j = 0; j < over.length; j++) {
+            const v = over[j];
+            if (v === u) continue;
+            if (v !== rootId && (v >>> 5) < overmutedBitsLen && ((overmutedBits[v >>> 5] >>> (v & 31)) & 1) === 1) {
+              continue;
+            }
+            deg++;
+          }
+        }
+      } else if (u < baseN) {
+        const s = followOffsets[u];
+        const e = followOffsets[u + 1];
+        if (includeOvermuted) {
+          deg = e - s;
+        } else {
+          for (let p = s; p < e; p++) {
+            const v = followTargets[p];
+            if (v === u) continue;
+            if (v !== rootId && (v >>> 5) < overmutedBitsLen && ((overmutedBits[v >>> 5] >>> (v & 31)) & 1) === 1) {
+              continue;
+            }
+            deg++;
+          }
+        }
+      }
+      if (u === rootId) rootCleanOutDeg = deg;
+      if (deg > 0) scales[u] = damping / deg;
+    }
+
+    let cur = new Float64Array(total);
+    let nxt = new Float64Array(total);
+    cur[rootId] = 1;
+
+    let iterations = 0;
+    let residual = Infinity;
+    let lastReportMs = performance.now();
+    while (iterations < maxIterations && residual > tolerance) {
+      let danglingSum = 0;
+      for (let k = 0; k < activeCount; k++) {
+        const u = activeOrder[k];
+        const val = cur[u];
+        if (val === 0) continue;
+        const sc = scales[u];
+        if (sc === 0) {
+          danglingSum += val;
+          continue;
+        }
+        const contrib = val * sc;
+        const over = hasOverlay ? this.followOverlay.get(u) : undefined;
+        if (over !== undefined) {
+          for (let j = 0; j < over.length; j++) {
+            const v = over[j];
+            if (v === u) continue;
+            if (!includeOvermuted && v !== rootId && (v >>> 5) < overmutedBitsLen && ((overmutedBits[v >>> 5] >>> (v & 31)) & 1) === 1) {
+              continue;
+            }
+            nxt[v] += contrib;
+          }
+        } else if (u < baseN) {
+          const s = followOffsets[u];
+          const e = followOffsets[u + 1];
+          if (includeOvermuted) {
+            for (let p = s; p < e; p++) {
+              nxt[followTargets[p]] += contrib;
+            }
+          } else {
+            for (let p = s; p < e; p++) {
+              const v = followTargets[p];
+              if (v === u) continue;
+              if (v !== rootId && (v >>> 5) < overmutedBitsLen && ((overmutedBits[v >>> 5] >>> (v & 31)) & 1) === 1) {
+                continue;
+              }
+              nxt[v] += contrib;
+            }
+          }
+        }
+      }
+      nxt[rootId] += restart + damping * danglingSum;
+      residual = 0;
+      for (let k = 0; k < activeCount; k++) {
+        const u = activeOrder[k];
+        const diff = nxt[u] - cur[u];
+        residual += diff < 0 ? -diff : diff;
+        cur[u] = 0;
+      }
+      const tmp = cur;
+      cur = nxt;
+      nxt = tmp;
+      iterations++;
+      if (onProgress) {
+        const now = performance.now();
+        if (now - lastReportMs >= 30 || iterations === maxIterations || residual <= tolerance) {
+          lastReportMs = now;
+          onProgress(Math.min(1, iterations / Math.max(iterations, 16)));
+        }
+      }
+    }
+
+    const scores = new Float32Array(total);
+    for (let k = 0; k < activeCount; k++) {
+      const u = activeOrder[k];
+      scores[u] = cur[u];
+    }
+    const directSeed = rootCleanOutDeg > 0 ? (restart * damping) / rootCleanOutDeg : 0;
+    const result = { scores, directSeed };
+    this.cachedPprScores = result;
+    onProgress?.(1);
+    return result;
   }
 
   visibleFollowingCountById(id: number): number {
@@ -2067,7 +2362,10 @@ export class CompactSocialGraph {
    * Selects the root, optional focus user, and highest-importance nodes across each
    * requested degree of separation rather than arbitrary first-N UIDs.
    */
-  extractVisualSubgraph(options: VisualSubgraphOptions): VisualSubgraphData {
+  extractVisualSubgraph(
+    options: VisualSubgraphOptions,
+    onProgress?: SubgraphProgressCallback
+  ): VisualSubgraphData {
     const totalNodes = this.totalNodeCount;
     const activeMaxDist = this.activeMaxDistance();
     const activeDistArr = this.activeDistances();
@@ -2080,6 +2378,17 @@ export class CompactSocialGraph {
         ? Math.max(1, totalNodes)
         : Math.max(10, Math.min(requestedLimit, Math.max(1, totalNodes)));
     const focusGraphId = options.focusPubKey ? this.idOf(options.focusPubKey) : -1;
+    const usePprBuilder = options.builder !== "bfs";
+    let lastProgressMs = 0;
+    const reportProgress = (stage: string, progress: number, force = false) => {
+      if (!onProgress) return;
+      const now = performance.now();
+      if (force || now - lastProgressMs >= 30) {
+        lastProgressMs = now;
+        onProgress({ stage, progress: Math.max(0, Math.min(1, progress)) });
+      }
+    };
+    reportProgress("Selecting nodes", 0.02, true);
 
     const baseN = this.baseNodeCount;
     const followOffsets = this.followOffsets;
@@ -2205,6 +2514,26 @@ export class CompactSocialGraph {
 
     // Score & pick top non-overmuted nodes at each distance without sorting the entire bucket.
     const bfsOrder = activeOrder;
+    const mutualCountsAll = this.getCachedMutualFriendCounts();
+    let needsDeepRanking = false;
+    for (let d = 2; d <= maxDist; d++) {
+      const want = quotaPerDist[d - 1];
+      if (want > 0 && d <= activeMaxDist && activeOffsets[d + 1] - activeOffsets[d] > want) {
+        needsDeepRanking = true;
+        break;
+      }
+    }
+    const pprData =
+      usePprBuilder && needsDeepRanking
+        ? this.computePageRankScores((frac) =>
+            reportProgress("Ranking graph", 0.04 + frac * 0.24)
+          )
+        : null;
+    const pprScores = pprData?.scores ?? null;
+    const pprInvSeed =
+      pprData && pprData.directSeed > 0 ? 1 / pprData.directSeed : 0;
+
+    reportProgress("Selecting nodes", pprData ? 0.3 : 0.12, true);
     for (let d = 1; d <= maxDist; d++) {
       const want = quotaPerDist[d - 1];
       if (want <= 0 || d > activeMaxDist) continue;
@@ -2229,27 +2558,29 @@ export class CompactSocialGraph {
           !hasFollowerDeltas && gid < baseN
             ? followerOffsets[gid + 1] - followerOffsets[gid]
             : this.followerCountById(gid);
-        let s = Math.log1p(followers) * 2.5;
+        let s: number;
         if (d === 1) {
+          s = Math.log1p(followers) * 2.5;
           if (isFollowingFast(gid, rootId)) s += 6;
           const following =
             !hasFollowOverlay && gid < baseN
               ? followOffsets[gid + 1] - followOffsets[gid]
               : this.followingCountById(gid);
           s += Math.log1p(following) * 0.4;
-        } else if (d === 2 && gid < baseN) {
-          let mutual = 0;
-          const fs = followerOffsets[gid];
-          const fe = followerOffsets[gid + 1];
-          const span = fe - fs;
-          const step = span > 400 ? Math.ceil(span / 400) : 1;
-          for (let p = fs; p < fe; p += step) {
-            const f = followerSources[p];
-            if (f < maxLen && ((rootBits[f >>> 5] >>> (f & 31)) & 1) === 1 && !isHiddenFast(f)) {
-              mutual += step;
-            }
+        } else if (pprScores !== null && pprInvSeed > 0) {
+          // Personalized PageRank score resists Sybil follow-rings while favoring strong WoT support.
+          const relRank = pprScores[gid] * pprInvSeed;
+          s = Math.log10(relRank + 1e-12) * 3.5 + Math.log1p(followers) * 0.35;
+          if (d === 2) {
+            const mutual = gid < mutualCountsAll.length ? mutualCountsAll[gid] : 0;
+            if (mutual > 0) s += Math.log1p(mutual) * 2.5;
           }
-          s += Math.log1p(mutual) * 5.0;
+        } else {
+          s = Math.log1p(followers) * 2.5;
+          if (d === 2) {
+            const mutual = gid < mutualCountsAll.length ? mutualCountsAll[gid] : 0;
+            if (mutual > 0) s += Math.log1p(mutual) * 5.0;
+          }
         }
         candidates[candCount] = gid;
         scores[candCount] = s;
@@ -2373,30 +2704,13 @@ export class CompactSocialGraph {
       }
     }
 
-    // Compute exact followedByFriendsCount for ALL selected nodes in one single fast pass
-    // over root's visible direct follows using flat Int32Array lookups.
-    const markFriendsFollows = (friendId: number) => {
-      if (isHiddenFast(friendId)) return;
-      if (hasFollowOverlay) {
-        const over = this.followOverlay.get(friendId);
-        if (over !== undefined) {
-          for (let k = 0; k < over.length; k++) {
-            const idx = selectedIdx[over[k]];
-            if (idx > 0) mutualFriendCounts[idx]++;
-          }
-          return;
-        }
-      }
-      if (friendId < baseN) {
-        const fs = followOffsets[friendId];
-        const fe = followOffsets[friendId + 1];
-        for (let p = fs; p < fe; p++) {
-          const idx = selectedIdx[followTargets[p]];
-          if (idx > 0) mutualFriendCounts[idx]++;
-        }
-      }
-    };
-    this.forEachFollowedId(rootId, markFriendsFollows);
+    // Copy exact followedByFriendsCount from cached 1ms forward pass over root's direct follows.
+    const mutualLen = mutualCountsAll.length;
+    for (let i = 1; i < nodeCount; i++) {
+      const gid = selectedIds[i];
+      if (gid < mutualLen) mutualFriendCounts[i] = mutualCountsAll[gid];
+    }
+    reportProgress("Building edges", 0.42, true);
 
     // Extract visual edges with an adaptive per-node cap so small and huge (25k–1M+) graphs
     // stay connected and render crisp structure without starving spanning edges or creating a hairball.
@@ -2487,7 +2801,11 @@ export class CompactSocialGraph {
     const topScore = new Float32Array(perNodeEdgeCap);
 
     // Pass 1: root's edges + spanning parent edges + prioritized mutual/peer community edges.
+    const edgeProgressStride = Math.max(1024, nodeCount >> 4);
     for (let i = 0; i < nodeCount && edgeCount < maxTotalEdges; i++) {
+      if (onProgress && i > 0 && (i & 1023) === 0 && i % edgeProgressStride === 0) {
+        reportProgress("Building edges", 0.42 + 0.46 * (i / nodeCount));
+      }
       const uGid = selectedIds[i];
       const uDist = distances[i];
 
@@ -2576,7 +2894,9 @@ export class CompactSocialGraph {
             const spec = specificity[vIdx];
             if (!isSpanning && topCount === cap && 100 + spec <= cutoff) continue;
 
-            while (rp < re && followerSources[rp] < vGid) rp++;
+            if (rp < re && followerSources[rp] < vGid) {
+              rp = gallopLowerBound(followerSources, rp, re, vGid);
+            }
             const isMutual = rp < re && followerSources[rp] === vGid;
             if (isSpanning) {
               emitEdge(i, vIdx, uDist, isMutual);
@@ -2697,6 +3017,7 @@ export class CompactSocialGraph {
     }
 
     this.lastVisualSelectedIdx = selectedIdx;
+    reportProgress("Building edges", 1, true);
 
     return {
       nodeCount,

@@ -554,4 +554,109 @@ async fn allowlist_mobile_and_healthz_reflect_reports_and_high_churn_bridges() {
             .unwrap();
     assert_eq!(health_json["reports"], 1);
     assert_eq!(health_json["high_churn_bridges"], 1);
+    assert_eq!(health_json["graph_builder"], "ppr");
+}
+
+#[tokio::test]
+async fn allowlist_defaults_to_ppr_and_allows_optional_bfs_builder() {
+    let tempdir = TempDir::new().unwrap();
+    let profile_data_path = tempdir.path().join("profileData.large.json");
+    let profile_index_path = tempdir.path().join("profileIndex.json");
+    fs::write(&profile_data_path, b"[]").unwrap();
+    fs::write(&profile_index_path, br#"{"version":1}"#).unwrap();
+
+    let pk = |n: u64| format!("{n:064x}");
+    let mut graph = SocialGraph::new(ADAM);
+    let friends: Vec<String> = (10..30).map(pk).collect();
+    let friend_refs: Vec<&str> = friends.iter().map(String::as_str).collect();
+    graph.handle_event(&event(ADAM, 3, 1_000, friend_refs), true, 1.0);
+
+    let hop2: Vec<String> = (1_000..1_200).map(pk).collect();
+    let hop2_refs: Vec<&str> = hop2.iter().map(String::as_str).collect();
+    graph.handle_event(&event(&friends[0], 3, 1_010, hop2_refs), true, 1.0);
+
+    let organic_h3 = pk(2_000);
+    let organic_h4 = pk(2_001);
+    for h2 in &hop2[..5] {
+        graph.handle_event(&event(h2, 3, 1_020, vec![organic_h3.as_str()]), true, 1.0);
+    }
+    graph.handle_event(
+        &event(&organic_h3, 3, 1_030, vec![organic_h4.as_str()]),
+        true,
+        1.0,
+    );
+
+    let sybil_feeder = pk(3_000);
+    let mut junk: Vec<String> = (3_000..4_000).map(pk).collect();
+    junk[0] = sybil_feeder.clone();
+    let junk_refs: Vec<&str> = junk.iter().map(String::as_str).collect();
+    graph.handle_event(&event(&hop2[199], 3, 1_040, junk_refs), true, 1.0);
+
+    let sybil_bots: Vec<String> = (5_000..6_000).map(pk).collect();
+    let bot_refs: Vec<&str> = sybil_bots.iter().map(String::as_str).collect();
+    graph.handle_event(&event(&sybil_feeder, 3, 1_050, bot_refs), true, 1.0);
+
+    let profiles = ProfileStore::load_or_default(&profile_data_path).unwrap();
+    let app = build_router(AppState::for_tests(graph, profiles, profile_index_path));
+
+    let ppr_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/allowlist")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ppr_resp.status(), StatusCode::OK);
+    let ppr_text = String::from_utf8(
+        ppr_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let ppr_set: std::collections::HashSet<&str> = ppr_text.lines().collect();
+    assert!(ppr_set.contains(organic_h4.as_str()));
+    assert!(!ppr_set.contains(sybil_bots[0].as_str()));
+
+    let bfs_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/allowlist?builder=bfs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bfs_resp.status(), StatusCode::OK);
+    let bfs_text = String::from_utf8(
+        bfs_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let bfs_set: std::collections::HashSet<&str> = bfs_text.lines().collect();
+    assert!(bfs_set.contains(organic_h4.as_str()));
+    assert!(bfs_set.contains(sybil_bots[0].as_str()));
+
+    let bad_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/allowlist?builder=invalid")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
 }

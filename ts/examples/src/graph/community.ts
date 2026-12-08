@@ -82,10 +82,12 @@ export function detectCommunities(
   edgeFlags: Uint8Array,
   rootIndex: number,
   resolution = 1.12,
-  maxClusters = 0
+  maxClusters = 0,
+  onProgress?: (progress: number) => void
 ): CommunityResult {
   const clusterIds = new Uint16Array(nodeCount);
   if (nodeCount <= 1) {
+    onProgress?.(1);
     return {
       clusterIds,
       clusterCount: nodeCount > 0 ? 1 : 0,
@@ -161,6 +163,7 @@ export function detectCommunities(
   for (let i = 0; i < nodeCount; i++) nodeToCur[i] = i;
 
   const invTwoM = 1 / twoM;
+  onProgress?.(0.08);
   for (let level = 0; level < 4; level++) {
     const cOf = new Int32Array(curN);
     const sigmaTot = new Float64Array(curN);
@@ -214,6 +217,7 @@ export function detectCommunities(
       if (moved === 0) break;
     }
 
+    onProgress?.(0.15 + ((level + 1) / 4) * 0.55);
     if (!anyMoved) break;
 
     const remap = new Int32Array(curN).fill(-1);
@@ -228,38 +232,73 @@ export function detectCommunities(
     }
     if (nextC >= curN) break;
 
-    // Coarsen communities into super-nodes for next Louvain level
-    const superMaps = Array.from({ length: nextC }, () => new Map<number, number>());
+    // Zero-GC flat CSR coarsening into super-nodes for next Louvain level
+    // (eliminates allocating tens of thousands of JS Map instances on 100k+ graphs).
     const nextK = new Float64Array(nextC);
+    const rawCounts = new Uint32Array(nextC);
+    let totalInter = 0;
     for (let i = 0; i < curN; i++) {
       const ci = cOf[i];
       nextK[ci] += curK[i];
       const s = curStart[i];
       const end = curStart[i + 1];
+      let cCount = 0;
+      for (let p = s; p < end; p++) {
+        if (cOf[curNbr[p]] !== ci) cCount++;
+      }
+      rawCounts[ci] += cCount;
+      totalInter += cCount;
+    }
+
+    const rawStart = new Uint32Array(nextC + 1);
+    for (let c = 0; c < nextC; c++) rawStart[c + 1] = rawStart[c] + rawCounts[c];
+    const rawDst = new Uint32Array(totalInter);
+    const rawW = new Float32Array(totalInter);
+    const rawCur = rawStart.slice();
+    for (let i = 0; i < curN; i++) {
+      const ci = cOf[i];
+      const s = curStart[i];
+      const end = curStart[i + 1];
+      let write = rawCur[ci];
       for (let p = s; p < end; p++) {
         const cj = cOf[curNbr[p]];
         if (ci === cj) continue;
-        superMaps[ci].set(cj, (superMaps[ci].get(cj) ?? 0) + curW[p]);
+        rawDst[write] = cj;
+        rawW[write] = curW[p];
+        write++;
       }
+      rawCur[ci] = write;
     }
 
+    const accW = new Float64Array(nextC);
+    const accTouched = new Int32Array(nextC);
     const nextStart = new Uint32Array(nextC + 1);
-    for (let c = 0; c < nextC; c++) nextStart[c + 1] = nextStart[c] + superMaps[c].size;
-    const nextNbr = new Uint32Array(nextStart[nextC]);
-    const nextW = new Float32Array(nextStart[nextC]);
-    let pos = 0;
+    const nextNbrTmp = new Uint32Array(totalInter);
+    const nextWTmp = new Float32Array(totalInter);
+    let outPos = 0;
     for (let c = 0; c < nextC; c++) {
-      for (const [cj, w] of superMaps[c]) {
-        nextNbr[pos] = cj;
-        nextW[pos] = w;
-        pos++;
+      const rs = rawStart[c];
+      const re = rawStart[c + 1];
+      let tLen = 0;
+      for (let p = rs; p < re; p++) {
+        const cj = rawDst[p];
+        if (accW[cj] === 0) accTouched[tLen++] = cj;
+        accW[cj] += rawW[p];
       }
+      for (let t = 0; t < tLen; t++) {
+        const cj = accTouched[t];
+        nextNbrTmp[outPos] = cj;
+        nextWTmp[outPos] = accW[cj];
+        accW[cj] = 0;
+        outPos++;
+      }
+      nextStart[c + 1] = outPos;
     }
 
     curN = nextC;
     curStart = nextStart;
-    curNbr = nextNbr;
-    curW = nextW;
+    curNbr = outPos === totalInter ? nextNbrTmp : nextNbrTmp.subarray(0, outPos);
+    curW = outPos === totalInter ? nextWTmp : nextWTmp.subarray(0, outPos);
     curK = nextK;
   }
 
@@ -268,6 +307,7 @@ export function detectCommunities(
   for (let c = 0; c < curN; c++) mergeTarget[c] = c;
 
   if (maxClusters > 0 && curN > maxClusters) {
+    onProgress?.(0.75);
     const rawCounts = new Int32Array(curN);
     for (let i = 0; i < nodeCount; i++) {
       if (i === rootIndex) continue;
@@ -280,46 +320,83 @@ export function detectCommunities(
     }
     candidates.sort((a, b) => rawCounts[b] - rawCounts[a] || a - b);
     const keepCount = Math.min(maxClusters, candidates.length);
-    const isMajor = new Uint8Array(curN);
-    for (let k = 0; k < keepCount; k++) isMajor[candidates[k]] = 1;
+    const majorSlot = new Int32Array(curN).fill(-1);
+    for (let k = 0; k < keepCount; k++) majorSlot[candidates[k]] = k;
+
+    // Group non-major nodes by their Louvain cluster once in flat CSR so multi-hop consolidation
+    // runs with zero JS Map allocations.
+    const minorCounts = new Uint32Array(curN);
+    let totalMinorNodes = 0;
+    for (let i = 0; i < nodeCount; i++) {
+      if (i === rootIndex) continue;
+      if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
+      const ci = nodeToCur[i];
+      if (majorSlot[ci] === -1) {
+        minorCounts[ci]++;
+        totalMinorNodes++;
+      }
+    }
+    const minorStart = new Uint32Array(curN + 1);
+    for (let c = 0; c < curN; c++) minorStart[c + 1] = minorStart[c] + minorCounts[c];
+    const minorNodes = new Uint32Array(totalMinorNodes);
+    const minorCur = minorStart.slice();
+    for (let i = 0; i < nodeCount; i++) {
+      if (i === rootIndex) continue;
+      if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
+      const ci = nodeToCur[i];
+      if (majorSlot[ci] === -1) {
+        minorNodes[minorCur[ci]++] = i;
+      }
+    }
+
+    const majorW = new Float64Array(keepCount);
+    const touchedMajors = new Int32Array(keepCount);
+    const pendingUpdates = new Int32Array(curN);
 
     // Up to 3 passes let multi-hop minor communities flow into their strongest coupled major cluster.
     for (let pass = 0; pass < 3; pass++) {
-      const coupling = new Map<number, Map<number, number>>();
-      for (let i = 0; i < nodeCount; i++) {
-        if (i === rootIndex) continue;
-        if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
-        const ci = mergeTarget[nodeToCur[i]];
-        if (isMajor[ci]) continue;
-        const s = start[i];
-        const end = start[i + 1];
-        for (let p = s; p < end; p++) {
-          const cj = mergeTarget[nodeToCur[nbr[p]]];
-          if (cj === ci || !isMajor[cj]) continue;
-          let m = coupling.get(ci);
-          if (!m) {
-            m = new Map();
-            coupling.set(ci, m);
+      pendingUpdates.fill(-1);
+      let anyUpdated = false;
+      for (let c = 0; c < curN; c++) {
+        if (majorSlot[mergeTarget[c]] !== -1) continue;
+        const ms = minorStart[c];
+        const me = minorStart[c + 1];
+        if (ms === me) continue;
+        let tLen = 0;
+        for (let idx = ms; idx < me; idx++) {
+          const u = minorNodes[idx];
+          const s = start[u];
+          const end = start[u + 1];
+          for (let p = s; p < end; p++) {
+            const cj = mergeTarget[nodeToCur[nbr[p]]];
+            const slot = majorSlot[cj];
+            if (slot === -1) continue;
+            if (majorW[slot] === 0) touchedMajors[tLen++] = slot;
+            majorW[slot] += wArr[p];
           }
-          m.set(cj, (m.get(cj) ?? 0) + wArr[p]);
         }
-      }
-      if (coupling.size === 0) break;
-      const updates = new Map<number, number>();
-      for (const [minorC, targets] of coupling) {
-        let bestC = minorC;
+        if (tLen === 0) continue;
+        let bestC = c;
         let bestW = 0;
-        for (const [cand, w] of targets) {
+        for (let t = 0; t < tLen; t++) {
+          const slot = touchedMajors[t];
+          const cand = candidates[slot];
+          const w = majorW[slot];
+          majorW[slot] = 0;
           if (w > bestW || (w === bestW && rawCounts[cand] > rawCounts[bestC])) {
             bestW = w;
             bestC = cand;
           }
         }
-        updates.set(minorC, bestC);
+        if (bestC !== c) {
+          pendingUpdates[c] = bestC;
+          anyUpdated = true;
+        }
       }
+      if (!anyUpdated) break;
       for (let c = 0; c < curN; c++) {
-        const mapped = updates.get(mergeTarget[c]);
-        if (mapped !== undefined) mergeTarget[c] = mapped;
+        const mapped = pendingUpdates[mergeTarget[c]];
+        if (mapped !== -1) mergeTarget[c] = mapped;
       }
     }
 
@@ -327,27 +404,30 @@ export function detectCommunities(
     if (keepCount > 0) {
       const fallbackCluster = candidates[keepCount - 1];
       for (let c = 0; c < curN; c++) {
-        if (!isMajor[mergeTarget[c]]) {
+        if (majorSlot[mergeTarget[c]] === -1) {
           mergeTarget[c] = fallbackCluster;
         }
       }
     }
   }
 
-  // Rank communities by member count descending.
-  // Direct leaves connected *only* to root (rawDeg === 0 && hasRootEdge === 1) inherit root's
-  // resolved community afterward so they don't spawn artificial 1-node communities.
-  const counts = new Map<number, number>();
+  onProgress?.(0.9);
+
+  // Rank communities by member count descending using flat TypedArrays (zero Map GC).
+  const denseCounts = new Int32Array(curN);
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
     if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
-    const c = mergeTarget[nodeToCur[i]];
-    counts.set(c, (counts.get(c) ?? 0) + 1);
+    denseCounts[mergeTarget[nodeToCur[i]]]++;
   }
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
-  const finalRemap = new Map<number, number>();
+  const ranked: number[] = [];
+  for (let c = 0; c < curN; c++) {
+    if (denseCounts[c] > 0) ranked.push(c);
+  }
+  ranked.sort((a, b) => denseCounts[b] - denseCounts[a] || a - b);
+  const finalRemap = new Int32Array(curN);
   for (let idx = 0; idx < ranked.length; idx++) {
-    finalRemap.set(ranked[idx][0], idx);
+    finalRemap[ranked[idx]] = idx;
   }
 
   const MAX_CLUSTER_SLOTS = 65_535;
@@ -357,7 +437,7 @@ export function detectCommunities(
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
     if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
-    const rawC = finalRemap.get(mergeTarget[nodeToCur[i]]) ?? 0;
+    const rawC = finalRemap[mergeTarget[nodeToCur[i]]];
     const finalC = rawC < MAX_CLUSTER_SLOTS ? rawC : tailBucket;
     clusterIds[i] = finalC;
     clusterSizes[finalC]++;
@@ -386,6 +466,7 @@ export function detectCommunities(
     }
   }
 
+  onProgress?.(1);
   return {
     clusterIds,
     clusterCount,

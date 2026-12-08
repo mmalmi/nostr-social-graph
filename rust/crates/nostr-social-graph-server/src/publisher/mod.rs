@@ -30,6 +30,7 @@ impl GraphFiles {
     pub(super) fn capture(
         graph: &SocialGraph,
         full_v4: Vec<u8>,
+        allowlist_options: &nostr_social_graph::GraphBuildOptions,
         extra_non_propagating: &[String],
     ) -> io::Result<Self> {
         let started = Instant::now();
@@ -42,7 +43,7 @@ impl GraphFiles {
                 mobile_snapshot_bytes(graph, super::MOBILE_DISCOVERY_ROOT, extra_non_propagating)
             })
             .transpose()?;
-        let allowlist = allowlist_text(graph, None, extra_non_propagating);
+        let allowlist = allowlist_text(graph, allowlist_options, extra_non_propagating);
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             full_v3_bytes = full_v3.len(),

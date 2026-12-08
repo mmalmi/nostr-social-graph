@@ -21,7 +21,7 @@ use std::borrow::Cow;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::storage::EdgeSet;
+use crate::storage::{EdgeSet, IdSet};
 use crate::{PropagationPolicy, SocialGraph, dense_hint_for};
 
 #[derive(Debug, Clone, Copy)]
@@ -151,35 +151,67 @@ fn create_ranking_snapshot_internal(
         .ids
         .key(graph.root)
         .map_err(|_| RankingError::InvalidGraph)?;
-    let blocked = graph.muted_by_user.get(&graph.root);
-    let root_reports = graph
+    let dense_hint = dense_hint_for(&graph.ids);
+    let (mut excluded, non_propagating) = if let Some(policy) = policy {
+        let (overmuted, non_propagating) =
+            graph.compute_propagation_masks(dense_hint, policy, extra_non_propagating);
+        (overmuted, Some(non_propagating))
+    } else {
+        (IdSet::with_dense_hint(dense_hint), None)
+    };
+    if let Some(blocked) = graph.muted_by_user.get(&graph.root) {
+        for &target in blocked {
+            excluded.insert(target);
+        }
+    }
+    if let Some(root_reports) = graph
         .reported_by_user
         .get(&graph.root)
-        .filter(|set| !set.is_empty());
-    let root_follows = graph.followed_by_user.get(&graph.root);
-    let masks = policy.map(|policy| {
-        let dense_hint = dense_hint_for(&graph.ids);
-        graph.compute_propagation_masks(dense_hint, policy, extra_non_propagating)
-    });
+        .filter(|set| !set.is_empty())
+    {
+        let root_follows = graph.followed_by_user.get(&graph.root);
+        for &target in root_reports {
+            if !root_follows.is_some_and(|set| set.contains(target)) {
+                excluded.insert(target);
+            }
+        }
+    }
+    excluded.remove(graph.root);
+
+    let use_dense = dense_hint > 0 && (graph.root as usize) < dense_hint;
+    let mut dense_pos = if use_dense {
+        let mut table = vec![u32::MAX; dense_hint];
+        table[graph.root as usize] = 0;
+        table
+    } else {
+        Vec::new()
+    };
     // Sparse IDs can come from imported/pruned graphs. Never allocate by max ID.
-    let mut positions = IndexMap::from([(graph.root, 0u32)]);
-    let mut offsets = vec![0];
+    let mut sparse_pos = if use_dense {
+        IndexMap::new()
+    } else {
+        IndexMap::from([(graph.root, 0u32)])
+    };
+    let mut order = Vec::with_capacity(graph.ids.len().min(limits.max_nodes).min(65_536));
+    order.push(graph.root);
+    let mut offsets = Vec::with_capacity(order.capacity() + 1);
+    offsets.push(0);
     let mut targets = Vec::new();
     let mut inspected = 0usize;
     let mut head = 0;
-    while head < positions.len() {
-        let (&owner, _) = positions.get_index(head).expect("reachable owner");
+    while head < order.len() {
+        let owner = order[head];
         let skip_outgoing = owner != graph.root
-            && masks
+            && non_propagating
                 .as_ref()
-                .is_some_and(|(_, non_propagating)| non_propagating.contains(owner));
+                .is_some_and(|set| set.contains(owner));
         if skip_outgoing {
             offsets.push(targets.len() as u32);
             head += 1;
             continue;
         }
         let follows = graph.followed_by_user.get(&owner);
-        let muted = graph.muted_by_user.get(&owner);
+        let muted = graph.muted_by_user.get(&owner).filter(|s| !s.is_empty());
         let count = follows
             .map_or(0, EdgeSet::len)
             .checked_add(muted.map_or(0, EdgeSet::len))
@@ -188,47 +220,72 @@ fn create_ranking_snapshot_internal(
             .checked_add(count)
             .filter(|n| *n <= limits.max_edges)
             .ok_or(RankingError::LimitExceeded("max_edges"))?;
-        for &target in follows.map_or(&[][..], EdgeSet::as_slice) {
-            let root_reported = target != graph.root
-                && root_reports.is_some_and(|set| set.contains(target))
-                && !root_follows.is_some_and(|set| set.contains(target));
-            let policy_overmuted = target != graph.root
-                && masks
-                    .as_ref()
-                    .is_some_and(|(overmuted, _)| overmuted.contains(target));
-            if target == owner
-                || (target != graph.root && blocked.is_some_and(|s| s.contains(target)))
-                || root_reported
-                || policy_overmuted
-                || muted.is_some_and(|s| s.contains(target))
-            {
-                continue;
-            }
-            let position = if let Some(&position) = positions.get(&target) {
-                position
-            } else {
-                if positions.len() >= limits.max_nodes {
-                    return Err(RankingError::LimitExceeded("max_nodes"));
+        if let Some(follows) = follows {
+            let slice = follows.as_slice();
+            targets.reserve(slice.len());
+            if use_dense {
+                for &target in slice {
+                    if target == owner
+                        || excluded.contains(target)
+                        || muted.is_some_and(|s| s.contains(target))
+                    {
+                        continue;
+                    }
+                    let idx = target as usize;
+                    let position = if idx < dense_pos.len() {
+                        let existing = dense_pos[idx];
+                        if existing != u32::MAX {
+                            existing
+                        } else {
+                            if order.len() >= limits.max_nodes {
+                                return Err(RankingError::LimitExceeded("max_nodes"));
+                            }
+                            let position = order.len() as u32;
+                            dense_pos[idx] = position;
+                            order.push(target);
+                            position
+                        }
+                    } else {
+                        return Err(RankingError::InvalidGraph);
+                    };
+                    targets.push(position);
                 }
-                let position = positions.len() as u32;
-                positions.insert(target, position);
-                position
-            };
-            targets.push(position);
+            } else {
+                for &target in slice {
+                    if target == owner
+                        || excluded.contains(target)
+                        || muted.is_some_and(|s| s.contains(target))
+                    {
+                        continue;
+                    }
+                    let position = if let Some(&position) = sparse_pos.get(&target) {
+                        position
+                    } else {
+                        if order.len() >= limits.max_nodes {
+                            return Err(RankingError::LimitExceeded("max_nodes"));
+                        }
+                        let position = order.len() as u32;
+                        sparse_pos.insert(target, position);
+                        order.push(target);
+                        position
+                    };
+                    targets.push(position);
+                }
+            }
         }
         offsets.push(targets.len() as u32);
         head += 1;
     }
-    let node_count = positions.len();
-    let keys = positions
-        .into_keys()
-        .map(|id| {
+    let node_count = order.len();
+    let mut keys = IndexSet::with_capacity(node_count);
+    for id in order {
+        keys.insert(
             graph
                 .ids
                 .str_owned(id)
-                .map_err(|_| RankingError::InvalidGraph)
-        })
-        .collect::<Result<IndexSet<_>>>()?;
+                .map_err(|_| RankingError::InvalidGraph)?,
+        );
+    }
     if keys.len() != node_count {
         return Err(RankingError::InvalidGraph);
     }
@@ -284,13 +341,14 @@ impl PageRankResult<'_> {
 pub struct PageRankWorkspace {
     current: Vec<f64>,
     next: Vec<f64>,
+    scales: Vec<f64>,
 }
 
 impl PageRankWorkspace {
     /// Retained numeric allocation, including spare capacity from larger runs.
     /// Drop the workspace to release it; there is no global cache.
     pub fn buffer_capacity_bytes(&self) -> usize {
-        (self.current.capacity() + self.next.capacity()) * size_of::<f64>()
+        (self.current.capacity() + self.next.capacity() + self.scales.capacity()) * size_of::<f64>()
     }
 
     pub fn calculate<'a>(
@@ -338,35 +396,51 @@ impl PageRankWorkspace {
         self.current[0] = 1.0;
         self.next.resize(n, 0.0);
         self.next.fill(0.0);
+        self.scales.resize(n, 0.0);
+        for (scale, range) in self.scales.iter_mut().zip(snapshot.offsets.windows(2)) {
+            let deg = (range[1] - range[0]) as usize;
+            *scale = if deg == 0 {
+                0.0
+            } else {
+                options.damping / deg as f64
+            };
+        }
         let mut iterations = 0;
         let mut residual = f64::INFINITY;
+        let restart = 1.0 - options.damping;
         while iterations < limit && residual > options.tolerance {
-            self.next[0] = 1.0 - options.damping;
-            for (range, &value) in snapshot.offsets.windows(2).zip(&self.current) {
-                let mass = options.damping * value;
-                if mass == 0.0 {
+            let mut dangling_sum = 0.0;
+            let next = self.next.as_mut_slice();
+            for ((range, &scale), &value) in snapshot
+                .offsets
+                .windows(2)
+                .zip(&self.scales)
+                .zip(&self.current)
+            {
+                if value == 0.0 {
                     continue;
                 }
-                let start = range[0] as usize;
-                let end = range[1] as usize;
-                if start == end {
-                    self.next[0] += mass;
+                if scale == 0.0 {
+                    dangling_sum += value;
                 } else {
-                    let contribution = mass / (end - start) as f64;
+                    let start = range[0] as usize;
+                    let end = range[1] as usize;
+                    let contribution = value * scale;
                     // Four independent destination updates per loop reduce
                     // loop overhead without unsafe indexing or reassociation.
                     let (chunks, remainder) = snapshot.targets[start..end].as_chunks::<4>();
                     for targets in chunks {
-                        self.next[targets[0] as usize] += contribution;
-                        self.next[targets[1] as usize] += contribution;
-                        self.next[targets[2] as usize] += contribution;
-                        self.next[targets[3] as usize] += contribution;
+                        next[targets[0] as usize] += contribution;
+                        next[targets[1] as usize] += contribution;
+                        next[targets[2] as usize] += contribution;
+                        next[targets[3] as usize] += contribution;
                     }
                     for &target in remainder {
-                        self.next[target as usize] += contribution;
+                        next[target as usize] += contribution;
                     }
                 }
             }
+            next[0] += restart + options.damping * dangling_sum;
             // Clear the old vector during the residual pass, so it is ready as
             // the next destination after swapping; avoid a separate memory pass.
             residual = self
@@ -388,7 +462,7 @@ impl PageRankWorkspace {
             converged: residual <= options.tolerance,
             residual,
             work: iterations * per_iteration,
-            working_array_bytes: snapshot.array_bytes() + 2 * n * size_of::<f64>(),
+            working_array_bytes: snapshot.array_bytes() + 3 * n * size_of::<f64>(),
             direct_seed: if direct_count == 0 {
                 0.0
             } else {
