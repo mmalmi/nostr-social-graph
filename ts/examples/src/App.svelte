@@ -710,6 +710,11 @@
     centerRequest = { pubKey: pubkey.toLowerCase(), seq: ++centerSeq };
   }
 
+  function handleCenterUser(pubkey: string) {
+    centerRequest = { pubKey: pubkey.toLowerCase(), seq: ++centerSeq };
+    sheetExpanded = false;
+  }
+
   function handleViewAs(pubkey: string) {
     manualViewAsStore.set(true);
     viewAsStore.set(pubkey.toLowerCase());
@@ -1504,7 +1509,6 @@
                 onRepostPost={handleRepostPost}
                 onReplyPost={handleReplyPost}
                 onRequireSignIn={() => openSignInModal("create-profile")}
-                isDefaultRoot={isHomeRoot}
                 graphVersion={statusVersion}
                 layoutVersion={statusLayoutVersion}
                 ready={statusReady}
@@ -1518,7 +1522,7 @@
                 onClose={closePanel}
                 onOpenThread={handleOpenThread}
                 viewAsSelectedUser={() => handleViewAs(entry.pubKey)}
-                onResetToDefault={resetToDefault}
+                onCenterSelectedUser={() => handleCenterUser(entry.pubKey)}
               />
             {:else}
               <ThreadCard

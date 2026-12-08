@@ -167,6 +167,58 @@ export function compute3DOrbitPinchPanStep(params: {
 }
 
 /**
+ * Pure screen-to-world unprojection for double-click centering on an arbitrary canvas point
+ * (2D orthographic map plane or 3D orbit target plane, clamped inside `max3DRadius`).
+ */
+export function computeDoubleClickWorldTarget(params: {
+  is3D: boolean;
+  px: number;
+  py: number;
+  width: number;
+  height: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  distance: number;
+  basis?: CameraBasis3D;
+  max3DRadius: number;
+}): { targetX: number; targetY: number; targetZ: number } {
+  const safeW = Math.max(1, params.width);
+  const safeH = Math.max(1, params.height);
+  const aspect = safeW / safeH;
+  const ndcX = (params.px / safeW) * 2 - 1;
+  const ndcY = 1 - (params.py / safeH) * 2;
+
+  if (!params.is3D || !params.basis) {
+    const halfH = params.distance * 0.52;
+    const halfW = halfH * aspect;
+    return {
+      targetX: params.targetX + ndcX * halfW,
+      targetY: params.targetY + ndcY * halfH,
+      targetZ: 0,
+    };
+  }
+
+  const { rx, ry, rz, ux, uy, uz } = params.basis;
+  const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
+  const halfH = params.distance * tanHalfFov;
+  const halfW = halfH * aspect;
+  let targetX = params.targetX + rx * (ndcX * halfW) + ux * (ndcY * halfH);
+  let targetY = params.targetY + ry * (ndcX * halfW) + uy * (ndcY * halfH);
+  let targetZ = params.targetZ + rz * (ndcX * halfW) + uz * (ndcY * halfH);
+
+  const maxTargetR = params.max3DRadius * 0.85;
+  const tr = Math.hypot(targetX, targetY, targetZ);
+  if (tr > maxTargetR && tr > 0) {
+    const clamp = maxTargetR / tr;
+    targetX *= clamp;
+    targetY *= clamp;
+    targetZ *= clamp;
+  }
+  return { targetX, targetY, targetZ };
+}
+
+/**
  * Pure 3D fly-mode two-finger touch gesture step: combines pinch-to-fly along the midpoint ray
  * with simultaneous lateral/vertical strafing, clamped inside `max3DRadius`.
  */
@@ -3576,6 +3628,83 @@ export class NetworkGraphRenderer {
     }
   }
 
+  centerOnScreenPoint(px: number, py: number): void {
+    if (!this.data || this.pointerLocked) return;
+    if (this.pickVoidArrow(px, py)) return;
+
+    const labelBox = this.pickLabelBox(px, py);
+    const avatarEntry = labelBox ? null : this.pickAvatarEntry(px, py);
+    const hit = labelBox ? labelBox.idx : avatarEntry ? avatarEntry.idx : this.pickNode(px, py);
+
+    this.panVelX = 0;
+    this.panVelY = 0;
+    this.panVelZ = 0;
+    this.autoRotate = false;
+    this.lastCameraInputMs = performance.now();
+
+    if (hit >= 0 && hit < this.data.nodeCount) {
+      const nx = this.positions[hit * 3];
+      const ny = this.positions[hit * 3 + 1];
+      const nz = this.is3D ? this.positions[hit * 3 + 2] : 0;
+      if (this.is3D && this.flyMode3D) {
+        this.turnTowardPoint(nx, ny, nz);
+      } else {
+        this.goalTargetX = nx;
+        this.goalTargetY = ny;
+        this.goalTargetZ = nz;
+        this.goalDistance = this.distance;
+        this.goalYaw = this.yaw;
+        this.goalPitch = this.pitch;
+        this.animatingCamera = true;
+      }
+      this.webglDirty = true;
+      this.labelsDirty = true;
+      this.callbacks.onDoubleClickNode?.(hit);
+      return;
+    }
+
+    const { max3DRadius } = this.getCameraBounds();
+    if (this.is3D && this.flyMode3D) {
+      const basis = this.getCameraBasis();
+      const safeW = Math.max(1, this.width);
+      const safeH = Math.max(1, this.height);
+      const aspect = safeW / safeH;
+      const ndcX = (px / safeW) * 2 - 1;
+      const ndcY = 1 - (py / safeH) * 2;
+      const tanHalfFov = Math.tan((Math.PI / 3.4) * 0.5);
+      const rayX = basis.fx + basis.rx * (ndcX * tanHalfFov * aspect) + basis.ux * (ndcY * tanHalfFov);
+      const rayY = basis.fy + basis.ry * (ndcX * tanHalfFov * aspect) + basis.uy * (ndcY * tanHalfFov);
+      const rayZ = basis.fz + basis.rz * (ndcX * tanHalfFov * aspect) + basis.uz * (ndcY * tanHalfFov);
+      this.turnTowardPoint(this.camX + rayX * 200, this.camY + rayY * 200, this.camZ + rayZ * 200);
+      this.webglDirty = true;
+      this.labelsDirty = true;
+      return;
+    }
+
+    const target = computeDoubleClickWorldTarget({
+      is3D: this.is3D,
+      px,
+      py,
+      width: this.width,
+      height: this.height,
+      targetX: this.targetX,
+      targetY: this.targetY,
+      targetZ: this.targetZ,
+      distance: this.distance,
+      basis: this.is3D ? this.getCameraBasis() : undefined,
+      max3DRadius,
+    });
+    this.goalTargetX = target.targetX;
+    this.goalTargetY = target.targetY;
+    this.goalTargetZ = target.targetZ;
+    this.goalDistance = this.distance;
+    this.goalYaw = this.yaw;
+    this.goalPitch = this.pitch;
+    this.animatingCamera = true;
+    this.webglDirty = true;
+    this.labelsDirty = true;
+  }
+
   private rebuildHaloGeometry(): void {
     if (!this.data || this.colorMode !== "clusters" || this.clusterInfos.length === 0 || this.positions.length === 0) {
       this.haloVertCount = 0;
@@ -5408,8 +5537,23 @@ export class NetworkGraphRenderer {
         }
       }
 
-      // Draw farthest-to-nearest so closer 2D avatars overlap naturally in 3D space
-      toDraw.sort((a, b) => b.z - a.z);
+      // Draw farthest-to-nearest (or smallest-to-largest in 2D) with root/selected/spotlight/hovered on top
+      const avatarLayer = (idx: number): number =>
+        idx === this.hoveredIndex
+          ? 4
+          : idx === this.spotlightIndex
+            ? 3
+            : idx === this.selectedIndex
+              ? 2
+              : idx === data.rootIndex
+                ? 1
+                : 0;
+      toDraw.sort((a, b) => {
+        const la = avatarLayer(a.idx);
+        const lb = avatarLayer(b.idx);
+        if (la !== lb) return la - lb;
+        return this.is3D ? b.z - a.z : a.radius - b.radius;
+      });
       for (let i = 0; i < toDraw.length; i++) {
         const { idx, img, radius, alpha } = toDraw[i];
         const sx = this.screenX[idx];
@@ -6023,9 +6167,9 @@ export class NetworkGraphRenderer {
       tryDrawLabel(this.selectedIndex, true);
     }
     if (
-      this.showClusterLabels &&
       data.rootIndex !== this.spotlightIndex &&
-      data.rootIndex !== this.selectedIndex
+      data.rootIndex !== this.selectedIndex &&
+      (this.spotlightIndex === -1 || this.spotlightNeighbors.has(data.rootIndex))
     ) {
       tryDrawLabel(data.rootIndex, true);
     }
@@ -7461,10 +7605,17 @@ export class NetworkGraphRenderer {
       this.virtualMoveUp = 0;
     };
 
+    const onDoubleClick = (e: MouseEvent) => {
+      if (e.button !== 0 || this.pointerLocked) return;
+      const rect = el.getBoundingClientRect();
+      this.centerOnScreenPoint(e.clientX - rect.left, e.clientY - rect.top);
+    };
+
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("pointermove", onPointerMove);
     el.addEventListener("pointerup", onPointerUp);
     el.addEventListener("pointercancel", onPointerCancel);
+    el.addEventListener("dblclick", onDoubleClick);
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("contextmenu", onContextMenu);
     el.addEventListener("pointerleave", onPointerLeave);
@@ -7480,6 +7631,7 @@ export class NetworkGraphRenderer {
       el.removeEventListener("pointermove", onPointerMove);
       el.removeEventListener("pointerup", onPointerUp);
       el.removeEventListener("pointercancel", onPointerCancel);
+      el.removeEventListener("dblclick", onDoubleClick);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("contextmenu", onContextMenu);
       el.removeEventListener("pointerleave", onPointerLeave);

@@ -59,7 +59,6 @@
     onRepostPost?: (target: NostrEvent) => Promise<NostrEvent | null>;
     onReplyPost?: (target: NostrEvent, content: string) => Promise<NostrEvent | null>;
     onRequireSignIn?: () => void;
-    isDefaultRoot: boolean;
     graphVersion: number;
     layoutVersion: number;
     ready: boolean;
@@ -71,7 +70,7 @@
     onClose?: () => void;
     onOpenThread?: (event: NostrEvent) => void;
     viewAsSelectedUser: () => void;
-    onResetToDefault: () => void;
+    onCenterSelectedUser: () => void;
   }
 
   let {
@@ -86,7 +85,6 @@
     onRepostPost = undefined,
     onReplyPost = undefined,
     onRequireSignIn = undefined,
-    isDefaultRoot,
     graphVersion,
     layoutVersion,
     ready,
@@ -98,7 +96,7 @@
     onClose = undefined,
     onOpenThread = undefined,
     viewAsSelectedUser,
-    onResetToDefault,
+    onCenterSelectedUser,
   }: Props = $props();
 
   const normalizedPubKey = $derived(pubKey.toLowerCase());
@@ -807,15 +805,24 @@
           >
             View as
           </button>
-        {:else if !isDefaultRoot}
-          <button
-            type="button"
-            class="px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/65 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
-            onclick={onResetToDefault}
-          >
-            Reset view
-          </button>
         {/if}
+
+        <button
+          type="button"
+          data-testid="profile-center-btn"
+          onclick={onCenterSelectedUser}
+          title="Center graph on this user"
+          class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/65 text-xs font-semibold text-slate-100 transition-colors cursor-pointer"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" class="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+            <path
+              fill-rule="evenodd"
+              d="M10 2a.75.75 0 01.75.75v1.31a6.002 6.002 0 015.19 5.19h1.31a.75.75 0 010 1.5h-1.31a6.002 6.002 0 01-5.19 5.19v1.31a.75.75 0 01-1.5 0v-1.31a6.002 6.002 0 01-5.19-5.19H2.75a.75.75 0 010-1.5h1.31a6.002 6.002 0 015.19-5.19V2.75A.75.75 0 0110 2zm0 3.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9zm0 2.5a2 2 0 100 4 2 2 0 000-4z"
+              clip-rule="evenodd"
+            />
+          </svg>
+          <span>Center</span>
+        </button>
 
         <a
           href={`https://social.iris.to/${npub}`}

@@ -26,6 +26,7 @@ import {
   compute3DOrbitPinchPanStep,
   compute3DPinchStrafeStep,
   computeCameraZoomBounds,
+  computeDoubleClickWorldTarget,
   hasValidLayoutPositions,
   planIncrementalGraphPatch,
 } from "../examples/src/graph/webglRenderer";
@@ -1391,6 +1392,76 @@ describe("3D orbit pinch-zoom & two-finger pan", () => {
     });
     expect(clamped.distance).toBeLessThanOrEqual(2000);
     expect(Math.hypot(clamped.targetX, clamped.targetY, clamped.targetZ)).toBeLessThanOrEqual(
+      2000 * 0.85 + 0.01
+    );
+  });
+
+  it("computeDoubleClickWorldTarget centers 2D ortho and 3D orbit targets accurately", () => {
+    // 2D center click keeps target unchanged; upper-right quadrant shifts +X and +Y
+    const center2d = computeDoubleClickWorldTarget({
+      is3D: false,
+      px: 500,
+      py: 250,
+      width: 1000,
+      height: 500,
+      targetX: 10,
+      targetY: -20,
+      targetZ: 0,
+      distance: 1000,
+      max3DRadius: 20000,
+    });
+    expect(center2d).toEqual({ targetX: 10, targetY: -20, targetZ: 0 });
+
+    const topRight2d = computeDoubleClickWorldTarget({
+      is3D: false,
+      px: 750,
+      py: 125,
+      width: 1000,
+      height: 500,
+      targetX: 10,
+      targetY: -20,
+      targetZ: 0,
+      distance: 1000,
+      max3DRadius: 20000,
+    });
+    // ndcX = +0.5, ndcY = +0.5; halfH = 520, halfW = 1040 -> +520 X, +260 Y
+    expect(topRight2d.targetX).toBeCloseTo(530, 4);
+    expect(topRight2d.targetY).toBeCloseTo(240, 4);
+    expect(topRight2d.targetZ).toBe(0);
+
+    // 3D orbit unprojects onto camera right/up plane and clamps extreme radius
+    const basis = { fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
+    const right3d = computeDoubleClickWorldTarget({
+      is3D: true,
+      px: 1000,
+      py: 300,
+      width: 1000,
+      height: 600,
+      targetX: 0,
+      targetY: 0,
+      targetZ: 0,
+      distance: 500,
+      basis,
+      max3DRadius: 5000,
+    });
+    expect(right3d.targetX).toBeGreaterThan(350);
+    expect(right3d.targetY).toBeCloseTo(0, 4);
+    expect(right3d.targetZ).toBeCloseTo(0, 4);
+
+    const clamped3d = computeDoubleClickWorldTarget({
+      is3D: true,
+      px: 1000,
+      py: 0,
+      width: 1000,
+      height: 600,
+      targetX: 1600,
+      targetY: 1600,
+      targetZ: 0,
+      distance: 1000,
+      basis,
+      max3DRadius: 2000,
+    });
+    expect(Math.hypot(clamped3d.targetX, clamped3d.targetY, clamped3d.targetZ)).toBeLessThanOrEqual(
       2000 * 0.85 + 0.01
     );
   });
