@@ -39,7 +39,7 @@ pub use follow_churn::{
     FollowChurnTracker,
 };
 use forwarding::Forwarder;
-pub use snapshot_manifest::{SNAPSHOT_FILES, SnapshotFile, SnapshotManifest};
+pub use snapshot_manifest::{SNAPSHOT_FILES, SnapshotFile, SnapshotManifest, SnapshotStats};
 
 pub use relay_mirror::{
     RelayMirrorConfig, allowed_pubkeys_from_graph, event_is_allowed, render_allowlist,
@@ -1926,14 +1926,19 @@ async fn sync_loop(
             // completed graph. Capturing it never advances the profile cursor.
             let captured: Result<_> = (|| {
                 let guard = profiles.read().expect("profile lock poisoned");
-                Ok((guard.serialize_rows()?, guard.serialize_index()?))
+                Ok((
+                    guard.serialize_rows()?,
+                    guard.serialize_index()?,
+                    guard.profile_count(),
+                ))
             })();
             match captured {
-                Ok((rows, index)) => publisher.submit(publisher::Snapshot {
+                Ok((rows, index, profiles_count)) => publisher.submit(publisher::Snapshot {
                     root: config.root.clone(),
                     graph,
                     rows,
                     index,
+                    profiles_count,
                     graph_completed_at: completed_at,
                     graph_since: graph_since.expect("committed graph cursor"),
                     generated_at: unix_timestamp(),

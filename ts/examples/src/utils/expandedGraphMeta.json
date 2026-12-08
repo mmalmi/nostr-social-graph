@@ -19,5 +19,8 @@
   "sourceEventId": "eebfe3ba5a31a93cf883702cd6a5aff815997d9ffbbf81e398fc18f46134f412",
   "sourceDirectoryHash": "395feada626c9b9e0be80dc52e2edcd3eadd844efa100a982d138baba44e309a",
   "fullSnapshotBytes": 62419826,
-  "fullProfileDataBytes": 27964065
+  "fullProfileDataBytes": 27964065,
+  "fullUsers": 459900,
+  "fullFollows": 17722655,
+  "fullProfiles": 199237
 }

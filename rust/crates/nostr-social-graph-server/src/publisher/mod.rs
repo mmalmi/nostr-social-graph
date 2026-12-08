@@ -9,7 +9,8 @@ use nostr_social_graph::{BinaryBudget, SocialGraph};
 use tokio::sync::mpsc;
 
 use super::{
-    SNAPSHOT_FILES, SnapshotFile, SnapshotManifest, allowlist_text, mobile_snapshot_bytes,
+    SNAPSHOT_FILES, SnapshotFile, SnapshotManifest, SnapshotStats, allowlist_text,
+    mobile_snapshot_bytes,
 };
 use named_tree::NamedTree;
 
@@ -21,6 +22,11 @@ pub(super) struct GraphFiles {
     mobile: Vec<u8>,
     discovery_mobile: Option<Vec<u8>>,
     allowlist: String,
+    users: usize,
+    follows: usize,
+    mutes: usize,
+    reports: usize,
+    allowlist_users: usize,
 }
 
 impl GraphFiles {
@@ -44,12 +50,18 @@ impl GraphFiles {
             })
             .transpose()?;
         let allowlist = allowlist_text(graph, allowlist_options, extra_non_propagating);
+        let size = graph.size();
+        let reports = graph.report_count();
+        let allowlist_users = allowlist.lines().count();
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             full_v3_bytes = full_v3.len(),
             full_v4_bytes = full_v4.len(),
             mobile_bytes = mobile.len(),
             allowlist_bytes = allowlist.len(),
+            users = size.users,
+            follows = size.follows,
+            allowlist_users,
             "captured named graph exports"
         );
         Ok(Self {
@@ -58,6 +70,11 @@ impl GraphFiles {
             mobile,
             discovery_mobile,
             allowlist,
+            users: size.users,
+            follows: size.follows,
+            mutes: size.mutes,
+            reports,
+            allowlist_users,
         })
     }
 }
@@ -67,6 +84,7 @@ pub(super) struct Snapshot {
     pub(super) graph: GraphFiles,
     pub(super) rows: Vec<u8>,
     pub(super) index: Vec<u8>,
+    pub(super) profiles_count: usize,
     pub(super) graph_completed_at: u64,
     pub(super) graph_since: u64,
     pub(super) generated_at: u64,
@@ -127,6 +145,14 @@ impl Snapshot {
             generated_at: self.generated_at,
             files,
             mobile_roots,
+            stats: Some(SnapshotStats {
+                users: self.graph.users,
+                follows: self.graph.follows,
+                mutes: self.graph.mutes,
+                reports: self.graph.reports,
+                allowlist_users: self.graph.allowlist_users,
+                profiles: self.profiles_count,
+            }),
         };
         fs::write(
             directory.join("manifest.json"),

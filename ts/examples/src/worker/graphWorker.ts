@@ -582,9 +582,13 @@ async function handleLoadFullSnapshot(includeProfiles: boolean): Promise<void> {
     });
 
     if (includeProfiles && profiles.label !== "full" && profiles.label !== "full-cached") {
+      const profCount = snap.manifest.stats?.profiles ?? expandedMeta.fullProfiles;
+      const profLabel = profCount
+        ? `Downloading ~${Math.round(profCount / 1000)}k live profiles…`
+        : "Downloading live profiles…";
       emitStatus({
         loading: true,
-        progressStage: "Downloading 197k live profiles…",
+        progressStage: profLabel,
         progressLoaded: 0,
         progressTotal: profSize,
       });
@@ -593,7 +597,7 @@ async function handleLoadFullSnapshot(includeProfiles: boolean): Promise<void> {
         prefetch: 6,
         onProgress: (loaded, total) => {
           emitStatus({
-            progressStage: "Downloading 197k live profiles…",
+            progressStage: profLabel,
             progressLoaded: loaded,
             progressTotal: total,
           });

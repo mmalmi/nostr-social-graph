@@ -92,6 +92,17 @@ async function main() {
   const filename = "social-graph-expanded.bin";
   await writeFile(resolve(examplesPublicDir, filename), v5Bytes);
 
+  const fullStats = full.size();
+  let fullProfiles = snap.manifest.stats?.profiles;
+  if (fullProfiles === undefined) {
+    try {
+      const profileBytes = await snap.readFile("profile-data.json", { prefetch: 6 });
+      fullProfiles = (JSON.parse(new TextDecoder().decode(profileBytes)) as unknown[]).length;
+    } catch {
+      fullProfiles = undefined;
+    }
+  }
+
   const meta = {
     filename,
     formatVersion: 5,
@@ -108,6 +119,9 @@ async function main() {
     sourceDirectoryHash: snap.directoryHash,
     fullSnapshotBytes: snap.manifest.files["social-graph-v4.bin"].size,
     fullProfileDataBytes: snap.manifest.files["profile-data.json"].size,
+    fullUsers: snap.manifest.stats?.users ?? fullStats.users,
+    fullFollows: snap.manifest.stats?.follows ?? fullStats.follows,
+    ...(fullProfiles !== undefined ? { fullProfiles } : {}),
   };
   await writeFile(metaPath, JSON.stringify(meta, null, 2) + "\n");
   console.log(JSON.stringify(meta, null, 2));

@@ -25,6 +25,15 @@ export interface SnapshotFile {
   sha256: string;
 }
 
+export interface SnapshotStats {
+  users: number;
+  follows: number;
+  mutes?: number;
+  reports?: number;
+  allowlist_users?: number;
+  profiles: number;
+}
+
 const fileNames = ['social-graph.bin', 'social-graph-v4.bin', 'mobile.bin', 'allowlist.txt', 'profile-data.json', 'profile-index.json'] as const;
 export type GraphSnapshotFile = typeof fileNames[number] | `mobile-${string}.bin`;
 export interface GraphSnapshotManifest {
@@ -35,6 +44,7 @@ export interface GraphSnapshotManifest {
   generated_at: number;
   files: Record<typeof fileNames[number], SnapshotFile>;
   mobile_roots?: Record<string, SnapshotFile & {file: string}>;
+  stats?: SnapshotStats;
 }
 
 export interface ReadSnapshotFileOptions {
@@ -212,6 +222,20 @@ function parseManifest(bytes: Uint8Array): GraphSnapshotManifest {
   if (manifest.mobile_roots) {
     for (const file of Object.values(manifest.mobile_roots)) Object.freeze(file);
     Object.freeze(manifest.mobile_roots);
+  }
+  if (manifest.stats !== undefined) {
+    const s = manifest.stats;
+    if (
+      !s ||
+      typeof s !== 'object' ||
+      ![s.users, s.follows, s.profiles].every(v => Number.isSafeInteger(v) && v >= 0) ||
+      (s.mutes !== undefined && (!Number.isSafeInteger(s.mutes) || s.mutes < 0)) ||
+      (s.reports !== undefined && (!Number.isSafeInteger(s.reports) || s.reports < 0)) ||
+      (s.allowlist_users !== undefined && (!Number.isSafeInteger(s.allowlist_users) || s.allowlist_users < 0))
+    ) {
+      throw new Error('Invalid graph snapshot stats');
+    }
+    Object.freeze(s);
   }
   return Object.freeze(manifest);
 }

@@ -1,8 +1,11 @@
 <script lang="ts" module>
+  import type { SnapshotStats } from "../../../src/hashtreeSnapshot";
+
   interface LiveSnapshotMeta {
     completedAt: number | null;
     fullSnapshotBytes: number;
     fullProfileDataBytes: number;
+    stats: SnapshotStats | null;
   }
 
   let cachedLiveSnapshotMeta: LiveSnapshotMeta | null = null;
@@ -19,6 +22,7 @@
             completedAt: snap.manifest.graph_completed_at || snap.manifest.generated_at || null,
             fullSnapshotBytes: snap.manifest.files["social-graph-v4.bin"]?.size ?? 0,
             fullProfileDataBytes: snap.manifest.files["profile-data.json"]?.size ?? 0,
+            stats: snap.manifest.stats ?? null,
           };
           cachedLiveSnapshotMeta = meta;
           return meta;
@@ -34,11 +38,19 @@
 </script>
 
 <script lang="ts">
+  import mobileMeta from "../../../data/socialGraph.json";
+  import expandedMeta from "../utils/expandedGraphMeta.json";
   import { graphClient } from "../worker/graphClient";
   import type { GraphStatusSnapshot } from "../worker/protocol";
 
   function formatMB(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatCompactCount(value: number): string {
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+    if (value >= 1_000) return `${Math.round(value / 1_000)}k`;
+    return value.toLocaleString();
   }
 
   function formatDate(unixSeconds: number | null): string {
@@ -124,6 +136,22 @@
       : 0
   );
   const isBusy = $derived(status.loading || busyAction !== null);
+  const compactLabel = `${formatCompactCount(mobileMeta.users)} · ${formatMB(mobileMeta.bytes)}`;
+  const expandedLabel = `${formatCompactCount(expandedMeta.users)} · ${formatMB(expandedMeta.bytes)}`;
+  const fullUsersCount = $derived(
+    liveMeta?.stats?.users ??
+      (status.datasetTier === "full" ? status.stats.users : expandedMeta.fullUsers)
+  );
+  const fullFollowsCount = $derived(
+    liveMeta?.stats?.follows ??
+      (status.datasetTier === "full" ? status.stats.follows : expandedMeta.fullFollows)
+  );
+  const fullProfilesCount = $derived(
+    liveMeta?.stats?.profiles ??
+      (status.profilesSource === "full" || status.profilesSource === "full-cached"
+        ? status.profileCount
+        : expandedMeta.fullProfiles)
+  );
   const fullGraphMB = $derived(formatMB(liveMeta?.fullSnapshotBytes || status.fullSnapshotBytes));
   const fullProfilesMB = $derived(
     formatMB(liveMeta?.fullProfileDataBytes || status.fullProfileDataBytes)
@@ -239,7 +267,7 @@
         }`}
         onclick={() => void runAction("mobile", () => graphClient.loadPreset("mobile"))}
       >
-        Compact (26k · 1.4 MB)
+        Compact ({compactLabel})
       </button>
       <button
         type="button"
@@ -249,7 +277,7 @@
         }`}
         onclick={() => void runAction("expanded", () => graphClient.loadPreset("expanded"))}
       >
-        Expanded (120k · 5.6 MB)
+        Expanded ({expandedLabel})
       </button>
     </div>
 
@@ -258,7 +286,7 @@
         <div>
           <div class="text-sm font-semibold text-slate-100">Full Nostr Graph (Live Hashtree)</div>
           <div class="text-xs text-slate-300/80">
-            ~363k+ users · ~17.4M+ follows ({fullGraphMB}, SHA-256 verified)
+            ~{formatCompactCount(fullUsersCount)} users · ~{formatCompactCount(fullFollowsCount)} follows ({fullGraphMB}, SHA-256 verified)
           </div>
           {#if fullSnapshotDate}
             <div data-testid="full-snapshot-date" class="text-[11px] text-violet-200/80 mt-0.5">
@@ -281,7 +309,7 @@
           class="w-3.5 h-3.5 rounded accent-violet-500 cursor-pointer"
           bind:checked={includeProfiles}
         />
-        <span>Also load ~197k live profiles ({fullProfilesMB}) for full search &amp; graph labels</span>
+        <span>Also load ~{formatCompactCount(fullProfilesCount)} live profiles ({fullProfilesMB}) for full search &amp; graph labels</span>
       </label>
       {#if status.profilesSource !== "full" && status.profilesSource !== "full-cached"}
         <div>

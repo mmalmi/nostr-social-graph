@@ -59,6 +59,35 @@ describe('direct named graph snapshot', () => {
     } finally { await f.close(); }
   });
 
+  it('parses and freezes optional manifest stats and rejects malformed stats', async () => {
+    const f = await fixture();
+    try {
+      f.manifest.stats = {
+        users: 459_900,
+        follows: 17_722_655,
+        mutes: 145_891,
+        reports: 4_382,
+        allowlist_users: 294_488,
+        profiles: 199_237,
+      };
+      await f.resign();
+      const snap = await openGraphSnapshot(f.options);
+      expect(snap.manifest.stats).toEqual({
+        users: 459_900,
+        follows: 17_722_655,
+        mutes: 145_891,
+        reports: 4_382,
+        allowlist_users: 294_488,
+        profiles: 199_237,
+      });
+      expect(Object.isFrozen(snap.manifest.stats)).toBe(true);
+
+      f.manifest.stats = { users: -1, follows: 0, profiles: 0 };
+      await f.resign();
+      await expect(openGraphSnapshot(f.options)).rejects.toThrow('Invalid graph snapshot stats');
+    } finally { await f.close(); }
+  });
+
   it('rejects an invalid signature before requesting any content', async () => {
     const f = await fixture();
     try {
