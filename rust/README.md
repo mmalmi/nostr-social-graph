@@ -26,6 +26,7 @@ graph.handle_event(&event, true, 1.0)?;
 Notes:
 
 - `handle_event` / `handle_event_with_diff` process kind `3` (follows), `10000` (mutes), `1984` (NIP-56 reports), and `5` (NIP-09 deletions of kind `1984` reports). Reports are stored separately from replaceable mute lists (serializable via `export_report_state` / `import_report_state`) and count alongside mutes in `is_overmuted` when the reporter does not follow the target.
+- `build_graph_users`, `build_graph_users_with_progress`, and `crawl_frontier_at_distance` (configured via `GraphBuildOptions`, default `GraphBuilderMode::Ppr` with optional `GraphBuilderMode::Bfs`) enforce `PropagationPolicy` and gate hops `3+` by dense Personalized PageRank (`score >= direct_seed * 1e-8`).
 - `non_overmuted_users_in_distance_order`, `non_overmuted_users_with_policy`, `non_propagating_bridges`, `to_binary_for_root_with_budget_and_policy`, and `ranking::create_ranking_snapshot_with_policy` support `PropagationPolicy` bad-neighborhood bridge filtering (default `>= 10` overmuted follows and `>= 10%` ratio, non-root only) plus optional extra non-propagating pubkeys: bridges stay reachable themselves if not overmuted, but outgoing follows stop propagating through them.
 - `allow_unknown_authors` defaults to your call site, not the library. Pass `true` during initial ingest if you are not filtering to already-reachable authors.
 - Follow distances stay exact as lists change: a follow or unfollow updates everyone reached through that edge, including when a new root links into preloaded graph data. `set_root` recalculates them itself; `recalculate_follow_distances()` is only needed for imported state whose distances were never computed.
@@ -169,8 +170,12 @@ follow-churn tracker (`DATA_DIR/follow-churn.json`) flags automated
 follow-rotation bots (`>= 6` distinct add hours and `>= 6` distinct remove
 hours); both bad-neighborhood and high-churn bridges are treated as
 non-propagating when generating `/allowlist`, `allowlist.txt`, and
-`/social-graph/mobile`. `/healthz` reports `reports` and `high_churn_bridges`
-counts alongside graph stats.
+`/social-graph/mobile`. By default (`GRAPH_BUILDER=ppr`), hop `3+` crawl
+frontiers, `/allowlist`, snapshots, and profile crawls also apply Personalized
+PageRank gating (`PPR_DAMPING=0.5`, `PPR_MIN_RANK_RATIO=1e-8`,
+`PPR_BFS_WARMUP_DISTANCE=2`); set `GRAPH_BUILDER=bfs` or pass
+`/allowlist?builder=bfs` for policy-filtered BFS. `/healthz` reports `reports`,
+`high_churn_bridges`, and `graph_builder` alongside graph stats.
 Each graph request covers at most 32 authors and needs an end-of-stored-events
 reply from at least one upstream relay. During a full pass the server requests
 both list kinds for all authors and runs up to four requests at once within a

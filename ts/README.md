@@ -95,6 +95,10 @@ const score = ranks.get(authorPubkey); // unknown or excluded: 0
 console.log(ranks.converged, ranks.iterations, ranks.workingArrayBytes);
 ```
 
+`nostr-social-graph/ranking` also exports `buildGraphUsers` and `crawlFrontierAtDistance`
+(default `mode: "ppr"`, optional `mode: "bfs"`, optional `onProgress` callback), applying
+`PropagationPolicy` plus Personalized PageRank gating past hop 2 directly on dense IDs.
+
 PageRank splits each profile's influence among its followed profiles. A walk
 restarts at the selected root; dangling mass also returns there. Root-muted and
 root-reported (unfollowed) profiles cannot receive or pass influence. Another
