@@ -40,6 +40,7 @@
     defaultGraphNodeLimit,
     GRAPH_MAX_CLUSTERS_OPTIONS,
     GRAPH_NODE_LIMIT_OPTIONS,
+    INFINITE_GRAPH_DISTANCE,
     INFINITE_GRAPH_MAX_CLUSTERS,
     INFINITE_GRAPH_NODE_LIMIT,
     settingsStore,
@@ -53,7 +54,7 @@
   const LIVE_WHISPER_DEDUP_MS = 4_000;
   const LIVE_WHISPER_MAX = 60;
   const LIVE_WHISPER_SCROLLED_MAX = 160;
-  const INFINITE_DEGREE = 1000;
+  const INFINITE_DEGREE = INFINITE_GRAPH_DISTANCE;
 
   const COLOR_MODE_OPTIONS: readonly { value: GraphColorMode; label: string }[] = [
     { value: "clusters", label: "Clusters" },

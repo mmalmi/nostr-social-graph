@@ -13,7 +13,8 @@ export const DEFAULT_GRAPH_RELAYS = [
 
 export type GraphDisplayColorMode = "clusters" | "distance";
 
-export const VALID_GRAPH_DISTANCES = new Set([1, 2, 3, 4, 1000]);
+export const INFINITE_GRAPH_DISTANCE = 1000;
+export const VALID_GRAPH_DISTANCES = new Set([1, 2, 3, 4, INFINITE_GRAPH_DISTANCE]);
 export const INFINITE_GRAPH_NODE_LIMIT = 0;
 export const GRAPH_NODE_LIMIT_OPTIONS = [
   1000,
@@ -59,7 +60,10 @@ export function defaultGraphNodeLimit(env?: {
     }
     return 50000;
   }
-  return 50000;
+  if ((memory !== undefined && memory <= 4) || (cores !== undefined && cores <= 2)) {
+    return 50000;
+  }
+  return 100000;
 }
 
 export interface GraphAppSettings {
@@ -95,7 +99,7 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   showOvermuted: false,
   showAvatars: true,
   showClusterLabels: false,
-  graphMaxDistance: 4,
+  graphMaxDistance: INFINITE_GRAPH_DISTANCE,
   graphNodeLimit: null,
   graphMaxClusters: DEFAULT_GRAPH_MAX_CLUSTERS,
   graphColorMode: "clusters",

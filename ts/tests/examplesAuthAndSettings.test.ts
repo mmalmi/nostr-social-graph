@@ -14,6 +14,7 @@ import {
   DEFAULT_GRAPH_RELAYS,
   defaultGraphNodeLimit,
   GRAPH_MAX_CLUSTERS_OPTIONS,
+  INFINITE_GRAPH_DISTANCE,
   INFINITE_GRAPH_MAX_CLUSTERS,
   INFINITE_GRAPH_NODE_LIMIT,
   normalizeAppSettings,
@@ -284,7 +285,7 @@ describe("examples settings store", () => {
     expect(settingsStore.getState().showOvermuted).toBe(false);
     expect(settingsStore.getState().showAvatars).toBe(true);
     expect(settingsStore.getState().showClusterLabels).toBe(false);
-    expect(settingsStore.getState().graphMaxDistance).toBe(4);
+    expect(settingsStore.getState().graphMaxDistance).toBe(INFINITE_GRAPH_DISTANCE);
     expect(settingsStore.getState().graphNodeLimit).toBeNull();
     expect(settingsStore.getState().graphMaxClusters).toBe(DEFAULT_GRAPH_MAX_CLUSTERS);
     expect(settingsStore.getState().graphColorMode).toBe("clusters");
@@ -333,8 +334,10 @@ describe("examples settings store", () => {
     }
     expect(defaultGraphNodeLimit({ innerWidth: 390, hardwareConcurrency: 4, deviceMemory: 4 })).toBe(10000);
     expect(defaultGraphNodeLimit({ innerWidth: 390, hardwareConcurrency: 6 })).toBe(50000);
-    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 4 })).toBe(50000);
-    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 8 })).toBe(50000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 4, deviceMemory: 4 })).toBe(50000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 2, deviceMemory: 8 })).toBe(50000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 4 })).toBe(100000);
+    expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 8 })).toBe(100000);
     expect(defaultGraphNodeLimit({ innerWidth: 1440, hardwareConcurrency: 2, deviceMemory: 2 })).toBe(10000);
 
     // Invalid display values fall back safely during normalization (legacy keys ignored)
@@ -345,7 +348,7 @@ describe("examples settings store", () => {
       graphDirection: "mutual",
       graphColorMode: "invalid" as unknown as "clusters",
     } as Record<string, unknown>);
-    expect(fallbackNorm.graphMaxDistance).toBe(4);
+    expect(fallbackNorm.graphMaxDistance).toBe(INFINITE_GRAPH_DISTANCE);
     expect(fallbackNorm.graphNodeLimit).toBeNull();
     expect(fallbackNorm.graphMaxClusters).toBe(DEFAULT_GRAPH_MAX_CLUSTERS);
     expect(fallbackNorm.graphColorMode).toBe("clusters");
