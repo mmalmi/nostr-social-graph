@@ -216,6 +216,8 @@ export interface VisualSubgraphOptions {
  * follower or muter opinion, `muters * threshold > followers` (or root mutes them directly).
  */
 export const DEFAULT_OVERMUTE_THRESHOLD = 3;
+export const DEFAULT_BRIDGE_MIN_OVERMUTED_FOLLOWS = 10;
+export const DEFAULT_BRIDGE_MIN_OVERMUTED_RATIO = 0.1;
 
 export interface VisualSubgraphData {
   nodeCount: number;
@@ -988,8 +990,36 @@ export class CompactSocialGraph {
       }
     }
 
-    // Build overmute-pruned visible BFS from root so accounts reachable ONLY through
-    // overmuted intermediaries (i.e. 0 visible known followers) are excluded from the
+    // Flag non-root bad-neighborhood bridges (>= 10 overmuted follows AND >= 10% of
+    // follows overmuted) via a single inverted pass over `overmutedIds`. Bridges stay
+    // visible themselves if not overmuted, but do not propagate outgoing follows in BFS.
+    const nonPropBits = new Uint32Array(bitWords);
+    if (overmutedIds.length >= DEFAULT_BRIDGE_MIN_OVERMUTED_FOLLOWS) {
+      const omFollowCounts = new Uint32Array(total);
+      const bridgeCandidates: number[] = [];
+      for (let i = 0; i < overmutedIds.length; i++) {
+        this.forEachFollowerId(overmutedIds[i], (u) => {
+          if (u === this.rootId || u < 0 || u >= total) return;
+          const next = ++omFollowCounts[u];
+          if (next === DEFAULT_BRIDGE_MIN_OVERMUTED_FOLLOWS) {
+            bridgeCandidates.push(u);
+          }
+        });
+      }
+      for (let i = 0; i < bridgeCandidates.length; i++) {
+        const u = bridgeCandidates[i];
+        const totalFollows = this.followingCountById(u);
+        if (
+          totalFollows > 0 &&
+          omFollowCounts[u] / totalFollows >= DEFAULT_BRIDGE_MIN_OVERMUTED_RATIO
+        ) {
+          nonPropBits[u >>> 5] |= 1 << (u & 31);
+        }
+      }
+    }
+
+    // Build overmute- and bridge-pruned visible BFS from root so accounts reachable ONLY
+    // through overmuted intermediaries or bad-neighborhood bridges are excluded from the
     // visible graph, follow-distance lists, isInSocialGraph, and live event ingress.
     const visDistances = new Int32Array(total).fill(-1);
     const visQueue = new Uint32Array(total);
@@ -1012,6 +1042,9 @@ export class CompactSocialGraph {
       while (du > vCurDist) {
         visOffsets.push(vHead - 1);
         vCurDist++;
+      }
+      if (u !== this.rootId && ((nonPropBits[u >>> 5] >>> (u & 31)) & 1) === 1) {
+        continue;
       }
       const nextDist = du + 1;
 

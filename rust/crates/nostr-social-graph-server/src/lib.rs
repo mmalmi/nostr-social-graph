@@ -15,21 +15,26 @@ use axum::{Json, Router};
 use indexmap::IndexMap;
 use nostr_sdk::hashes::{Hash, sha256};
 use nostr_sdk::{
-    Client as NostrClient, Filter, Keys, Kind, PublicKey, RelayPoolNotification, Timestamp,
-    ToBech32,
+    Alphabet, Client as NostrClient, Filter, Keys, Kind, PublicKey, RelayPoolNotification,
+    SingleLetterTag, Timestamp, ToBech32,
 };
-use nostr_social_graph::{BinaryBudget, NostrEvent, SocialGraph};
+use nostr_social_graph::{BinaryBudget, NostrEvent, PropagationPolicy, ReportState, SocialGraph};
 use nostr_social_graph_hashtree::GraphCheckpoint;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{error, info, warn};
 
+pub mod follow_churn;
 mod forwarding;
 mod graph_crawl;
 mod publisher;
 mod relay_mirror;
 mod snapshot_manifest;
+pub use follow_churn::{
+    DEFAULT_CHURN_MIN_ADD_HOURS, DEFAULT_CHURN_MIN_REMOVE_HOURS, FollowChurnEntry,
+    FollowChurnTracker,
+};
 use forwarding::Forwarder;
 pub use snapshot_manifest::{SNAPSHOT_FILES, SnapshotFile, SnapshotManifest};
 
@@ -40,6 +45,9 @@ pub use relay_mirror::{
 
 // Two replaceable kinds per author fit below relays with a 100-event cap.
 const MAX_GRAPH_CRAWL_AUTHORS: usize = 32;
+const MAX_REPORT_CRAWL_AUTHORS: usize = 64;
+const REPORT_STATE_FILE: &str = "graph-reports.bin";
+const FOLLOW_CHURN_FILE: &str = "follow-churn.json";
 const FORWARD_REPAIR_BACKOFF: Duration = Duration::from_secs(30);
 const LIVE_ALLOWLIST_INTERVAL: Duration = Duration::from_secs(5);
 const PROFILE_NAME_MAX_LENGTH: usize = 100;
@@ -582,6 +590,7 @@ pub struct AppState {
     profiles: Arc<RwLock<ProfileStore>>,
     profile_index_path: Arc<PathBuf>,
     freshness: Arc<RwLock<GraphFreshness>>,
+    churn: Arc<RwLock<FollowChurnTracker>>,
     mobile_snapshot: Arc<Mutex<BTreeMap<String, MobileSnapshot>>>,
 }
 
@@ -591,11 +600,26 @@ impl AppState {
         profiles: Arc<RwLock<ProfileStore>>,
         profile_index_path: impl AsRef<Path>,
     ) -> Self {
+        Self::new_shared_with_churn(
+            graph,
+            profiles,
+            profile_index_path,
+            Arc::new(RwLock::new(FollowChurnTracker::default())),
+        )
+    }
+
+    pub fn new_shared_with_churn(
+        graph: Arc<RwLock<SocialGraph>>,
+        profiles: Arc<RwLock<ProfileStore>>,
+        profile_index_path: impl AsRef<Path>,
+        churn: Arc<RwLock<FollowChurnTracker>>,
+    ) -> Self {
         Self {
             graph,
             profiles,
             profile_index_path: Arc::new(profile_index_path.as_ref().to_path_buf()),
             freshness: Arc::new(RwLock::new(GraphFreshness::default())),
+            churn,
             mobile_snapshot: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -614,6 +638,10 @@ impl AppState {
 
     pub fn graph(&self) -> Arc<RwLock<SocialGraph>> {
         Arc::clone(&self.graph)
+    }
+
+    pub fn churn(&self) -> Arc<RwLock<FollowChurnTracker>> {
+        Arc::clone(&self.churn)
     }
 
     pub fn profiles(&self) -> Arc<RwLock<ProfileStore>> {
@@ -667,6 +695,7 @@ pub struct ServerConfig {
     pub root: String,
     pub relay_urls: Vec<String>,
     pub crawl_distance: Option<u32>,
+    pub report_crawl_distance: Option<u32>,
     pub profile_distance: Option<u32>,
     pub profile_limit: Option<usize>,
     pub crawl_batch_size: usize,
@@ -708,6 +737,10 @@ impl ServerConfig {
                     .ok()
                     .or_else(|| std::env::var("CRAWL_DISTANCE").ok()),
                 Some(4),
+            ),
+            report_crawl_distance: parse_optional_distance(
+                std::env::var("REPORT_CRAWL_DISTANCE").ok(),
+                Some(2),
             ),
             profile_distance: parse_optional_distance(
                 std::env::var("PROFILE_CRAWL_DISTANCE").ok(),
@@ -850,6 +883,40 @@ fn write_graph_freshness(config: &ServerConfig, status: &GraphFreshness) -> Resu
     Ok(())
 }
 
+fn load_report_state(data_dir: &Path, graph: &mut SocialGraph) {
+    let path = data_dir.join(REPORT_STATE_FILE);
+    let Ok(bytes) = fs::read(&path) else {
+        return;
+    };
+    match ReportState::from_binary(&bytes) {
+        Ok(state) => {
+            graph.import_report_state(&state, false);
+            info!(
+                "loaded {} report edges ({} events, {} deletions) from {}",
+                graph.report_count(),
+                state.events.len(),
+                state.deleted.len(),
+                path.display()
+            );
+        }
+        Err(error) => warn!(
+            "ignoring unreadable report sidecar {}: {error}",
+            path.display()
+        ),
+    }
+}
+
+fn save_report_state(data_dir: &Path, graph: &SocialGraph) -> Result<()> {
+    let state = graph.export_report_state();
+    let path = data_dir.join(REPORT_STATE_FILE);
+    if state.events.is_empty() && state.deleted.is_empty() && !path.exists() {
+        return Ok(());
+    }
+    let bytes = state.to_binary();
+    write_profile_atomic(&path, &bytes)?;
+    Ok(())
+}
+
 pub async fn run(config: ServerConfig) -> Result<()> {
     if config.relay_urls.is_empty() {
         return Err(ServerError::Io(std::io::Error::other(
@@ -869,28 +936,37 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     // repair all known lists on startup, also hydrating legacy revision IDs.
     let initial_graph_since = None;
 
-    let (checkpoint, graph) = open_producer_graph(
+    let (checkpoint, mut graph) = open_producer_graph(
         &config.root,
         &config.graph_db_dir,
         config.legacy_graph_binary_path.as_deref(),
     )?;
+    load_report_state(&config.data_dir, &mut graph);
+    let churn_path = config.data_dir.join(FOLLOW_CHURN_FILE);
+    let mut churn_tracker = FollowChurnTracker::load_or_default(&churn_path);
+    churn_tracker.prune_stale(unix_timestamp());
+    let initial_churn_bridges = churn_tracker.high_churn_pubkeys(unix_timestamp());
     let profiles = ProfileStore::load_or_default(&config.profile_data_path)?;
     profiles.write_profile_index(&config.profile_index_path)?;
 
     info!(
-        "loaded graph with {} users and {} profiles",
+        "loaded graph with {} users, {} reports, {} high-churn bridges and {} profiles",
         graph.size().users,
+        graph.report_count(),
+        initial_churn_bridges.len(),
         profiles.profile_count()
     );
 
-    forwarding::refresh_allowlist(&graph)?;
+    forwarding::refresh_allowlist(&graph, &initial_churn_bridges)?;
     trim_allocator();
     let graph = Arc::new(RwLock::new(graph));
+    let churn = Arc::new(RwLock::new(churn_tracker));
     let profiles = Arc::new(RwLock::new(profiles));
-    let state = AppState::new_shared(
+    let state = AppState::new_shared_with_churn(
         Arc::clone(&graph),
         Arc::clone(&profiles),
         &config.profile_index_path,
+        Arc::clone(&churn),
     );
 
     state
@@ -909,6 +985,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     let forwarder = Forwarder::from_env(&config.data_dir, Arc::clone(&freshness)).await?;
     let sync_forwarder = forwarder.clone();
     let sync_graph = Arc::clone(&graph);
+    let sync_churn = Arc::clone(&churn);
     let sync_profiles = Arc::clone(&profiles);
     let sync_config = config.clone();
     let sync_client = client.clone();
@@ -919,6 +996,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
             sync_config,
             checkpoint,
             sync_graph,
+            sync_churn,
             sync_profiles,
             initial_graph_since,
             Arc::clone(&sync_freshness),
@@ -954,6 +1032,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     });
 
     let live_graph = Arc::clone(&graph);
+    let live_churn = Arc::clone(&churn);
     let live_profiles = Arc::clone(&profiles);
     let live_config = config.clone();
     let live_client = client.clone();
@@ -962,6 +1041,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
             live_client,
             live_config,
             live_graph,
+            live_churn,
             live_profiles,
             Arc::clone(&freshness),
             forwarder,
@@ -1129,19 +1209,33 @@ async fn health(State(state): State<AppState>) -> Response {
         .read()
         .expect("freshness lock poisoned")
         .clone();
-    let healthy = freshness.healthy_at(unix_timestamp());
-    let graph = state.graph.read().expect("graph lock poisoned");
-    let stats = graph.size();
+    let now = unix_timestamp();
+    let healthy = freshness.healthy_at(now);
+    let (stats, reports) = {
+        let graph = state.graph.read().expect("graph lock poisoned");
+        (graph.size(), graph.report_count())
+    };
+    let high_churn_bridges = state
+        .churn
+        .read()
+        .expect("churn lock poisoned")
+        .high_churn_pubkeys(now)
+        .len();
     let mut response = (
         if healthy {
             StatusCode::OK
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         },
-        Json(
-            serde_json::json!({"healthy": healthy, "freshness": freshness,
-            "users": stats.users, "follows": stats.follows, "mutes": stats.mutes}),
-        ),
+        Json(serde_json::json!({
+            "healthy": healthy,
+            "freshness": freshness,
+            "users": stats.users,
+            "follows": stats.follows,
+            "mutes": stats.mutes,
+            "reports": reports,
+            "high_churn_bridges": high_churn_bridges,
+        })),
     )
         .into_response();
     response
@@ -1163,7 +1257,11 @@ struct MobileGraphQuery {
     root: Option<String>,
 }
 
-fn mobile_snapshot_bytes(graph: &SocialGraph, root: &str) -> std::io::Result<Vec<u8>> {
+fn mobile_snapshot_bytes(
+    graph: &SocialGraph,
+    root: &str,
+    extra_non_propagating: &[String],
+) -> std::io::Result<Vec<u8>> {
     let budget = BinaryBudget {
         max_nodes: Some(30_000),
         max_edges: Some(180_000),
@@ -1171,7 +1269,13 @@ fn mobile_snapshot_bytes(graph: &SocialGraph, root: &str) -> std::io::Result<Vec
         max_edges_per_node: Some(500),
     };
     let bytes = graph
-        .to_binary_for_root_with_budget(root, budget)
+        .to_binary_for_root_with_budget_and_policy(
+            root,
+            budget,
+            4,
+            PropagationPolicy::default(),
+            extra_non_propagating,
+        )
         .map_err(std::io::Error::other)?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(std::io::Error::other(
@@ -1208,8 +1312,13 @@ async fn mobile_graph_binary(
         .get(&root)
         .is_none_or(|snapshot| now.saturating_sub(snapshot.generated_at) >= 60)
     {
+        let churn_bridges = state
+            .churn
+            .read()
+            .expect("churn lock poisoned")
+            .high_churn_pubkeys(now);
         let graph = state.graph.read().expect("graph lock poisoned");
-        match mobile_snapshot_bytes(&graph, &root) {
+        match mobile_snapshot_bytes(&graph, &root, &churn_bridges) {
             Ok(binary) => {
                 let etag =
                     HeaderValue::from_str(&format!("\"{}:{}\"", root, sha256::Hash::hash(&binary)))
@@ -1294,11 +1403,19 @@ async fn social_graph_binary(
     }
 }
 
-fn allowlist_text(graph: &SocialGraph, max_distance: Option<u32>) -> String {
+fn allowlist_text(
+    graph: &SocialGraph,
+    max_distance: Option<u32>,
+    extra_non_propagating: &[String],
+) -> String {
     let mut body = String::new();
-    for pubkey in graph.non_overmuted_users_in_distance_order(
+    for pubkey in graph.non_overmuted_users_with_policy(
         max_distance,
-        relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+        PropagationPolicy {
+            overmute_threshold: relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+            ..PropagationPolicy::default()
+        },
+        extra_non_propagating,
     ) {
         body.push_str(&pubkey);
         body.push('\n');
@@ -1310,8 +1427,13 @@ async fn allowlist(
     State(state): State<AppState>,
     Query(query): Query<SocialGraphQuery>,
 ) -> Response {
+    let churn_bridges = state
+        .churn
+        .read()
+        .expect("churn lock poisoned")
+        .high_churn_pubkeys(unix_timestamp());
     let graph = state.graph.read().expect("graph lock poisoned");
-    let body = allowlist_text(&graph, query.max_distance);
+    let body = allowlist_text(&graph, query.max_distance, &churn_bridges);
     let mut response = body.into_response();
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -1457,6 +1579,7 @@ async fn with_live_allowlist_maintenance<F: std::future::Future>(
     future: F,
     tick: &mut tokio::time::Interval,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     forwarder: Option<&Forwarder>,
 ) -> F::Output {
     tokio::pin!(future);
@@ -1465,7 +1588,14 @@ async fn with_live_allowlist_maintenance<F: std::future::Future>(
             result = &mut future => return result,
             _ = tick.tick() => {
                 if let Some(forwarder) = forwarder {
-                    forwarder.refresh_allowlist_if_dirty(&graph.read().expect("graph lock"));
+                    let churn_bridges = churn
+                        .read()
+                        .expect("churn lock")
+                        .high_churn_pubkeys(unix_timestamp());
+                    forwarder.refresh_allowlist_if_dirty(
+                        &graph.read().expect("graph lock"),
+                        &churn_bridges,
+                    );
                 }
             }
         }
@@ -1498,11 +1628,13 @@ async fn wait_for_sync_interval_or_repair(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_loop(
     client: NostrClient,
     config: ServerConfig,
     mut checkpoint: GraphCheckpoint,
     graph: Arc<RwLock<SocialGraph>>,
+    churn: Arc<RwLock<FollowChurnTracker>>,
     profiles: Arc<RwLock<ProfileStore>>,
     initial_graph_since: Option<u64>,
     freshness: Arc<RwLock<GraphFreshness>>,
@@ -1523,6 +1655,7 @@ async fn sync_loop(
                 tokio::time::sleep(FORWARD_REPAIR_BACKOFF),
                 &mut maintenance,
                 &graph,
+                &churn,
                 forwarder.as_ref(),
             )
             .await;
@@ -1552,12 +1685,14 @@ async fn sync_loop(
                 &config,
                 &mut checkpoint,
                 &graph,
+                &churn,
                 requested_since,
                 &freshness,
                 forwarder.as_ref(),
             ),
             &mut maintenance,
             &graph,
+            &churn,
             forwarder.as_ref(),
         )
         .await
@@ -1570,6 +1705,7 @@ async fn sync_loop(
                 forwarder.drain(),
                 &mut maintenance,
                 &graph,
+                &churn,
                 Some(forwarder),
             )
             .await;
@@ -1589,17 +1725,33 @@ async fn sync_loop(
         let mut committed_bytes = None;
         let mut completed_at = 0;
         let graph_result: Result<()> = (|| {
+            let churn_bridges = {
+                let mut churn_guard = churn.write().expect("churn lock poisoned");
+                let now = unix_timestamp();
+                churn_guard.prune_stale(now);
+                let bridges = churn_guard.high_churn_pubkeys(now);
+                let churn_path = config.data_dir.join(FOLLOW_CHURN_FILE);
+                if (churn_guard.tracked_count() > 0 || churn_path.exists())
+                    && let Err(error) = churn_guard.save_atomic(&churn_path)
+                {
+                    warn!("could not persist follow churn tracker: {error}");
+                }
+                bridges
+            };
             {
                 let graph_guard = graph.read().expect("graph lock poisoned");
                 if let Some(bytes) =
                     persist_graph_checkpoint(&config, &mut checkpoint, &graph_guard, capture)?
                 {
-                    match publisher::GraphFiles::capture(&graph_guard, bytes) {
+                    match publisher::GraphFiles::capture(&graph_guard, bytes, &churn_bridges) {
                         Ok(files) => committed_bytes = Some(files),
                         Err(error) => warn!("could not capture named graph export: {error}"),
                     }
                 }
-                forwarding::refresh_allowlist(&graph_guard)?;
+                if let Err(error) = save_report_state(&config.data_dir, &graph_guard) {
+                    warn!("could not persist report state sidecar: {error}");
+                }
+                forwarding::refresh_allowlist(&graph_guard, &churn_bridges)?;
             }
             if let Some(error) = graph_error {
                 return Err(error);
@@ -1677,6 +1829,7 @@ async fn sync_loop(
             wait_for_sync_interval_or_repair(config.sync_interval, &freshness),
             &mut maintenance,
             &graph,
+            &churn,
             forwarder.as_ref(),
         )
         .await;
@@ -1757,7 +1910,21 @@ async fn subscribe_live_notifications(client: &NostrClient) -> Result<()> {
     client
         .subscribe(
             Filter::new()
-                .kinds(vec![Kind::from(3_u16), Kind::from(10_000_u16)])
+                .kinds(vec![
+                    Kind::from(3_u16),
+                    Kind::from(10_000_u16),
+                    Kind::from(1_984_u16),
+                ])
+                .since(since),
+            None,
+        )
+        .await
+        .map_err(|error| ServerError::Io(std::io::Error::other(error.to_string())))?;
+    client
+        .subscribe(
+            Filter::new()
+                .kind(Kind::from(5_u16))
+                .custom_tag(SingleLetterTag::lowercase(Alphabet::K), "1984")
                 .since(since),
             None,
         )
@@ -1774,6 +1941,7 @@ async fn notification_loop(
     client: NostrClient,
     config: ServerConfig,
     graph: Arc<RwLock<SocialGraph>>,
+    churn: Arc<RwLock<FollowChurnTracker>>,
     profiles: Arc<RwLock<ProfileStore>>,
     freshness: Arc<RwLock<GraphFreshness>>,
     forwarder: Option<Forwarder>,
@@ -1787,29 +1955,36 @@ async fn notification_loop(
                 event,
                 ..
             }) => {
-                // The bounded batch collector owns crawl events. Processing them
+                // The bounded batch collectors own crawl events. Processing them
                 // here too doubles forwarding and can overflow the live queue.
-                if subscription_id.as_str().starts_with("graph-crawl-") {
+                let sub = subscription_id.as_str();
+                if sub.starts_with("graph-crawl-") || sub.starts_with("report-crawl-") {
                     continue;
                 }
-                if matches!(event.kind.as_u16(), 3 | 10000) {
+                if matches!(event.kind.as_u16(), 3 | 10_000 | 1_984 | 5) {
                     freshness
                         .write()
                         .expect("freshness lock poisoned")
                         .last_live_event_at = Some(unix_timestamp());
                 }
-                handle_live_event(&config, &graph, &profiles, &event);
+                let allowlist_affected =
+                    handle_live_event(&config, &graph, &churn, &profiles, &event);
                 if let Some(forwarder) = &forwarder {
-                    let winner = graph
-                        .read()
-                        .expect("graph lock")
-                        .get_list_revision(&event.pubkey.to_hex(), event.kind.as_u16() as u32)
-                        .is_some_and(|revision| revision.id == event.id.to_hex());
-                    if winner {
-                        // A winning follow or mute list may introduce graph IDs.
-                        // Coalesce these hints instead of scanning/writing per event.
+                    let kind = event.kind.as_u16();
+                    if matches!(kind, 3 | 10_000) {
+                        let winner = graph
+                            .read()
+                            .expect("graph lock")
+                            .get_list_revision(&event.pubkey.to_hex(), kind as u32)
+                            .is_some_and(|revision| revision.id == event.id.to_hex());
+                        if winner {
+                            // A winning follow or mute list may introduce graph IDs.
+                            // Coalesce these hints instead of scanning/writing per event.
+                            forwarder.mark_allowlist_dirty();
+                            forwarder.try_enqueue(&event);
+                        }
+                    } else if allowlist_affected {
                         forwarder.mark_allowlist_dirty();
-                        forwarder.try_enqueue(&event);
                     }
                 }
             }
@@ -1829,11 +2004,13 @@ async fn notification_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_graph_once(
     client: &NostrClient,
     config: &ServerConfig,
     checkpoint: &mut GraphCheckpoint,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     since: Option<u64>,
     freshness: &Arc<RwLock<GraphFreshness>>,
     forwarder: Option<&Forwarder>,
@@ -1848,7 +2025,13 @@ async fn sync_graph_once(
             break;
         }
 
-        forwarding::refresh_allowlist(&graph.read().expect("graph lock"))?;
+        {
+            let churn_bridges = churn
+                .read()
+                .expect("churn lock")
+                .high_churn_pubkeys(unix_timestamp());
+            forwarding::refresh_allowlist(&graph.read().expect("graph lock"), &churn_bridges)?;
+        }
         let authors = graph
             .read()
             .expect("graph lock poisoned")
@@ -1877,6 +2060,7 @@ async fn sync_graph_once(
             config.crawl_batch_size.clamp(1, MAX_GRAPH_CRAWL_AUTHORS),
             since,
             graph,
+            churn,
             freshness,
             forwarder,
         )
@@ -1901,13 +2085,101 @@ async fn sync_graph_once(
         current_distance = current_distance.saturating_add(1);
     }
 
+    if let Err(error) = sync_reports_once(client, config, graph, since).await {
+        warn!("report crawl incomplete (non-fatal): {error}");
+    }
+
+    Ok(())
+}
+
+async fn sync_reports_once(
+    client: &NostrClient,
+    config: &ServerConfig,
+    graph: &Arc<RwLock<SocialGraph>>,
+    since: Option<u64>,
+) -> Result<()> {
+    let Some(report_distance) = config.report_crawl_distance else {
+        return Ok(());
+    };
+    let effective_distance = match config.crawl_distance {
+        Some(crawl_distance) => report_distance.min(crawl_distance),
+        None => report_distance,
+    };
+    let authors = graph
+        .read()
+        .expect("graph lock poisoned")
+        .users_in_distance_order(Some(effective_distance));
+    if authors.is_empty() {
+        return Ok(());
+    }
+
+    let mut applied_reports = 0usize;
+    let pubkeys = parse_public_keys(&authors);
+    for chunk in pubkeys.chunks(MAX_REPORT_CRAWL_AUTHORS) {
+        let mut filter = Filter::new()
+            .authors(chunk.to_vec())
+            .kind(Kind::from(1_984_u16));
+        if let Some(since) = since {
+            filter = filter.since(Timestamp::from(since));
+        }
+        let events = fetch_regular_batch(client, filter, "report").await?;
+        if events.is_empty() {
+            continue;
+        }
+        let mut guard = graph.write().expect("graph lock poisoned");
+        for event in events {
+            if let Some(parsed) = sdk_event_to_social_graph_event(&event) {
+                guard.handle_event(&parsed, false, 1.0);
+                applied_reports += 1;
+            }
+        }
+    }
+
+    // Fetch NIP-09 kind 5 deletions for authors who have active stored reports,
+    // catching clients that omit the optional `["k", "1984"]` tag.
+    let reporters = graph.read().expect("graph lock poisoned").get_reporters();
+    let reporter_keys = parse_public_keys(&reporters);
+    let mut applied_deletions = 0usize;
+    for chunk in reporter_keys.chunks(MAX_REPORT_CRAWL_AUTHORS) {
+        let mut filter = Filter::new()
+            .authors(chunk.to_vec())
+            .kind(Kind::from(5_u16));
+        if let Some(since) = since {
+            filter = filter.since(Timestamp::from(since));
+        }
+        let events = fetch_regular_batch(client, filter, "report").await?;
+        if events.is_empty() {
+            continue;
+        }
+        let mut guard = graph.write().expect("graph lock poisoned");
+        for event in events {
+            if let Some(parsed) = sdk_event_to_social_graph_event(&event) {
+                guard.handle_event(&parsed, false, 1.0);
+                applied_deletions += 1;
+            }
+        }
+    }
+
+    if applied_reports > 0 || applied_deletions > 0 {
+        info!(
+            "processed {applied_reports} report events and {applied_deletions} deletion events through distance {effective_distance}"
+        );
+    }
     Ok(())
 }
 
 // The SDK convenience fetch returns Ok(empty) even if every relay is offline.
 // A crawl watermark requires an actual EOSE, not merely a completed timeout.
 async fn fetch_graph_batch(client: &NostrClient, filter: Filter) -> Result<Vec<nostr_sdk::Event>> {
-    fetch_crawl_batch(client, filter, "graph", false).await
+    fetch_crawl_batch(client, filter, "graph", false, true).await
+}
+
+async fn fetch_regular_batch(
+    client: &NostrClient,
+    filter: Filter,
+    kind: &str,
+) -> Result<Vec<nostr_sdk::Event>> {
+    fetch_crawl_batch(client, filter, kind, false, false).await
 }
 
 async fn fetch_crawl_batch(
@@ -1915,6 +2187,7 @@ async fn fetch_crawl_batch(
     filter: Filter,
     kind: &str,
     require_all_eose: bool,
+    replaceable: bool,
 ) -> Result<Vec<nostr_sdk::Event>> {
     use nostr_sdk::{RelayMessage, SubscriptionId};
     let id = SubscriptionId::new(format!("{kind}-crawl-{}", SubscriptionId::generate()));
@@ -1939,6 +2212,7 @@ async fn fetch_crawl_batch(
     let mut pending = subscribed.success;
     let mut completed = false;
     let mut winners = BTreeMap::<(String, u16), nostr_sdk::Event>::new();
+    let mut regular = BTreeMap::<String, nostr_sdk::Event>::new();
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match notifications.recv().await {
@@ -1949,13 +2223,19 @@ async fn fetch_crawl_batch(
                     } if subscription_id.as_ref() == &id => {
                         if filter.match_event(&event, Default::default()) && event.verify().is_ok()
                         {
-                            let key = (event.pubkey.to_hex(), event.kind.as_u16());
-                            let replace = winners.get(&key).is_none_or(|old| {
-                                event.created_at > old.created_at
-                                    || (event.created_at == old.created_at && event.id < old.id)
-                            });
-                            if replace {
-                                winners.insert(key, event.into_owned());
+                            if replaceable {
+                                let key = (event.pubkey.to_hex(), event.kind.as_u16());
+                                let replace = winners.get(&key).is_none_or(|old| {
+                                    event.created_at > old.created_at
+                                        || (event.created_at == old.created_at && event.id < old.id)
+                                });
+                                if replace {
+                                    winners.insert(key, event.into_owned());
+                                }
+                            } else {
+                                regular
+                                    .entry(event.id.to_hex())
+                                    .or_insert_with(|| event.into_owned());
                             }
                         }
                     }
@@ -1986,7 +2266,11 @@ async fn fetch_crawl_batch(
             "{kind} crawl timed out without completed EOSE"
         ))));
     }
-    Ok(winners.into_values().collect())
+    Ok(if replaceable {
+        winners.into_values().collect()
+    } else {
+        regular.into_values().collect()
+    })
 }
 
 async fn fetch_graph_events(
@@ -1994,6 +2278,7 @@ async fn fetch_graph_events(
     authors: &[String],
     since: Option<u64>,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     forwarder: Option<&Forwarder>,
 ) -> Result<()> {
     let pubkeys = parse_public_keys(authors);
@@ -2006,7 +2291,7 @@ async fn fetch_graph_events(
         events.extend(fetch_graph_batch(client, graph_filter(chunk.to_vec(), since)).await?);
     }
 
-    apply_graph_events(events, authors.len(), graph, forwarder).await;
+    apply_graph_events(events, authors.len(), graph, churn, forwarder).await;
     Ok(())
 }
 
@@ -2014,15 +2299,22 @@ async fn apply_graph_events(
     events: Vec<nostr_sdk::Event>,
     author_count: usize,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     forwarder: Option<&Forwarder>,
 ) {
     let mut forward = Vec::new();
     let mut applied = 0usize;
+    let mut churn_updates = Vec::new();
     {
         let mut guard = graph.write().expect("graph lock poisoned");
         for event in events.into_iter() {
             if let Some(parsed) = sdk_event_to_social_graph_event(&event) {
-                guard.handle_event(&parsed, true, 1.0);
+                if let Some(update) = guard.handle_event_with_diff(&parsed, true, 1.0)
+                    && update.replaced_existing
+                    && (update.added > 0 || update.removed > 0)
+                {
+                    churn_updates.push((parsed.pubkey.clone(), parsed.created_at, update));
+                }
                 applied += 1;
                 if guard
                     .get_list_revision(&parsed.pubkey, parsed.kind)
@@ -2031,6 +2323,12 @@ async fn apply_graph_events(
                     forward.push(event);
                 }
             }
+        }
+    }
+    if !churn_updates.is_empty() {
+        let mut churn_guard = churn.write().expect("churn lock poisoned");
+        for (pubkey, created_at, update) in churn_updates {
+            churn_guard.record_update(&pubkey, created_at, update);
         }
     }
     if let Some(forwarder) = forwarder {
@@ -2046,19 +2344,38 @@ async fn apply_graph_events(
 fn handle_live_event(
     config: &ServerConfig,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     profiles: &Arc<RwLock<ProfileStore>>,
     event: &nostr_sdk::Event,
-) {
+) -> bool {
     let Some(event) = sdk_event_to_social_graph_event(event) else {
-        return;
+        return false;
     };
 
     match event.kind {
-        3 | 10_000 => {
-            graph
+        3 => {
+            let update = graph
                 .write()
                 .expect("graph lock poisoned")
-                .handle_event(&event, false, 1.0);
+                .handle_event_with_diff(&event, false, 1.0);
+            if let Some(update) = update
+                && update.replaced_existing
+                && (update.added > 0 || update.removed > 0)
+            {
+                churn.write().expect("churn lock poisoned").record_update(
+                    &event.pubkey,
+                    event.created_at,
+                    update,
+                );
+                return true;
+            }
+            false
+        }
+        10_000 | 1_984 | 5 => {
+            let mut guard = graph.write().expect("graph lock poisoned");
+            let before_reports = guard.report_count();
+            guard.handle_event(&event, false, 1.0);
+            event.kind == 10_000 || guard.report_count() != before_reports
         }
         0 => {
             let distance = graph
@@ -2075,8 +2392,9 @@ fn handle_live_event(
                     .expect("profile lock poisoned")
                     .apply_event(&event);
             }
+            false
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -2148,7 +2466,7 @@ async fn fetch_profile_events(
     }
 
     let filter = profile_filter(pubkeys, since);
-    let events = fetch_crawl_batch(client, filter, "profile", true).await?;
+    let events = fetch_crawl_batch(client, filter, "profile", true, true).await?;
 
     let mut guard = profiles.write().expect("profile lock poisoned");
     let mut applied = 0usize;
@@ -2390,7 +2708,7 @@ mod graph_crawl_tests {
             None,
         );
         assert!(
-            fetch_crawl_batch(&client, filter, "profile", true)
+            fetch_crawl_batch(&client, filter, "profile", true, true)
                 .await
                 .is_err()
         );

@@ -27,16 +27,22 @@ impl GraphFiles {
     // The caller holds the same graph read lock used to persist this checkpoint.
     // Produce both projections from that graph; decoding v4 would duplicate all
     // adjacency, reverse and distance indexes on the crawler.
-    pub(super) fn capture(graph: &SocialGraph, full_v4: Vec<u8>) -> io::Result<Self> {
+    pub(super) fn capture(
+        graph: &SocialGraph,
+        full_v4: Vec<u8>,
+        extra_non_propagating: &[String],
+    ) -> io::Result<Self> {
         let started = Instant::now();
         let full_v3 = graph
             .to_binary_with_budget_version(BinaryBudget::default(), 3)
             .map_err(io::Error::other)?;
-        let mobile = mobile_snapshot_bytes(graph, graph.get_root())?;
+        let mobile = mobile_snapshot_bytes(graph, graph.get_root(), extra_non_propagating)?;
         let discovery_mobile = (graph.get_root() != super::MOBILE_DISCOVERY_ROOT)
-            .then(|| mobile_snapshot_bytes(graph, super::MOBILE_DISCOVERY_ROOT))
+            .then(|| {
+                mobile_snapshot_bytes(graph, super::MOBILE_DISCOVERY_ROOT, extra_non_propagating)
+            })
             .transpose()?;
-        let allowlist = allowlist_text(graph, None);
+        let allowlist = allowlist_text(graph, None, extra_non_propagating);
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             full_v3_bytes = full_v3.len(),

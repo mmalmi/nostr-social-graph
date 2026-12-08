@@ -1,3 +1,6 @@
+import { SocialGraphUtils, type PropagationPolicy } from './SocialGraphUtils.js';
+import type { SocialGraph } from './SocialGraph.js';
+
 /** Optional, synchronous graph scoring. Import from nostr-social-graph/ranking.
  * No timers, networking, storage, or changes to the supplied graph.
  * Run in a worker for large inputs; cache by root and graph revision in the app.
@@ -9,9 +12,17 @@ export interface RankingGraph {
     str(id: number): string;
     followedByUser: ReadonlyMap<number, ReadonlySet<number>>;
     mutedByUser: ReadonlyMap<number, ReadonlySet<number>>;
+    reportedByUser?: ReadonlyMap<number, ReadonlySet<number>>;
   };
 }
-export interface RankingLimits { maxNodes?: number; maxEdges?: number }
+export interface RankingLimits {
+  maxNodes?: number;
+  maxEdges?: number;
+  /** Optional propagation filter excluding overmuted nodes and bad-neighborhood bridges. */
+  policy?: PropagationPolicy;
+  /** Optional extra non-propagating pubkeys (e.g. high-churn `kind 3` bots). */
+  extraNonPropagating?: Iterable<string>;
+}
 export interface RankingOptions {
   algorithm?: 'pagerank' | 'graperank';
   /** PageRank continuation probability; remaining mass restarts at the root. */
@@ -72,6 +83,16 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
   const root = graph.getRoot(), data = graph.getInternalData();
   if (!data.ids.has(root)) throw new Error('Ranking root is absent');
   const rootId = data.ids.id(root), blocked = data.mutedByUser.get(rootId);
+  const reportedByUser = data.reportedByUser;
+  const rootReports = reportedByUser?.get(rootId);
+  const rootFollows = data.followedByUser.get(rootId);
+  const masks = limits.policy !== undefined
+    ? SocialGraphUtils.computePropagationMasks(
+        graph as unknown as SocialGraph,
+        limits.policy,
+        limits.extraNonPropagating,
+      )
+    : null;
   const idsAny = data.ids as { isDense?: boolean; denseLength?: number; denseStrings?: readonly (string | undefined)[] | null };
   const denseLen = idsAny.isDense && typeof idsAny.denseLength === 'number' ? idsAny.denseLength : 0;
   const denseStrs = idsAny.denseStrings ?? null;
@@ -85,14 +106,25 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
   const mutedByUser = data.mutedByUser;
 
   for (let head = 0; head < ids.length; head++) {
-    const owner = ids[head], muted = mutedByUser.get(owner);
+    const owner = ids[head];
+    if (masks !== null && owner !== rootId && masks.nonPropagating.has(owner)) {
+      followOffsets.push(follows);
+      continue;
+    }
+    const muted = mutedByUser.get(owner);
     const hasMuted = muted !== undefined && muted.size > 0;
     const followed = followedByUser.get(owner);
     if (followed && followed.size > 0) {
       if (densePos !== null) {
         for (const target of followed) {
           if (++inspected > maxEdges) throw new RangeError('maxEdges');
-          if (target === owner || (target !== rootId && blocked?.has(target)) || (hasMuted && muted.has(target))) continue;
+          const rootReported =
+            target !== rootId &&
+            rootReports !== undefined &&
+            rootReports.has(target) &&
+            !(rootFollows?.has(target));
+          const policyOvermuted = target !== rootId && masks !== null && masks.overmuted.has(target);
+          if (target === owner || (target !== rootId && blocked?.has(target)) || rootReported || policyOvermuted || (hasMuted && muted.has(target))) continue;
           follows++;
           if (target >= 0 && target < denseLen) {
             if (densePos[target] === -1) {
@@ -107,7 +139,13 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
       } else {
         for (const target of followed) {
           if (++inspected > maxEdges) throw new RangeError('maxEdges');
-          if (target === owner || (target !== rootId && blocked?.has(target)) || (hasMuted && muted.has(target))) continue;
+          const rootReported =
+            target !== rootId &&
+            rootReports !== undefined &&
+            rootReports.has(target) &&
+            !(rootFollows?.has(target));
+          const policyOvermuted = target !== rootId && masks !== null && masks.overmuted.has(target);
+          if (target === owner || (target !== rootId && blocked?.has(target)) || rootReported || policyOvermuted || (hasMuted && muted.has(target))) continue;
           follows++;
           if (!sparsePos!.has(target)) {
             if (ids.length >= maxNodes) throw new RangeError('maxNodes');
@@ -124,7 +162,8 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
     followOffsets.push(follows);
   }
   // Accepted follows always reach another included node, so the traversal
-  // already counted them. Only mutes need a pass after reachability is known.
+  // already counted them. Only mutes (and active kind 1984 reports) need a pass
+  // after reachability is known.
   // Retain one offset per node, never a second growing copy of all edges.
   const n = ids.length;
   const offsets = Uint32Array.from(followOffsets), muteOffsets = new Uint32Array(n + 1);
@@ -136,6 +175,22 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
       if (muted && muted.size > 0) {
         for (const target of muted) {
           if (target !== id && target >= 0 && target < denseLen && densePos[target] !== -1) count++;
+        }
+      }
+      const reported = reportedByUser?.get(id);
+      if (reported && reported.size > 0) {
+        const followed = followedByUser.get(id);
+        for (const target of reported) {
+          if (
+            target !== id &&
+            !(muted?.has(target)) &&
+            !(followed?.has(target)) &&
+            target >= 0 &&
+            target < denseLen &&
+            densePos[target] !== -1
+          ) {
+            count++;
+          }
         }
       }
       muteOffsets[i + 1] = count;
@@ -150,6 +205,15 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
           if (target !== id && sparsePos!.has(target)) count++;
         }
       }
+      const reported = reportedByUser?.get(id);
+      if (reported && reported.size > 0) {
+        const followed = followedByUser.get(id);
+        for (const target of reported) {
+          if (target !== id && !(muted?.has(target)) && !(followed?.has(target)) && sparsePos!.has(target)) {
+            count++;
+          }
+        }
+      }
       muteOffsets[i + 1] = count;
     }
   }
@@ -159,7 +223,8 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
       const id = ids[i], muted = mutedByUser.get(id);
       const hasMuted = muted !== undefined && muted.size > 0;
       const followed = followedByUser.get(id);
-      if (followed && followed.size > 0) {
+      const skipFollows = masks !== null && id !== rootId && masks.nonPropagating.has(id);
+      if (!skipFollows && followed && followed.size > 0) {
         let f = offsets[i];
         for (const target of followed) {
           if (target !== id && target >= 0 && target < denseLen) {
@@ -168,10 +233,19 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
           }
         }
       }
+      let m = muteOffsets[i];
       if (hasMuted) {
-        let m = muteOffsets[i];
         for (const target of muted) {
           if (target !== id && target >= 0 && target < denseLen) {
+            const position = densePos[target];
+            if (position !== -1) muteTargets[m++] = position;
+          }
+        }
+      }
+      const reported = reportedByUser?.get(id);
+      if (reported && reported.size > 0) {
+        for (const target of reported) {
+          if (target !== id && !(muted?.has(target)) && !(followed?.has(target)) && target >= 0 && target < denseLen) {
             const position = densePos[target];
             if (position !== -1) muteTargets[m++] = position;
           }
@@ -183,18 +257,28 @@ export function createRankingSnapshot(graph: RankingGraph, limits: RankingLimits
       const id = ids[i], muted = mutedByUser.get(id);
       const hasMuted = muted !== undefined && muted.size > 0;
       const followed = followedByUser.get(id);
-      if (followed && followed.size > 0) {
+      const skipFollows = masks !== null && id !== rootId && masks.nonPropagating.has(id);
+      if (!skipFollows && followed && followed.size > 0) {
         let f = offsets[i];
         for (const target of followed) {
           const position = sparsePos!.get(target);
           if (target !== id && position !== undefined && (!hasMuted || !muted.has(target))) targets[f++] = position;
         }
       }
+      let m = muteOffsets[i];
       if (hasMuted) {
-        let m = muteOffsets[i];
         for (const target of muted) {
           const position = sparsePos!.get(target);
           if (target !== id && position !== undefined) muteTargets[m++] = position;
+        }
+      }
+      const reported = reportedByUser?.get(id);
+      if (reported && reported.size > 0) {
+        for (const target of reported) {
+          const position = sparsePos!.get(target);
+          if (target !== id && !(muted?.has(target)) && !(followed?.has(target)) && position !== undefined) {
+            muteTargets[m++] = position;
+          }
         }
       }
     }

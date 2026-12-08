@@ -2,8 +2,9 @@
 //! combine new and known authors into the same filter.
 
 use super::{
-    Forwarder, GraphFreshness, NostrClient, Result, SocialGraph, apply_graph_events,
-    fetch_graph_batch, fetch_graph_events, graph_filter, parse_public_keys, unix_timestamp,
+    FollowChurnTracker, Forwarder, GraphFreshness, NostrClient, Result, SocialGraph,
+    apply_graph_events, fetch_graph_batch, fetch_graph_events, graph_filter, parse_public_keys,
+    unix_timestamp,
 };
 use nostr_sdk::Event;
 use std::sync::{Arc, RwLock};
@@ -11,12 +12,14 @@ use tokio::task::JoinHandle;
 
 const FULL_REQUEST_WINDOW: usize = 4;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn fetch_distance(
     client: &NostrClient,
     authors: &[String],
     batch_size: usize,
     since: Option<u64>,
     graph: &Arc<RwLock<SocialGraph>>,
+    churn: &Arc<RwLock<FollowChurnTracker>>,
     freshness: &Arc<RwLock<GraphFreshness>>,
     forwarder: Option<&Forwarder>,
 ) -> Result<()> {
@@ -33,10 +36,10 @@ pub(super) async fn fetch_distance(
                     .partition(|author| guard.get_follow_list_created_at(author).is_none())
             };
             if !new.is_empty() {
-                fetch_graph_events(client, &new, None, graph, forwarder).await?;
+                fetch_graph_events(client, &new, None, graph, churn, forwarder).await?;
             }
             if !known.is_empty() {
-                fetch_graph_events(client, &known, Some(since), graph, forwarder).await?;
+                fetch_graph_events(client, &known, Some(since), graph, churn, forwarder).await?;
             }
         }
         return Ok(());
@@ -66,7 +69,7 @@ pub(super) async fn fetch_distance(
             let mut events = batch?;
             mark_progress(freshness);
             unknown_authors_first(&mut events, &graph.read().expect("graph lock"));
-            apply_graph_events(events, chunk.len(), graph, forwarder).await;
+            apply_graph_events(events, chunk.len(), graph, churn, forwarder).await;
         }
     }
     Ok(())

@@ -171,6 +171,11 @@ impl SocialGraph {
             muted_by_user,
             user_muted_by,
             mute_list_created_at,
+            reported_by_user: IndexMap::new(),
+            user_reported_by: IndexMap::new(),
+            report_events: std::collections::HashMap::new(),
+            duplicate_report_counts: std::collections::HashMap::new(),
+            deleted_report_events: HashSet::new(),
             ids,
         };
         graph.recalculate_follow_distances();

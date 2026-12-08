@@ -714,6 +714,63 @@ describe("overmuted user hiding (iris-social consensus) and distance pagination"
       expect(expanded.visibleFollowerCountById(expanded.idOf(fullSub.pubKeys[i]))).toBeGreaterThan(0);
     }
   });
+
+  it("stops propagating outgoing follows through bad-neighborhood bridges while keeping the bridge itself visible", async () => {
+    const pk = (n: number) => n.toString(16).padStart(64, "0");
+    const root = pk(1);
+    const bridge = pk(2);
+    const bridgeChild = pk(3);
+    const goodFriend = pk(4);
+    const sharedChild = pk(5);
+    const badTargets = Array.from({ length: 12 }, (_, i) => pk(100 + i));
+    const goodTargets = Array.from({ length: 10 }, (_, i) => pk(200 + i));
+
+    const sg = new SocialGraph(root);
+    sg.handleEvent({
+      kind: 3,
+      pubkey: root,
+      created_at: 10,
+      tags: [["p", bridge], ["p", goodFriend]],
+    });
+    // Root directly mutes 12 targets so they are overmuted.
+    sg.handleEvent({
+      kind: 10000,
+      pubkey: root,
+      created_at: 11,
+      tags: badTargets.map((t) => ["p", t]),
+    });
+    // Bridge follows 12 overmuted targets + bridgeChild + sharedChild + 10 good targets (~50% overmuted >= 10%, >= 10).
+    sg.handleEvent({
+      kind: 3,
+      pubkey: bridge,
+      created_at: 12,
+      tags: [...badTargets, ...goodTargets, bridgeChild, sharedChild].map((t) => ["p", t]),
+    });
+    sg.handleEvent({
+      kind: 3,
+      pubkey: goodFriend,
+      created_at: 13,
+      tags: [["p", sharedChild]],
+    });
+
+    const bytes = await sg.toBinary();
+    const g = CompactSocialGraph.fromBinary(root, bytes);
+
+    expect(g.isOvermuted(bridge)).toBe(false);
+    expect(g.isInSocialGraph(bridge)).toBe(true);
+    expect(g.getDistanceById(g.idOf(bridge))).toBe(1);
+    // Exclusive child of bridge is NOT propagated into visible graph
+    expect(g.isInSocialGraph(bridgeChild)).toBe(false);
+    expect(g.getDistanceById(g.idOf(bridgeChild))).toBe(1000);
+    // Shared child reached via goodFriend stays visible
+    expect(g.isInSocialGraph(sharedChild)).toBe(true);
+    expect(g.getDistanceById(g.idOf(sharedChild))).toBe(2);
+
+    const sub = g.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 100 });
+    expect(sub.pubKeys).toContain(bridge);
+    expect(sub.pubKeys).toContain(sharedChild);
+    expect(sub.pubKeys).not.toContain(bridgeChild);
+  });
 });
 
 describe("3D void-return directional arrow math", () => {

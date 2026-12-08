@@ -418,3 +418,140 @@ async fn mobile_roots_are_bound_and_cache_is_limited_to_supported_discovery_root
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn allowlist_mobile_and_healthz_reflect_reports_and_high_churn_bridges() {
+    let tempdir = TempDir::new().unwrap();
+    let mut graph = SocialGraph::new(ADAM);
+    graph.handle_event(&event(ADAM, 3, 1_000, vec![FIATJAF, SNOWDEN]), true, 1.0);
+    // SNOWDEN follows SIRIUS, and SIRIUS follows an exclusive child that should be blocked when
+    // SNOWDEN is flagged as a high-churn bridge.
+    let child = "11".repeat(32);
+    let reported_only = "22".repeat(32);
+    let reported_child = "33".repeat(32);
+    graph.handle_event(&event(SNOWDEN, 3, 1_001, vec![child.as_str()]), true, 1.0);
+    graph.handle_event(
+        &event(FIATJAF, 3, 1_002, vec![SIRIUS, reported_only.as_str()]),
+        true,
+        1.0,
+    );
+    graph.handle_event(
+        &event(
+            reported_only.as_str(),
+            3,
+            1_002,
+            vec![reported_child.as_str()],
+        ),
+        true,
+        1.0,
+    );
+    // ADAM reports `reported_only` via kind 1984 (root report => overmuted)
+    let mut report_event = event(ADAM, 1984, 1_003, vec![]);
+    report_event.id = "99".repeat(32);
+    report_event.tags = vec![vec![
+        "p".to_string(),
+        reported_only.clone(),
+        "spam".to_string(),
+    ]];
+    graph.handle_event(&report_event, true, 1.0);
+
+    let profiles = ProfileStore::load_or_default(tempdir.path().join("profiles.json")).unwrap();
+    let state = AppState::for_tests(graph, profiles, tempdir.path().join("index.json"));
+
+    // Mark SNOWDEN as a high-churn bridge (6 distinct add hours + 6 distinct remove hours).
+    {
+        let churn_arc = state.churn();
+        let mut churn = churn_arc.write().unwrap();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let base_ts = now_secs.saturating_sub(6 * 3600);
+        for hour in 0..6_u64 {
+            churn.record_update(
+                SNOWDEN,
+                base_ts + hour * 3600,
+                nostr_social_graph::FollowListUpdate {
+                    replaced_existing: true,
+                    added: 1,
+                    removed: 1,
+                },
+            );
+        }
+    }
+
+    let app = build_router(state);
+
+    let allowlist_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/allowlist")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowlist_resp.status(), StatusCode::OK);
+    let allowlist_text = String::from_utf8(
+        allowlist_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let lines: std::collections::HashSet<&str> = allowlist_text.lines().collect();
+    assert!(lines.contains(ADAM));
+    assert!(lines.contains(FIATJAF));
+    assert!(lines.contains(SNOWDEN)); // bridge itself stays
+    assert!(lines.contains(SIRIUS));
+    assert!(
+        !lines.contains(child.as_str()),
+        "child exclusively behind high-churn bridge must not propagate into allowlist"
+    );
+    assert!(
+        !lines.contains(reported_only.as_str()),
+        "root-reported user via kind 1984 must be excluded from allowlist"
+    );
+    assert!(
+        !lines.contains(reported_child.as_str()),
+        "child exclusively behind kind 1984 reported user must be excluded from allowlist"
+    );
+
+    let mobile_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/social-graph/mobile")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mobile_resp.status(), StatusCode::OK);
+    let mobile_bytes = mobile_resp.into_body().collect().await.unwrap().to_bytes();
+    let mobile_graph = SocialGraph::from_binary(ADAM, &mobile_bytes).unwrap();
+    assert_eq!(mobile_graph.get_follow_distance(SNOWDEN), 1);
+    assert_eq!(mobile_graph.get_follow_distance(SIRIUS), 2);
+    assert_eq!(mobile_graph.get_follow_distance(&child), 1000);
+    assert_eq!(mobile_graph.get_follow_distance(&reported_child), 1000);
+
+    let healthz_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(healthz_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let health_json: serde_json::Value =
+        serde_json::from_slice(&healthz_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(health_json["reports"], 1);
+    assert_eq!(health_json["high_churn_bridges"], 1);
+}

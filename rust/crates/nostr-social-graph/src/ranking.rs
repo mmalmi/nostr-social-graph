@@ -21,8 +21,8 @@ use std::borrow::Cow;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::SocialGraph;
 use crate::storage::EdgeSet;
+use crate::{PropagationPolicy, SocialGraph, dense_hint_for};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RankingLimits {
@@ -110,12 +110,34 @@ impl RankingSnapshot {
     }
 }
 
-/// Root mutes exclude the target and its outgoing influence. Other authors'
-/// mutes override their own follow edges. Self-links are ignored, and disconnected
-/// components receive no influence. Limits reject instead of silently truncating.
+/// Root mutes (and active root reports not negated by a root follow) exclude
+/// the target and its outgoing influence. Other authors' mutes override their
+/// own follow edges. Self-links are ignored, and disconnected components
+/// receive no influence. Limits reject instead of silently truncating.
 pub fn create_ranking_snapshot(
     graph: &SocialGraph,
     limits: RankingLimits,
+) -> Result<RankingSnapshot> {
+    create_ranking_snapshot_internal(graph, limits, None, &[])
+}
+
+/// Like `create_ranking_snapshot`, but also excludes overmuted nodes and stops
+/// outgoing influence from bad-neighborhood bridges and `extra_non_propagating`
+/// accounts (e.g. high-churn `kind 3` bots).
+pub fn create_ranking_snapshot_with_policy(
+    graph: &SocialGraph,
+    limits: RankingLimits,
+    policy: PropagationPolicy,
+    extra_non_propagating: &[String],
+) -> Result<RankingSnapshot> {
+    create_ranking_snapshot_internal(graph, limits, Some(policy), extra_non_propagating)
+}
+
+fn create_ranking_snapshot_internal(
+    graph: &SocialGraph,
+    limits: RankingLimits,
+    policy: Option<PropagationPolicy>,
+    extra_non_propagating: &[String],
 ) -> Result<RankingSnapshot> {
     for (name, value) in [
         ("max_nodes", limits.max_nodes),
@@ -130,6 +152,15 @@ pub fn create_ranking_snapshot(
         .key(graph.root)
         .map_err(|_| RankingError::InvalidGraph)?;
     let blocked = graph.muted_by_user.get(&graph.root);
+    let root_reports = graph
+        .reported_by_user
+        .get(&graph.root)
+        .filter(|set| !set.is_empty());
+    let root_follows = graph.followed_by_user.get(&graph.root);
+    let masks = policy.map(|policy| {
+        let dense_hint = dense_hint_for(&graph.ids);
+        graph.compute_propagation_masks(dense_hint, policy, extra_non_propagating)
+    });
     // Sparse IDs can come from imported/pruned graphs. Never allocate by max ID.
     let mut positions = IndexMap::from([(graph.root, 0u32)]);
     let mut offsets = vec![0];
@@ -138,6 +169,15 @@ pub fn create_ranking_snapshot(
     let mut head = 0;
     while head < positions.len() {
         let (&owner, _) = positions.get_index(head).expect("reachable owner");
+        let skip_outgoing = owner != graph.root
+            && masks
+                .as_ref()
+                .is_some_and(|(_, non_propagating)| non_propagating.contains(owner));
+        if skip_outgoing {
+            offsets.push(targets.len() as u32);
+            head += 1;
+            continue;
+        }
         let follows = graph.followed_by_user.get(&owner);
         let muted = graph.muted_by_user.get(&owner);
         let count = follows
@@ -149,8 +189,17 @@ pub fn create_ranking_snapshot(
             .filter(|n| *n <= limits.max_edges)
             .ok_or(RankingError::LimitExceeded("max_edges"))?;
         for &target in follows.map_or(&[][..], EdgeSet::as_slice) {
+            let root_reported = target != graph.root
+                && root_reports.is_some_and(|set| set.contains(target))
+                && !root_follows.is_some_and(|set| set.contains(target));
+            let policy_overmuted = target != graph.root
+                && masks
+                    .as_ref()
+                    .is_some_and(|(overmuted, _)| overmuted.contains(target));
             if target == owner
                 || (target != graph.root && blocked.is_some_and(|s| s.contains(target)))
+                || root_reported
+                || policy_overmuted
                 || muted.is_some_and(|s| s.contains(target))
             {
                 continue;

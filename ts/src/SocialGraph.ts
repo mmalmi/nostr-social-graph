@@ -1,7 +1,7 @@
 import { UniqueIds, canonicalNodeId } from './UniqueIds.js';
 import { canonicalPubKey, NostrEvent } from './utils.js';
 import * as Binary from './SocialGraphBinary.js';
-import { SocialGraphUtils } from './SocialGraphUtils.js';
+import { SocialGraphUtils, type PropagationPolicy } from './SocialGraphUtils.js';
 
 export interface ListRevision { id: string; created_at: number; complete: boolean }
 export interface GraphListRevision extends ListRevision { pubkey: string; kind: 3 | 10000 }
@@ -10,10 +10,31 @@ export interface GraphListRevision extends ListRevision { pubkey: string; kind: 
 export type CompactEdgeEntry = number | Set<number>;
 
 const hexEventIdPattern = /^[0-9a-f]{64}$/;
+const hexEventIdAnyCasePattern = /^[0-9a-fA-F]{64}$/;
 const MAX_DENSE_DISTANCES = 1_000_000;
 const MERGE_YIELD_BUDGET_MS = 12;
 const MERGE_INCREMENTAL_DISTANCE_LIMIT = 64;
 const MERGE_RECALC_BATCH_SIZE = 16_384;
+
+function isRetractionReportEvent(tags: string[][]): boolean {
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i];
+    const key = tag[0];
+    if (key === 'p' || key === 'e') {
+      if (
+        (typeof tag[2] === 'string' && tag[2].toLowerCase() === 'unhidden') ||
+        (typeof tag[3] === 'string' && tag[3].toLowerCase() === 'unhidden')
+      ) {
+        return true;
+      }
+    } else if (key === 'l' || key === 'report') {
+      if (typeof tag[1] === 'string' && tag[1].toLowerCase() === 'unhidden') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 /**
  * Dense `Int32Array` distance table that transitions cleanly to a `Map` if a
@@ -204,6 +225,12 @@ export class SocialGraph {
   private userMutedBy = new Map<number, CompactEdgeEntry>();
   private userMutedByMaterialized = false;
   private muteListCreatedAt = new Map<number, number>();
+  private reportedByUser = new Map<number, Set<number>>();
+  private userReportedBy = new Map<number, CompactEdgeEntry>();
+  private userReportedByMaterialized = false;
+  private reportEvents = new Map<string, { author: number; targets: number | number[] }>();
+  private duplicateReportCounts = new Map<string, number>();
+  private deletedReportEvents = new Set<string>();
   private ids = new UniqueIds();
   private recalculationRequested = false;
   private edgeVersion = 0;
@@ -251,6 +278,16 @@ export class SocialGraph {
     return this.userMutedBy as Map<number, Set<number>>;
   }
 
+  private materializeUserReportedBy(): Map<number, Set<number>> {
+    if (!this.userReportedByMaterialized) {
+      for (const [k, v] of this.userReportedBy) {
+        if (typeof v === 'number') this.userReportedBy.set(k, new Set([v]));
+      }
+      this.userReportedByMaterialized = true;
+    }
+    return this.userReportedBy as Map<number, Set<number>>;
+  }
+
   getInternalData() {
     const self = this;
     return {
@@ -262,6 +299,10 @@ export class SocialGraph {
       mutedByUser: this.mutedByUser,
       get userMutedBy(): Map<number, Set<number>> {
         return self.materializeUserMutedBy();
+      },
+      reportedByUser: this.reportedByUser,
+      get userReportedBy(): Map<number, Set<number>> {
+        return self.materializeUserReportedBy();
       },
       followListCreatedAt: this.followListCreatedAt,
       muteListCreatedAt: this.muteListCreatedAt,
@@ -416,11 +457,16 @@ export class SocialGraph {
 
     for (let i = 0; i < count; i++) {
       const event = isList ? evs[i] : evs;
-      if (event.kind !== 3 && event.kind !== 10000) continue;
+      if (event.kind !== 3 && event.kind !== 10000 && event.kind !== 1984 && event.kind !== 5) continue;
 
       const createdAt = event.created_at;
       if (createdAt > maxCreatedAt) {
         console.debug("event.created_at more than 10 minutes in the future", event);
+        continue;
+      }
+
+      if (event.kind === 5) {
+        if (this.handleDeletion(event, allowUnknownAuthors)) changed = true;
         continue;
       }
 
@@ -439,8 +485,10 @@ export class SocialGraph {
 
       if (event.kind === 3) {
         if (this.handleFollowList(event, author, createdAt)) changed = true;
-      } else {
+      } else if (event.kind === 10000) {
         if (this.handleMuteList(event, author, createdAt)) changed = true;
+      } else {
+        if (this.handleReport(event, author)) changed = true;
       }
     }
 
@@ -576,6 +624,88 @@ export class SocialGraph {
     return true;
   }
 
+  private handleReport(event: NostrEvent, author: number): boolean {
+    if (isRetractionReportEvent(event.tags)) return false;
+    const eventId = hexEventIdAnyCasePattern.test(event.id) ? event.id.toLowerCase() : null;
+    if (eventId !== null) {
+      if (this.deletedReportEvents.has(`${author}:${eventId}`) || this.reportEvents.has(eventId)) {
+        return false;
+      }
+    }
+    const targets = this.parsePubkeyTags(event.tags, author);
+    if (targets.size === 0) return false;
+
+    const targetList = Array.from(targets);
+    if (eventId !== null) {
+      this.reportEvents.set(eventId, {
+        author,
+        targets: targetList.length === 1 ? targetList[0] : targetList,
+      });
+    }
+
+    let reported = this.reportedByUser.get(author);
+    if (!reported) this.reportedByUser.set(author, reported = new Set());
+    let mutated = false;
+    for (let i = 0; i < targetList.length; i++) {
+      const target = targetList[i];
+      if (!reported.has(target)) {
+        reported.add(target);
+        addCompactEdge(this.userReportedBy, target, author, this.userReportedByMaterialized);
+        mutated = true;
+      } else if (eventId !== null) {
+        const dupKey = `${author}:${target}`;
+        this.duplicateReportCounts.set(dupKey, (this.duplicateReportCounts.get(dupKey) ?? 1) + 1);
+      }
+    }
+    if (mutated) this.edgeVersion++;
+    return mutated || eventId !== null;
+  }
+
+  private handleDeletion(event: NostrEvent, allowUnknownAuthors: boolean): boolean {
+    const hasK1984 = event.tags.some(t => t[0] === 'k' && t[1] === '1984');
+    let author = this.known(event.pubkey);
+    if (author === undefined) {
+      if (hasK1984 && allowUnknownAuthors) {
+        author = this.id(event.pubkey);
+      } else {
+        return false;
+      }
+    }
+
+    let changed = false;
+    for (let i = 0; i < event.tags.length; i++) {
+      const tag = event.tags[i];
+      if (tag[0] !== 'e' || typeof tag[1] !== 'string' || !hexEventIdAnyCasePattern.test(tag[1])) continue;
+      const eid = tag[1].toLowerCase();
+      const stored = this.reportEvents.get(eid);
+      if (stored && stored.author === author) {
+        this.reportEvents.delete(eid);
+        this.deletedReportEvents.add(`${author}:${eid}`);
+        const targets = typeof stored.targets === 'number' ? [stored.targets] : stored.targets;
+        for (let j = 0; j < targets.length; j++) {
+          const target = targets[j];
+          const dupKey = `${author}:${target}`;
+          const dup = this.duplicateReportCounts.get(dupKey);
+          if (dup !== undefined) {
+            if (dup > 2) this.duplicateReportCounts.set(dupKey, dup - 1);
+            else this.duplicateReportCounts.delete(dupKey);
+            continue;
+          }
+          const reported = this.reportedByUser.get(author);
+          if (reported?.delete(target)) {
+            if (reported.size === 0) this.reportedByUser.delete(author);
+            removeCompactEdge(this.userReportedBy, target, author);
+            this.edgeVersion++;
+            changed = true;
+          }
+        }
+      } else if (hasK1984) {
+        this.deletedReportEvents.add(`${author}:${eid}`);
+      }
+    }
+    return changed;
+  }
+
   isFollowing(follower: string, followedUser: string): boolean {
     const followedUserId = this.known(followedUser);
     const followerId = this.known(follower);
@@ -590,12 +720,83 @@ export class SocialGraph {
     return !!this.mutedByUser.get(muterId)?.has(mutedUserId);
   }
 
+  /** Whether `reporter` has a stored NIP-56 (`kind 1984`) report against `target`. */
+  isReporting(reporter: string, target: string): boolean {
+    const targetId = this.known(target);
+    const reporterId = this.known(reporter);
+    if (targetId === undefined || reporterId === undefined) return false;
+    return !!this.reportedByUser.get(reporterId)?.has(targetId);
+  }
+
+  /** Whether `reporter` has an active NIP-56 report against `target` (not negated by following `target`). */
+  isActivelyReporting(reporter: string, target: string): boolean {
+    const targetId = this.known(target);
+    const reporterId = this.known(reporter);
+    if (targetId === undefined || reporterId === undefined) return false;
+    return (
+      !!this.reportedByUser.get(reporterId)?.has(targetId) &&
+      !this.followedByUser.get(reporterId)?.has(targetId)
+    );
+  }
+
+  getReportedByUser(user: string): Set<string> {
+    return this.strings(this.reportedByUser, user);
+  }
+
+  getUserReportedBy(address: string): Set<string> {
+    return this.stringsCompact(this.userReportedBy, address);
+  }
+
+  getUserActivelyReportedBy(address: string): Set<string> {
+    const set = new Set<string>();
+    const targetId = this.known(address);
+    if (targetId === undefined) return set;
+    const reporters = this.userReportedBy.get(targetId);
+    if (reporters === undefined) return set;
+    if (typeof reporters === 'number') {
+      if (!this.followedByUser.get(reporters)?.has(targetId)) set.add(this.str(reporters));
+    } else {
+      for (const reporter of reporters) {
+        if (!this.followedByUser.get(reporter)?.has(targetId)) set.add(this.str(reporter));
+      }
+    }
+    return set;
+  }
+
+  reportCount(): number {
+    let reports = 0;
+    for (const reportedSet of this.reportedByUser.values()) reports += reportedSet.size;
+    return reports;
+  }
+
   /**
-   * Whether muters outweigh followers (`muters * threshold > followers`) among
-   * the closest users who do either. A user muted by the root always is.
+   * Whether muters (plus active kind 1984 reporters not following the user)
+   * outweigh followers (`muters * threshold > followers`) among the closest
+   * users who do either. A user muted/actively reported by the root always is.
    */
   isOvermuted(user: string, threshold = 1): boolean {
     return SocialGraphUtils.isOvermuted(this, user, threshold);
+  }
+
+  isBadNeighborhoodBridge(user: string, policy?: PropagationPolicy): boolean {
+    return SocialGraphUtils.isBadNeighborhoodBridge(this, user, policy);
+  }
+
+  getNonPropagatingBridges(policy?: PropagationPolicy): Set<string> {
+    return SocialGraphUtils.getNonPropagatingBridges(this, policy);
+  }
+
+  getNonOvermutedUsersInDistanceOrder(
+    maxDistance?: number,
+    policy?: PropagationPolicy,
+    extraNonPropagating?: Iterable<string>,
+  ): string[] {
+    return SocialGraphUtils.getNonOvermutedUsersInDistanceOrder(
+      this,
+      maxDistance,
+      policy,
+      extraNonPropagating,
+    );
   }
 
   getFollowDistance(user: string): number {

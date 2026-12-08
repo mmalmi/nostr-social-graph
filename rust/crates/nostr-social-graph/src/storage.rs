@@ -801,3 +801,150 @@ pub(crate) fn accepts_compact_revision(
                 || (matches!(p.cmp_incoming_id(id), Ordering::Equal) && !p.complete)
         })
 }
+
+/// Compact bitset for dense numeric node IDs (57 KiB at 460k nodes), falling
+/// back to a `HashSet<u32>` for sparse legacy ID spaces.
+pub(crate) enum IdSet {
+    Dense { words: Vec<u64>, limit: usize },
+    Sparse(HashSet<u32>),
+}
+
+impl IdSet {
+    pub(crate) fn with_dense_hint(max_id_exclusive: usize) -> Self {
+        if max_id_exclusive > 0 && max_id_exclusive <= MAX_DENSE_SLOTS {
+            Self::Dense {
+                words: vec![0u64; max_id_exclusive.div_ceil(64)],
+                limit: max_id_exclusive,
+            }
+        } else {
+            Self::Sparse(HashSet::new())
+        }
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, id: u32) -> bool {
+        match self {
+            Self::Dense { words, limit } => {
+                let idx = id as usize;
+                idx < *limit && ((words[idx >> 6] >> (idx & 63)) & 1) != 0
+            }
+            Self::Sparse(set) => set.contains(&id),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, id: u32) -> bool {
+        match self {
+            Self::Dense { words, limit } => {
+                let idx = id as usize;
+                if idx < *limit {
+                    let word = &mut words[idx >> 6];
+                    let mask = 1u64 << (idx & 63);
+                    if (*word & mask) != 0 {
+                        return false;
+                    }
+                    *word |= mask;
+                    return true;
+                }
+                self.switch_to_sparse().insert(id)
+            }
+            Self::Sparse(set) => set.insert(id),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, id: u32) {
+        match self {
+            Self::Dense { words, limit } => {
+                let idx = id as usize;
+                if idx < *limit {
+                    words[idx >> 6] &= !(1u64 << (idx & 63));
+                }
+            }
+            Self::Sparse(set) => {
+                set.remove(&id);
+            }
+        }
+    }
+
+    fn switch_to_sparse(&mut self) -> &mut HashSet<u32> {
+        if let Self::Dense { words, .. } = self {
+            let mut set = HashSet::new();
+            for (word_idx, &word) in words.iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    let tz = bits.trailing_zeros() as usize;
+                    set.insert(((word_idx << 6) + tz) as u32);
+                    bits &= bits - 1;
+                }
+            }
+            *self = Self::Sparse(set);
+        }
+        match self {
+            Self::Sparse(set) => set,
+            Self::Dense { .. } => unreachable!(),
+        }
+    }
+}
+
+/// Compact per-node counter table for dense IDs, with sparse `HashMap` fallback.
+pub(crate) enum CountMap {
+    Dense(Vec<u32>),
+    Sparse(HashMap<u32, u32>),
+}
+
+impl CountMap {
+    pub(crate) fn with_dense_hint(max_id_exclusive: usize) -> Self {
+        if max_id_exclusive > 0 && max_id_exclusive <= MAX_DENSE_SLOTS {
+            Self::Dense(vec![0u32; max_id_exclusive])
+        } else {
+            Self::Sparse(HashMap::new())
+        }
+    }
+
+    #[inline]
+    pub(crate) fn increment(&mut self, id: u32) -> u32 {
+        match self {
+            Self::Dense(slots) => {
+                let idx = id as usize;
+                if idx < slots.len() {
+                    let next = slots[idx].saturating_add(1);
+                    slots[idx] = next;
+                    return next;
+                }
+                let entry = self.switch_to_sparse().entry(id).or_insert(0);
+                *entry = entry.saturating_add(1);
+                *entry
+            }
+            Self::Sparse(map) => {
+                let entry = map.entry(id).or_insert(0);
+                *entry = entry.saturating_add(1);
+                *entry
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, id: u32) -> u32 {
+        match self {
+            Self::Dense(slots) => slots.get(id as usize).copied().unwrap_or(0),
+            Self::Sparse(map) => map.get(&id).copied().unwrap_or(0),
+        }
+    }
+
+    fn switch_to_sparse(&mut self) -> &mut HashMap<u32, u32> {
+        if let Self::Dense(slots) = self {
+            let mut map = HashMap::new();
+            for (idx, &count) in slots.iter().enumerate() {
+                if count != 0 {
+                    map.insert(idx as u32, count);
+                }
+            }
+            *self = Self::Sparse(map);
+        }
+        match self {
+            Self::Sparse(map) => map,
+            Self::Dense(_) => unreachable!(),
+        }
+    }
+}

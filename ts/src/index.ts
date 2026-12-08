@@ -1,5 +1,10 @@
 export { SocialGraph } from './SocialGraph.js';
 export type { ListRevision, GraphListRevision } from './SocialGraph.js';
+export {
+  DEFAULT_BRIDGE_MIN_OVERMUTED_FOLLOWS,
+  DEFAULT_BRIDGE_MIN_OVERMUTED_RATIO,
+} from './SocialGraphUtils.js';
+export type { PropagationPolicy } from './SocialGraphUtils.js';
 
 export { UniqueIds } from './UniqueIds.js';
 export type { NostrEvent } from './utils.js';

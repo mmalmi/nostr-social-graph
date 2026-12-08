@@ -178,10 +178,14 @@ impl Forwarder {
 
     // Called only by the existing sync-loop owner, alongside its crawl and
     // checkpoint writes. Live ingestion requests a refresh; it never writes it.
-    pub fn refresh_allowlist_if_dirty(&self, graph: &nostr_social_graph::SocialGraph) {
-        if let Err(error) =
-            refresh_dirty_allowlist(&self.allowlist_dirty, || refresh_allowlist(graph))
-        {
+    pub fn refresh_allowlist_if_dirty(
+        &self,
+        graph: &nostr_social_graph::SocialGraph,
+        extra_non_propagating: &[String],
+    ) {
+        if let Err(error) = refresh_dirty_allowlist(&self.allowlist_dirty, || {
+            refresh_allowlist(graph, extra_non_propagating)
+        }) {
             let mut status = self.freshness.write().expect("freshness lock");
             status.forwarding_failures = status.forwarding_failures.saturating_add(1);
             status.forwarding_last_failure = Some("allowlist persistence".into());
@@ -249,11 +253,11 @@ impl Forwarder {
 }
 
 fn refresh_dirty_allowlist(dirty: &AtomicBool, write: impl FnOnce() -> Result<()>) -> Result<()> {
-    if dirty.swap(false, Ordering::AcqRel) {
-        if let Err(error) = write() {
-            dirty.store(true, Ordering::Release);
-            return Err(error);
-        }
+    if dirty.swap(false, Ordering::AcqRel)
+        && let Err(error) = write()
+    {
+        dirty.store(true, Ordering::Release);
+        return Err(error);
     }
     Ok(())
 }
@@ -376,15 +380,22 @@ fn parse_free_bytes(output: &str) -> Option<u64> {
         .checked_mul(1024)
 }
 
-pub(crate) fn refresh_allowlist(graph: &nostr_social_graph::SocialGraph) -> Result<()> {
+pub(crate) fn refresh_allowlist(
+    graph: &nostr_social_graph::SocialGraph,
+    extra_non_propagating: &[String],
+) -> Result<()> {
     let Some(path) = std::env::var_os("GRAPH_FORWARD_ALLOWLIST_PATH").map(PathBuf::from) else {
         return Ok(());
     };
     let temporary = path.with_extension("tmp");
     let mut contents = graph
-        .non_overmuted_users_in_distance_order(
+        .non_overmuted_users_with_policy(
             None,
-            crate::relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+            nostr_social_graph::PropagationPolicy {
+                overmute_threshold: crate::relay_mirror::DEFAULT_ALLOWLIST_OVERMUTE_THRESHOLD,
+                ..nostr_social_graph::PropagationPolicy::default()
+            },
+            extra_non_propagating,
         )
         .join("\n");
     contents.push('\n');

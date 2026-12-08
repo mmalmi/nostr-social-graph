@@ -28,7 +28,8 @@ pub mod ranking;
 
 mod storage;
 use storage::{
-    CompactRevision, DistanceMap, EdgeSet, NodeKey, NodeKeyRef, UniqueIds, accepts_compact_revision,
+    CompactRevision, CountMap, DistanceMap, EdgeSet, IdSet, NodeKey, NodeKeyRef, UniqueIds,
+    accepts_compact_revision, decode_hex32_any_case,
 };
 
 const BINARY_FORMAT_VERSION: u64 = 4;
@@ -37,6 +38,13 @@ const BINARY_FORMAT_VERSION_V2: u64 = 2;
 const BINARY_CHUNK_SIZE: usize = 16 * 1024;
 const MAX_FUTURE_EVENT_SECONDS: u64 = 10 * 60;
 const UNKNOWN_FOLLOW_DISTANCE: u32 = 1000;
+const REPORT_BINARY_MAGIC: &[u8; 5] = b"NSGR\x01";
+/// Default minimum number of overmuted follows before an account is treated as
+/// a non-propagating bad-neighborhood bridge.
+pub const DEFAULT_BRIDGE_MIN_OVERMUTED_FOLLOWS: usize = 10;
+/// Default minimum fraction (`10%`) of follows that must be overmuted before an
+/// account is treated as a non-propagating bad-neighborhood bridge.
+pub const DEFAULT_BRIDGE_MIN_OVERMUTED_RATIO: f64 = 0.10;
 /// Marks a user whose path was cut while its new distance is worked out.
 /// Never left in the graph once an update returns.
 const DETACHED_DISTANCE: u32 = u32::MAX;
@@ -191,6 +199,153 @@ pub struct NostrEvent {
     pub sig: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PropagationPolicy {
+    pub overmute_threshold: f64,
+    /// Minimum count of overmuted follows required before an intermediary stops
+    /// propagating outgoing follows. `0` disables the bad-neighborhood heuristic.
+    pub min_overmuted_follows: usize,
+    /// Minimum fraction (`0.0..=1.0`) of an intermediary's follows that must be
+    /// overmuted to stop outgoing propagation.
+    pub min_overmuted_ratio: f64,
+}
+
+impl Default for PropagationPolicy {
+    fn default() -> Self {
+        Self {
+            overmute_threshold: 1.0,
+            min_overmuted_follows: DEFAULT_BRIDGE_MIN_OVERMUTED_FOLLOWS,
+            min_overmuted_ratio: DEFAULT_BRIDGE_MIN_OVERMUTED_RATIO,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FollowListUpdate {
+    /// True when the author already had a prior follow list timestamp.
+    pub replaced_existing: bool,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReportEventRecord {
+    pub id: String,
+    pub author: String,
+    pub targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReportState {
+    pub events: Vec<ReportEventRecord>,
+    /// `(author, deleted_event_id)` tombstones for NIP-09 `kind 5` deletions.
+    pub deleted: Vec<(String, String)>,
+}
+
+impl ReportState {
+    pub fn to_binary(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            REPORT_BINARY_MAGIC.len()
+                + self.events.len().saturating_mul(98)
+                + self.deleted.len().saturating_mul(64),
+        );
+        out.extend_from_slice(REPORT_BINARY_MAGIC);
+        type BinaryReportEvent = ([u8; 32], [u8; 32], Vec<[u8; 32]>);
+        let valid_events: Vec<BinaryReportEvent> = self
+            .events
+            .iter()
+            .filter_map(|record| {
+                let id = decode_hex32_any_case(&record.id)?;
+                let author = decode_hex32_any_case(&record.author)?;
+                let targets: Vec<[u8; 32]> = record
+                    .targets
+                    .iter()
+                    .filter_map(|target| decode_hex32_any_case(target))
+                    .collect();
+                (!targets.is_empty()).then_some((id, author, targets))
+            })
+            .collect();
+        write_varint(&mut out, valid_events.len() as u64);
+        for (id, author, targets) in valid_events {
+            out.extend_from_slice(&id);
+            out.extend_from_slice(&author);
+            write_varint(&mut out, targets.len() as u64);
+            for target in targets {
+                out.extend_from_slice(&target);
+            }
+        }
+        let valid_deleted: Vec<([u8; 32], [u8; 32])> = self
+            .deleted
+            .iter()
+            .filter_map(|(author, id)| {
+                Some((decode_hex32_any_case(author)?, decode_hex32_any_case(id)?))
+            })
+            .collect();
+        write_varint(&mut out, valid_deleted.len() as u64);
+        for (author, id) in valid_deleted {
+            out.extend_from_slice(&author);
+            out.extend_from_slice(&id);
+        }
+        out
+    }
+
+    pub fn from_binary(data: &[u8]) -> Result<Self> {
+        if data.len() < REPORT_BINARY_MAGIC.len()
+            || &data[..REPORT_BINARY_MAGIC.len()] != REPORT_BINARY_MAGIC
+        {
+            return Err(SocialGraphError::InvalidVersion(0));
+        }
+        let mut offset = REPORT_BINARY_MAGIC.len();
+        let event_count = read_count(data, &mut offset)?;
+        let mut events = Vec::with_capacity(event_count.min(131_072));
+        for _ in 0..event_count {
+            let id = hex::encode(read_bytes(data, &mut offset, 32)?);
+            let author = hex::encode(read_bytes(data, &mut offset, 32)?);
+            let target_count = read_count(data, &mut offset)?;
+            let mut targets = Vec::with_capacity(target_count.min(1024));
+            for _ in 0..target_count {
+                targets.push(hex::encode(read_bytes(data, &mut offset, 32)?));
+            }
+            events.push(ReportEventRecord {
+                id,
+                author,
+                targets,
+            });
+        }
+        let deleted_count = read_count(data, &mut offset)?;
+        let mut deleted = Vec::with_capacity(deleted_count.min(131_072));
+        for _ in 0..deleted_count {
+            let author = hex::encode(read_bytes(data, &mut offset, 32)?);
+            let id = hex::encode(read_bytes(data, &mut offset, 32)?);
+            deleted.push((author, id));
+        }
+        Ok(Self { events, deleted })
+    }
+}
+
+#[derive(Debug, Clone)]
+enum ReportTargets {
+    One(u32),
+    Many(Box<[u32]>),
+}
+
+impl ReportTargets {
+    fn from_slice(targets: &[u32]) -> Self {
+        match targets {
+            [only] => Self::One(*only),
+            many => Self::Many(many.to_vec().into_boxed_slice()),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::One(target) => std::slice::from_ref(target),
+            Self::Many(targets) => targets.as_ref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SocialGraph {
     list_revisions: IndexMap<(u32, u32), CompactRevision>,
@@ -204,6 +359,11 @@ pub struct SocialGraph {
     muted_by_user: IndexMap<u32, EdgeSet>,
     user_muted_by: IndexMap<u32, EdgeSet>,
     mute_list_created_at: IndexMap<u32, u64>,
+    reported_by_user: IndexMap<u32, EdgeSet>,
+    user_reported_by: IndexMap<u32, EdgeSet>,
+    report_events: HashMap<[u8; 32], (u32, ReportTargets)>,
+    duplicate_report_counts: HashMap<(u32, u32), u32>,
+    deleted_report_events: HashSet<(u32, [u8; 32])>,
     ids: UniqueIds,
 }
 
@@ -239,6 +399,11 @@ impl SocialGraph {
             muted_by_user: IndexMap::new(),
             user_muted_by: IndexMap::new(),
             mute_list_created_at: IndexMap::new(),
+            reported_by_user: IndexMap::new(),
+            user_reported_by: IndexMap::new(),
+            report_events: HashMap::new(),
+            duplicate_report_counts: HashMap::new(),
+            deleted_report_events: HashSet::new(),
             ids,
         }
     }
@@ -291,8 +456,17 @@ impl SocialGraph {
         allow_unknown_authors: bool,
         overmute_threshold: f64,
     ) {
-        if !matches!(event.kind, 3 | 10_000) {
-            return;
+        let _ = self.handle_event_with_diff(event, allow_unknown_authors, overmute_threshold);
+    }
+
+    pub fn handle_event_with_diff(
+        &mut self,
+        event: &NostrEvent,
+        allow_unknown_authors: bool,
+        overmute_threshold: f64,
+    ) -> Option<FollowListUpdate> {
+        if !matches!(event.kind, 3 | 5 | 1_984 | 10_000) {
+            return None;
         }
 
         let now = SystemTime::now()
@@ -300,32 +474,42 @@ impl SocialGraph {
             .unwrap_or_default()
             .as_secs();
         if event.created_at > now.saturating_add(MAX_FUTURE_EVENT_SECONDS) {
-            return;
+            return None;
+        }
+
+        if event.kind == 5 {
+            self.handle_deletion(event, allow_unknown_authors);
+            return None;
         }
 
         let author = if allow_unknown_authors {
             let Ok(author) = self.ids.id(&event.pubkey) else {
-                return;
+                return None;
             };
             author
         } else {
-            let Some(author) = self.ids.existing_id(&event.pubkey) else {
-                return;
-            };
+            let author = self.ids.existing_id(&event.pubkey)?;
             if !self.follow_distance_by_user.contains_key(author) {
-                return;
+                return None;
             }
             author
         };
 
         if self.is_overmuted_id(author, overmute_threshold) {
-            return;
+            return None;
         }
 
         match event.kind {
             3 => self.handle_follow_list(author, event.created_at, &event.id, &event.tags),
-            10_000 => self.handle_mute_list(author, event.created_at, &event.id, &event.tags),
-            _ => {}
+            10_000 => {
+                self.handle_mute_list(author, event.created_at, &event.id, &event.tags);
+                None
+            }
+            1_984 => {
+                self.handle_report(author, &event.id, &event.tags);
+                None
+            }
+            _ => None,
         }
     }
 
@@ -485,6 +669,152 @@ impl SocialGraph {
             .collect()
     }
 
+    /// Whether `reporter` has a stored NIP-56 (`kind 1984`) report against `target`,
+    /// regardless of whether `reporter` currently follows `target`.
+    pub fn is_reporting(&self, reporter: &str, target: &str) -> bool {
+        let Some(reporter_id) = self.ids.existing_id(reporter) else {
+            return false;
+        };
+        let Some(target_id) = self.ids.existing_id(target) else {
+            return false;
+        };
+        self.reported_by_user
+            .get(&reporter_id)
+            .is_some_and(|set| set.contains(target_id))
+    }
+
+    /// Whether `reporter` has an active NIP-56 (`kind 1984`) report against `target`
+    /// (not negated by currently following `target`).
+    pub fn is_actively_reporting(&self, reporter: &str, target: &str) -> bool {
+        let Some(reporter_id) = self.ids.existing_id(reporter) else {
+            return false;
+        };
+        let Some(target_id) = self.ids.existing_id(target) else {
+            return false;
+        };
+        self.reported_by_user
+            .get(&reporter_id)
+            .is_some_and(|set| set.contains(target_id))
+            && !self.is_following_id(reporter_id, target_id)
+    }
+
+    pub fn get_reported_by_user(&self, user: &str) -> Vec<String> {
+        let Some(user_id) = self.ids.existing_id(user) else {
+            return Vec::new();
+        };
+        self.reported_by_user
+            .get(&user_id)
+            .into_iter()
+            .flat_map(|set| set.iter())
+            .filter_map(|id| self.ids.str_owned(*id).ok())
+            .collect()
+    }
+
+    pub fn get_user_reported_by(&self, user: &str) -> Vec<String> {
+        let Some(user_id) = self.ids.existing_id(user) else {
+            return Vec::new();
+        };
+        self.user_reported_by
+            .get(&user_id)
+            .into_iter()
+            .flat_map(|set| set.iter())
+            .filter_map(|id| self.ids.str_owned(*id).ok())
+            .collect()
+    }
+
+    pub fn get_user_actively_reported_by(&self, user: &str) -> Vec<String> {
+        let Some(user_id) = self.ids.existing_id(user) else {
+            return Vec::new();
+        };
+        self.user_reported_by
+            .get(&user_id)
+            .into_iter()
+            .flat_map(|set| set.iter())
+            .filter(|&&reporter| !self.is_following_id(reporter, user_id))
+            .filter_map(|id| self.ids.str_owned(*id).ok())
+            .collect()
+    }
+
+    pub fn get_reporters(&self) -> Vec<String> {
+        self.reported_by_user
+            .keys()
+            .filter_map(|&id| self.ids.str_owned(id).ok())
+            .collect()
+    }
+
+    pub fn report_count(&self) -> usize {
+        self.reported_by_user
+            .values()
+            .map(EdgeSet::len)
+            .sum::<usize>()
+    }
+
+    pub fn export_report_state(&self) -> ReportState {
+        let mut events = Vec::with_capacity(self.report_events.len());
+        for (id_bytes, (author_id, targets)) in &self.report_events {
+            let Ok(author) = self.ids.str_owned(*author_id) else {
+                continue;
+            };
+            let target_strs: Vec<String> = targets
+                .as_slice()
+                .iter()
+                .filter_map(|&target| self.ids.str_owned(target).ok())
+                .collect();
+            if target_strs.is_empty() {
+                continue;
+            }
+            events.push(ReportEventRecord {
+                id: hex::encode(id_bytes),
+                author,
+                targets: target_strs,
+            });
+        }
+        let mut deleted = Vec::with_capacity(self.deleted_report_events.len());
+        for (author_id, id_bytes) in &self.deleted_report_events {
+            if let Ok(author) = self.ids.str_owned(*author_id) {
+                deleted.push((author, hex::encode(id_bytes)));
+            }
+        }
+        ReportState { events, deleted }
+    }
+
+    pub fn import_report_state(&mut self, state: &ReportState, allow_unknown_authors: bool) {
+        for (author, event_id) in &state.deleted {
+            let Some(id_bytes) = decode_hex32_any_case(event_id) else {
+                continue;
+            };
+            let author_id = if let Some(id) = self.ids.existing_id(author) {
+                id
+            } else if allow_unknown_authors {
+                let Ok(id) = self.ids.id(author) else {
+                    continue;
+                };
+                id
+            } else {
+                continue;
+            };
+            self.deleted_report_events.insert((author_id, id_bytes));
+        }
+        for record in &state.events {
+            let author_id = if let Some(id) = self.ids.existing_id(&record.author) {
+                id
+            } else if allow_unknown_authors {
+                let Ok(id) = self.ids.id(&record.author) else {
+                    continue;
+                };
+                id
+            } else {
+                continue;
+            };
+            let tags: Vec<Vec<String>> = record
+                .targets
+                .iter()
+                .map(|target| vec!["p".to_string(), target.clone()])
+                .collect();
+            self.handle_report(author_id, &record.id, &tags);
+        }
+    }
+
     pub fn get_follow_list_created_at(&self, user: &str) -> Option<u64> {
         let user_id = self.ids.existing_id(user)?;
         self.follow_list_created_at.get(&user_id).copied()
@@ -543,15 +873,40 @@ impl SocialGraph {
     }
 
     /// Return connected users in follow-distance order (optionally bounded by
-    /// `up_to_distance`), excluding anyone overmuted at `overmute_threshold`
-    /// as well as accounts reachable only through overmuted intermediaries.
+    /// `up_to_distance`), excluding anyone overmuted at `overmute_threshold`,
+    /// accounts reachable only through overmuted intermediaries, and accounts
+    /// reachable only through bad-neighborhood bridges (following many overmuted
+    /// accounts).
     pub fn non_overmuted_users_in_distance_order(
         &self,
         up_to_distance: Option<u32>,
         overmute_threshold: f64,
     ) -> Vec<String> {
-        let mut visited: HashSet<u32> = HashSet::new();
-        let mut queue: VecDeque<(u32, u32)> = VecDeque::new();
+        self.non_overmuted_users_with_policy(
+            up_to_distance,
+            PropagationPolicy {
+                overmute_threshold,
+                ..PropagationPolicy::default()
+            },
+            &[],
+        )
+    }
+
+    /// Like `non_overmuted_users_in_distance_order`, with explicit bridge
+    /// propagation policy and optional extra non-propagating pubkeys (e.g.
+    /// server-detected high-churn `kind 3` bots).
+    pub fn non_overmuted_users_with_policy(
+        &self,
+        up_to_distance: Option<u32>,
+        policy: PropagationPolicy,
+        extra_non_propagating: &[String],
+    ) -> Vec<String> {
+        let dense_hint = dense_hint_for(&self.ids);
+        let (overmuted, non_propagating) =
+            self.compute_propagation_masks(dense_hint, policy, extra_non_propagating);
+
+        let mut visited = IdSet::with_dense_hint(dense_hint);
+        let mut queue: VecDeque<(u32, u32)> = VecDeque::with_capacity(self.ids.len().min(65_536));
         let mut users = Vec::new();
 
         visited.insert(self.root);
@@ -564,13 +919,16 @@ impl SocialGraph {
             if up_to_distance.is_some_and(|max_distance| distance >= max_distance) {
                 continue;
             }
+            if user != self.root && non_propagating.contains(user) {
+                continue;
+            }
             if let Some(followed) = self.followed_by_user.get(&user) {
                 let next_distance = distance + 1;
                 for &target in followed {
                     if !visited.insert(target) {
                         continue;
                     }
-                    if self.is_overmuted_id(target, overmute_threshold) {
+                    if overmuted.contains(target) {
                         continue;
                     }
                     queue.push_back((target, next_distance));
@@ -580,13 +938,163 @@ impl SocialGraph {
         users
     }
 
+    /// Return non-root accounts flagged as bad-neighborhood bridges under `policy`.
+    pub fn non_propagating_bridges(&self, policy: PropagationPolicy) -> Vec<String> {
+        let dense_hint = dense_hint_for(&self.ids);
+        let (_, _, bridges) = self.compute_propagation_masks_with_bridges(dense_hint, policy, &[]);
+        bridges
+            .into_iter()
+            .filter_map(|id| self.ids.str_owned(id).ok())
+            .collect()
+    }
+
+    /// Single-user check for whether `user` is a bad-neighborhood bridge under `policy`,
+    /// with early exit as soon as the threshold is guaranteed met or unreachable.
+    pub fn is_bad_neighborhood_bridge(&self, user: &str, policy: PropagationPolicy) -> bool {
+        let Some(user_id) = self.ids.existing_id(user) else {
+            return false;
+        };
+        if user_id == self.root
+            || policy.min_overmuted_follows == 0
+            || policy.min_overmuted_ratio.is_nan()
+            || policy.min_overmuted_ratio <= 0.0
+        {
+            return false;
+        }
+        let Some(followed) = self.followed_by_user.get(&user_id) else {
+            return false;
+        };
+        let total = followed.len();
+        if total < policy.min_overmuted_follows {
+            return false;
+        }
+        let min_by_ratio = ((total as f64) * policy.min_overmuted_ratio).ceil() as usize;
+        let required = policy.min_overmuted_follows.max(min_by_ratio).max(1);
+        if required > total {
+            return false;
+        }
+        let slice = followed.as_slice();
+        let mut om_count = 0usize;
+        for (idx, &target) in slice.iter().enumerate() {
+            if self.is_overmuted_id(target, policy.overmute_threshold) {
+                om_count += 1;
+                if om_count >= required {
+                    return true;
+                }
+            }
+            let remaining = total - idx - 1;
+            if om_count + remaining < required {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Compute `(overmuted, non_propagating)` bitsets in `O(|neg_targets| + |E_into_overmuted|)`
+    /// by inverting through `followers_by_user` of only the overmuted nodes, avoiding
+    /// scanning the full follow graph.
+    pub(crate) fn compute_propagation_masks(
+        &self,
+        dense_hint: usize,
+        policy: PropagationPolicy,
+        extra_non_propagating: &[String],
+    ) -> (IdSet, IdSet) {
+        let (overmuted, non_propagating, _) =
+            self.compute_propagation_masks_with_bridges(dense_hint, policy, extra_non_propagating);
+        (overmuted, non_propagating)
+    }
+
+    fn compute_propagation_masks_with_bridges(
+        &self,
+        dense_hint: usize,
+        policy: PropagationPolicy,
+        extra_non_propagating: &[String],
+    ) -> (IdSet, IdSet, Vec<u32>) {
+        let mut overmuted = IdSet::with_dense_hint(dense_hint);
+        let mut non_propagating = IdSet::with_dense_hint(dense_hint);
+        let mut overmuted_ids: Vec<u32> = Vec::new();
+
+        // Step 1: only nodes that have at least one muter or reporter can be overmuted.
+        let mut checked = IdSet::with_dense_hint(dense_hint);
+        for (&user_id, muters) in &self.user_muted_by {
+            if muters.is_empty() || !checked.insert(user_id) {
+                continue;
+            }
+            if self.is_overmuted_id(user_id, policy.overmute_threshold) {
+                overmuted.insert(user_id);
+                overmuted_ids.push(user_id);
+            }
+        }
+        for (&user_id, reporters) in &self.user_reported_by {
+            if reporters.is_empty() || !checked.insert(user_id) {
+                continue;
+            }
+            if self.is_overmuted_id(user_id, policy.overmute_threshold) {
+                overmuted.insert(user_id);
+                overmuted_ids.push(user_id);
+            }
+        }
+
+        // Step 2 & 3: count overmuted follows via reverse follower edges of only
+        // the overmuted nodes, then test ratio only on candidates meeting the count floor.
+        let mut bridges = Vec::new();
+        let bridge_check_enabled = policy.min_overmuted_follows > 0
+            && !policy.min_overmuted_ratio.is_nan()
+            && policy.min_overmuted_ratio > 0.0
+            && overmuted_ids.len() >= policy.min_overmuted_follows;
+        if bridge_check_enabled {
+            let min_follows = policy.min_overmuted_follows as u32;
+            let mut om_counts = CountMap::with_dense_hint(dense_hint);
+            let mut candidates: Vec<u32> = Vec::new();
+            for &om_id in &overmuted_ids {
+                let Some(followers) = self.followers_by_user.get(&om_id) else {
+                    continue;
+                };
+                for &follower in followers {
+                    if om_counts.increment(follower) == min_follows {
+                        candidates.push(follower);
+                    }
+                }
+            }
+            for user_id in candidates {
+                if user_id == self.root {
+                    continue;
+                }
+                let Some(followed) = self.followed_by_user.get(&user_id) else {
+                    continue;
+                };
+                let total = followed.len();
+                if total == 0 {
+                    continue;
+                }
+                let om_count = om_counts.get(user_id) as usize;
+                if (om_count as f64) / (total as f64) >= policy.min_overmuted_ratio
+                    && non_propagating.insert(user_id)
+                {
+                    bridges.push(user_id);
+                }
+            }
+        }
+
+        for pubkey in extra_non_propagating {
+            if let Some(id) = self.ids.existing_id(pubkey)
+                && id != self.root
+            {
+                non_propagating.insert(id);
+            }
+        }
+        non_propagating.remove(self.root);
+
+        (overmuted, non_propagating, bridges)
+    }
+
     pub fn remove_muted_not_followed_users(&mut self) -> usize {
         let has_followers: HashSet<u32> = self
             .followed_by_user
             .values()
             .flat_map(|users| users.iter().copied())
             .collect();
-        let users_to_remove: HashSet<u32> = self
+        let mut users_to_remove: HashSet<u32> = self
             .user_muted_by
             .iter()
             .filter_map(|(user, muters)| {
@@ -597,6 +1105,11 @@ impl SocialGraph {
                 }
             })
             .collect();
+        for (user, reporters) in &self.user_reported_by {
+            if *user != self.root && !reporters.is_empty() && !has_followers.contains(user) {
+                users_to_remove.insert(*user);
+            }
+        }
         if users_to_remove.is_empty() {
             return 0;
         }
@@ -628,6 +1141,33 @@ impl SocialGraph {
             .retain(|user, _| !users_to_remove.contains(user));
         self.mute_list_created_at
             .retain(|user, _| !users_to_remove.contains(user));
+        self.reported_by_user
+            .retain(|user, _| !users_to_remove.contains(user));
+        self.user_reported_by
+            .retain(|user, _| !users_to_remove.contains(user));
+        self.duplicate_report_counts.retain(|(author, target), _| {
+            !users_to_remove.contains(author) && !users_to_remove.contains(target)
+        });
+        self.deleted_report_events
+            .retain(|(author, _)| !users_to_remove.contains(author));
+        self.report_events.retain(|_, (author, targets)| {
+            if users_to_remove.contains(author) {
+                return false;
+            }
+            let remaining: Vec<u32> = targets
+                .as_slice()
+                .iter()
+                .copied()
+                .filter(|target| !users_to_remove.contains(target))
+                .collect();
+            if remaining.is_empty() {
+                return false;
+            }
+            if remaining.len() != targets.as_slice().len() {
+                *targets = ReportTargets::from_slice(&remaining);
+            }
+            true
+        });
         self.ids.retain_ids(|user| !users_to_remove.contains(&user));
 
         for (owner, followed_users) in &mut self.followed_by_user {
@@ -654,6 +1194,14 @@ impl SocialGraph {
         for muters in self.user_muted_by.values_mut() {
             muters.retain(|user| !users_to_remove.contains(user));
         }
+        for reported_users in self.reported_by_user.values_mut() {
+            reported_users.retain(|user| !users_to_remove.contains(user));
+        }
+        for reporters in self.user_reported_by.values_mut() {
+            reporters.retain(|user| !users_to_remove.contains(user));
+        }
+        self.reported_by_user.retain(|_, set| !set.is_empty());
+        self.user_reported_by.retain(|_, set| !set.is_empty());
         users_to_remove.len()
     }
 
@@ -753,6 +1301,11 @@ impl SocialGraph {
             muted_by_user: collect_edges(state.muted_by_user),
             user_muted_by: collect_edges(state.user_muted_by),
             mute_list_created_at: state.mute_list_created_at.into_iter().collect(),
+            reported_by_user: IndexMap::new(),
+            user_reported_by: IndexMap::new(),
+            report_events: HashMap::new(),
+            duplicate_report_counts: HashMap::new(),
+            deleted_report_events: HashSet::new(),
             ids,
         };
 
@@ -805,6 +1358,38 @@ impl SocialGraph {
         budget: BinaryBudget,
         version: u64,
     ) -> Result<Vec<u8>> {
+        self.to_binary_for_root_with_budget_filtered(root, budget, version, None, &[])
+    }
+
+    /// Like `to_binary_for_root_with_budget_version`, but refuses to expand
+    /// follow edges through overmuted accounts or non-propagating bridges
+    /// (bad-neighborhood bridges for `self.root` and `extra_non_propagating`
+    /// such as high-churn `kind 3` bots for any root).
+    pub fn to_binary_for_root_with_budget_and_policy(
+        &self,
+        root: &str,
+        budget: BinaryBudget,
+        version: u64,
+        policy: PropagationPolicy,
+        extra_non_propagating: &[String],
+    ) -> Result<Vec<u8>> {
+        self.to_binary_for_root_with_budget_filtered(
+            root,
+            budget,
+            version,
+            Some(policy),
+            extra_non_propagating,
+        )
+    }
+
+    fn to_binary_for_root_with_budget_filtered(
+        &self,
+        root: &str,
+        budget: BinaryBudget,
+        version: u64,
+        policy: Option<PropagationPolicy>,
+        extra_non_propagating: &[String],
+    ) -> Result<Vec<u8>> {
         if !matches!(
             version,
             3 | BINARY_FORMAT_VERSION | BINARY_FORMAT_VERSION_V5
@@ -813,6 +1398,26 @@ impl SocialGraph {
         }
         let Some(root) = self.ids.existing_id(root) else {
             return Self::new(root).to_binary_with_budget_version(budget, version);
+        };
+        let dense_hint = dense_hint_for(&self.ids);
+        let (overmuted, non_propagating) = match policy {
+            Some(policy) if root == self.root => {
+                let (om, np) =
+                    self.compute_propagation_masks(dense_hint, policy, extra_non_propagating);
+                (Some(om), Some(np))
+            }
+            Some(_) if !extra_non_propagating.is_empty() => {
+                let mut np = IdSet::with_dense_hint(dense_hint);
+                for pubkey in extra_non_propagating {
+                    if let Some(id) = self.ids.existing_id(pubkey)
+                        && id != root
+                    {
+                        np.insert(id);
+                    }
+                }
+                (None, Some(np))
+            }
+            _ => (None, None),
         };
         let max_nodes = budget.max_nodes.filter(|n| *n > 0);
         let max_edges = budget.max_edges.filter(|n| *n > 0);
@@ -828,11 +1433,18 @@ impl SocialGraph {
             if budget.max_distance.is_some_and(|limit| distance > limit) {
                 continue;
             }
+            let skip_follows = owner != root
+                && non_propagating
+                    .as_ref()
+                    .is_some_and(|set| set.contains(owner));
             let mut owner_edges = 0;
             for (kind, lists, counts) in [
                 (3, &self.followed_by_user, &mut follow_edge_count),
                 (10_000, &self.muted_by_user, &mut mute_edge_count),
             ] {
+                if kind == 3 && skip_follows {
+                    continue;
+                }
                 for &target in lists.get(&owner).into_iter().flatten() {
                     if per_owner.is_some_and(|limit| owner_edges >= limit) {
                         break;
@@ -853,7 +1465,10 @@ impl SocialGraph {
                     *counts.entry(owner).or_insert(0) += 1;
                     edge_count += 1;
                     owner_edges += 1;
-                    if kind == 3 && !distances.contains_key(&target) {
+                    if kind == 3
+                        && !distances.contains_key(&target)
+                        && !overmuted.as_ref().is_some_and(|set| set.contains(target))
+                    {
                         distances.insert(target, distance.saturating_add(1));
                         queue.push_back(target);
                     }
@@ -1442,6 +2057,11 @@ impl SocialGraph {
                 muted_by_user,
                 user_muted_by,
                 mute_list_created_at,
+                reported_by_user: IndexMap::new(),
+                user_reported_by: IndexMap::new(),
+                report_events: HashMap::new(),
+                duplicate_report_counts: HashMap::new(),
+                deleted_report_events: HashSet::new(),
                 ids,
             };
             graph.recalculate_follow_distances();
@@ -1585,6 +2205,11 @@ impl SocialGraph {
             muted_by_user,
             user_muted_by,
             mute_list_created_at,
+            reported_by_user: IndexMap::new(),
+            user_reported_by: IndexMap::new(),
+            report_events: HashMap::new(),
+            duplicate_report_counts: HashMap::new(),
+            deleted_report_events: HashSet::new(),
             ids,
         };
         graph.recalculate_follow_distances();
@@ -1597,32 +2222,78 @@ impl SocialGraph {
             .is_some_and(|user_id| self.is_overmuted_id(user_id, threshold))
     }
 
-    fn is_overmuted_id(&self, user_id: u32, threshold: f64) -> bool {
+    #[inline]
+    pub(crate) fn is_following_id(&self, follower: u32, target: u32) -> bool {
+        let Some(followed) = self.followed_by_user.get(&follower) else {
+            return false;
+        };
+        if let Some(followers) = self.followers_by_user.get(&target)
+            && followers.len() < followed.len()
+        {
+            return followers.contains(follower);
+        }
+        followed.contains(target)
+    }
+
+    pub(crate) fn is_overmuted_id(&self, user_id: u32, threshold: f64) -> bool {
         if user_id == self.root {
             return false;
         }
-        let Some(muters) = self.user_muted_by.get(&user_id) else {
+        let muters = self
+            .user_muted_by
+            .get(&user_id)
+            .filter(|set| !set.is_empty());
+        let reporters = self
+            .user_reported_by
+            .get(&user_id)
+            .filter(|set| !set.is_empty());
+        if muters.is_none() && reporters.is_none() {
             return false;
-        };
-        if muters.is_empty() {
-            return false;
-        }
-        if muters.contains(self.root) {
-            return true;
         }
 
         let mut min_dist = u32::MAX;
         let mut muters_at_min = 0u32;
-        for &muter in muters {
-            if let Some(distance) = self.follow_distance_by_user.get(muter) {
-                if distance < min_dist {
-                    min_dist = distance;
-                    muters_at_min = 1;
-                } else if distance == min_dist {
-                    muters_at_min += 1;
+
+        if let Some(muters) = muters {
+            if muters.contains(self.root) {
+                return true;
+            }
+            for &muter in muters {
+                if let Some(distance) = self.follow_distance_by_user.get(muter) {
+                    if distance < min_dist {
+                        min_dist = distance;
+                        muters_at_min = 1;
+                    } else if distance == min_dist {
+                        muters_at_min += 1;
+                    }
                 }
             }
         }
+
+        if let Some(reporters) = reporters {
+            let followers = self.followers_by_user.get(&user_id);
+            for &reporter in reporters {
+                if muters.is_some_and(|set| set.contains(reporter)) {
+                    continue;
+                }
+                // Currently following a user negates a non-replaceable kind 1984 report.
+                if followers.is_some_and(|set| set.contains(reporter)) {
+                    continue;
+                }
+                if reporter == self.root {
+                    return true;
+                }
+                if let Some(distance) = self.follow_distance_by_user.get(reporter) {
+                    if distance < min_dist {
+                        min_dist = distance;
+                        muters_at_min = 1;
+                    } else if distance == min_dist {
+                        muters_at_min += 1;
+                    }
+                }
+            }
+        }
+
         let max_followers = (muters_at_min as f64) * threshold;
         if muters_at_min == 0 || max_followers.is_nan() || max_followers <= 0.0 {
             return false;
@@ -1705,14 +2376,30 @@ impl SocialGraph {
         targets
     }
 
-    fn handle_follow_list(&mut self, author: u32, created_at: u64, id: &str, tags: &[Vec<String>]) {
+    fn handle_follow_list(
+        &mut self,
+        author: u32,
+        created_at: u64,
+        id: &str,
+        tags: &[Vec<String>],
+    ) -> Option<FollowListUpdate> {
+        let replaced_existing = self.follow_list_created_at.contains_key(&author);
         if !self.accept_and_record_revision(author, 3, created_at, id) {
-            return;
+            return None;
         }
         let incoming = self.collect_pubkey_tags(author, tags);
         let Some((removed, added)) = replace_edge_set(&mut self.followed_by_user, author, incoming)
         else {
-            return;
+            return Some(FollowListUpdate {
+                replaced_existing,
+                added: 0,
+                removed: 0,
+            });
+        };
+        let update = FollowListUpdate {
+            replaced_existing,
+            added: added.len(),
+            removed: removed.len(),
         };
         update_reverse_edges(&mut self.followers_by_user, author, &removed, &added);
 
@@ -1740,6 +2427,7 @@ impl SocialGraph {
                 }
             }
         }
+        Some(update)
     }
 
     fn handle_mute_list(&mut self, author: u32, created_at: u64, id: &str, tags: &[Vec<String>]) {
@@ -1752,6 +2440,107 @@ impl SocialGraph {
             return;
         };
         update_reverse_edges(&mut self.user_muted_by, author, &removed, &added);
+    }
+
+    fn handle_report(&mut self, author: u32, id: &str, tags: &[Vec<String>]) {
+        if is_retraction_report_event(tags) {
+            return;
+        }
+        let event_id = decode_hex32_any_case(id);
+        if let Some(eid) = event_id
+            && (self.deleted_report_events.contains(&(author, eid))
+                || self.report_events.contains_key(&eid))
+        {
+            return;
+        }
+        let targets = self.collect_pubkey_tags(author, tags);
+        if targets.is_empty() {
+            return;
+        }
+        if let Some(eid) = event_id {
+            self.report_events
+                .insert(eid, (author, ReportTargets::from_slice(&targets)));
+        }
+        for target in targets {
+            let inserted = self
+                .reported_by_user
+                .entry(author)
+                .or_default()
+                .insert(target);
+            if inserted {
+                self.user_reported_by
+                    .entry(target)
+                    .or_default()
+                    .insert(author);
+            } else if event_id.is_some() {
+                let count = self
+                    .duplicate_report_counts
+                    .entry((author, target))
+                    .or_insert(1);
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+
+    fn handle_deletion(&mut self, event: &NostrEvent, allow_unknown_authors: bool) {
+        let has_k_1984 = event.tags.iter().any(|tag| {
+            tag.first().is_some_and(|key| key == "k")
+                && tag.get(1).is_some_and(|value| value == "1984")
+        });
+        let author = if let Some(existing) = self.ids.existing_id(&event.pubkey) {
+            existing
+        } else if has_k_1984 && allow_unknown_authors {
+            let Ok(id) = self.ids.id(&event.pubkey) else {
+                return;
+            };
+            id
+        } else {
+            return;
+        };
+
+        for tag in &event.tags {
+            if !tag.first().is_some_and(|key| key == "e") {
+                continue;
+            }
+            let Some(eid) = tag.get(1).and_then(|value| decode_hex32_any_case(value)) else {
+                continue;
+            };
+            let matches_stored = self
+                .report_events
+                .get(&eid)
+                .is_some_and(|(report_author, _)| *report_author == author);
+            if matches_stored {
+                let (_, targets) = self
+                    .report_events
+                    .remove(&eid)
+                    .expect("verified stored report");
+                self.deleted_report_events.insert((author, eid));
+                for &target in targets.as_slice() {
+                    if let Some(count) = self.duplicate_report_counts.get_mut(&(author, target)) {
+                        if *count > 2 {
+                            *count -= 1;
+                            continue;
+                        }
+                        self.duplicate_report_counts.remove(&(author, target));
+                        continue;
+                    }
+                    if let Some(reported) = self.reported_by_user.get_mut(&author) {
+                        reported.remove(target);
+                        if reported.is_empty() {
+                            self.reported_by_user.shift_remove(&author);
+                        }
+                    }
+                    if let Some(reporters) = self.user_reported_by.get_mut(&target) {
+                        reporters.remove(author);
+                        if reporters.is_empty() {
+                            self.user_reported_by.shift_remove(&target);
+                        }
+                    }
+                }
+            } else if has_k_1984 {
+                self.deleted_report_events.insert((author, eid));
+            }
+        }
     }
 
     fn private_add_follower(&mut self, followed_user: u32, follower: u32) {
@@ -2152,13 +2941,34 @@ fn build_reverse_index(
     }
 }
 
-fn dense_hint_for(ids: &UniqueIds) -> usize {
+pub(crate) fn dense_hint_for(ids: &UniqueIds) -> usize {
     let max_exclusive = ids.max_id().map_or(0, |m| (m as usize).saturating_add(1));
     if max_exclusive > 0 && max_exclusive <= ids.len().saturating_mul(4).saturating_add(4_096) {
         max_exclusive
     } else {
         0
     }
+}
+
+fn is_retraction_report_event(tags: &[Vec<String>]) -> bool {
+    tags.iter().any(|tag| {
+        let Some(key) = tag.first().map(String::as_str) else {
+            return false;
+        };
+        match key {
+            "p" | "e" => {
+                tag.get(2)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("unhidden"))
+                    || tag
+                        .get(3)
+                        .is_some_and(|value| value.eq_ignore_ascii_case("unhidden"))
+            }
+            "l" | "report" => tag
+                .get(1)
+                .is_some_and(|value| value.eq_ignore_ascii_case("unhidden")),
+            _ => false,
+        }
+    })
 }
 
 pub(crate) fn is_valid_pubkey(key: &str) -> bool {
