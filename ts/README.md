@@ -28,7 +28,8 @@ lists are never merged into a newer list, including an observed empty list.
 
 Notes:
 
-- `handleEvent` only uses kind `3` and `10000` events.
+- `handleEvent` handles kind `3` (follows), `10000` (mutes), `1984` (NIP-56 reports), and `5` (NIP-09 deletions targeting kind `1984` reports). Reports are stored separately from replaceable mute lists so `kind 10000` revisions remain exact; a report counts as a negative edge in `isOvermuted`, allowlists, and ranking unless the reporter follows the target or deletes the report (explicit retraction tags such as `unhidden` are ignored).
+- `getNonOvermutedUsersInDistanceOrder` and `getNonPropagatingBridges` support bad-neighborhood bridge filtering (default `>= 10` overmuted follows and `>= 10%` overmuted follow ratio, non-root only) plus optional `extraNonPropagating` pubkeys: bridges remain included if not overmuted, but their outgoing follows do not propagate further.
 - Fact-event helpers export tag-native UUID op/snapshot builders, parsers, and projection utilities.
 - `NostrIdentity*` exports are the app-facing identity roster protocol: AppKey facets, profile secret epochs, wrapped secrets, parent-id projection, and encrypted payload tag helpers such as `encrypted_device_labels`.
 - Lower-level `IdentityGraph*` exports are the neutral fact-roster primitives used by `NostrIdentity`.
@@ -95,10 +96,13 @@ console.log(ranks.converged, ranks.iterations, ranks.workingArrayBytes);
 ```
 
 PageRank splits each profile's influence among its followed profiles. A walk
-restarts at the selected root; dangling mass also returns there. Root-muted
-profiles cannot receive or pass influence. Another author's mute overrides
-their follow edge. These are recommendation scores, not identities, voting
-rights, group authority, or replacements for application visibility filters.
+restarts at the selected root; dangling mass also returns there. Root-muted and
+root-reported (unfollowed) profiles cannot receive or pass influence. Another
+author's mute overrides their follow edge. Pass `policy` and/or
+`extraNonPropagating` in `RankingLimits` to also stop propagation through
+overmuted nodes and bad-neighborhood/churn bridges. These are recommendation
+scores, not identities, voting rights, group authority, or replacements for
+application visibility filters.
 `directSeed` describes the root's direct contribution to one follow, so an app
 can choose a reference scale without assigning each additional key a full vote.
 
