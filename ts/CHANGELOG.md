@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4.0 - 2026-12-08
+
+- Default Personalized PageRank (`ppr`) graph builder (`mode: 'ppr'` default, `'bfs'` optional) in Rust (`nostr-social-graph` 0.2.7), TypeScript (`nostr-social-graph/ranking`: `buildGraphUsers`, `crawlFrontierAtDistance`), and `nostr-social-graph-server` (`GRAPH_BUILDER=ppr|bfs`, `/allowlist?builder=ppr|bfs`), preserving full `PropagationPolicy` rules (overmuted exclusion, root mutes, active NIP-56 reports, bad-neighborhood bridges, and high-churn `kind 3` bots) and stage `onProgress` reporting.
+- Optimize Rust/TS PageRank and graph-builder hot paths (`2.2×` Rust, `9.6×` TS on 450k graphs) plus `graph.iris.to` subgraph extraction (`4.9×`), Louvain clustering (`9.1×`), and live `"Building subgraph…"` progress indicator.
+- Filter expanded demo snapshot generation via PPR + `PropagationPolicy` and refresh bundled `data/socialGraph.bin`, `data/socialGraph.json`, and `examples/public/social-graph-expanded.bin` from the signed PPR-gated graph snapshot (`graphCompletedAt: 1796737145`).
+
 ## 4.3.1 - 2026-12-08
 
 - Refreshed bundled `data/socialGraph.bin` and `data/socialGraph.json` from the signed `v4.3.0` graph snapshot (`graphCompletedAt: 1796718597`, including NIP-56 `kind 1984` reports and bad-neighborhood bridge filtering).

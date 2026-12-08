@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SocialGraph } from "../src/SocialGraph.js";
 import { openGraphSnapshot } from "../src/hashtreeSnapshot.js";
+import { buildGraphUsers } from "../src/ranking.js";
 
 const DEFAULT_ROOT = "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
 const USER_BUDGET = 120_000;
@@ -31,6 +32,9 @@ async function main() {
 
   const source = full.getInternalData();
   const expanded = mobile.getInternalData();
+  const ppr = buildGraphUsers(full, { mode: "ppr" });
+  const allowed = new Set(ppr.users);
+  const bridges = full.getNonPropagatingBridges();
 
   const frontier: string[] = [];
   for (const d of Object.keys(mobile.size().sizeByDistance).map(Number).sort((a, b) => a - b)) {
@@ -44,7 +48,7 @@ async function main() {
     for (let i = 0; i < frontier.length && edges < EDGE_BUDGET; i++) {
       if (discovering && reached.size >= USER_BUDGET) break;
       const author = frontier[i]!;
-      if (!source.ids.has(author)) continue;
+      if (!source.ids.has(author) || !allowed.has(author) || (author !== root && bridges.has(author))) continue;
       const revision = full.getListRevision(author, 3);
       const current = mobile.getListRevision(author, 3);
       if (!revision || current?.complete || (current && current.id !== revision.id)) continue;
@@ -55,7 +59,7 @@ async function main() {
       for (const targetId of targets) {
         if (edges >= EDGE_BUDGET || added >= PER_AUTHOR || (discovering && reached.size >= USER_BUDGET)) break;
         const key = source.str(targetId);
-        if (key === author || reached.has(key) === discovering || mobile.isFollowing(author, key)) continue;
+        if (key === author || !allowed.has(key) || reached.has(key) === discovering || mobile.isFollowing(author, key)) continue;
         mobile.addFollower(author, key);
         if (!reached.has(key)) {
           reached.add(key);

@@ -26,7 +26,7 @@ Naive breadth-first crawling (`bfs`) explodes at hops 3–5: a few compromised o
 Install a pinned release archive from [GitHub Releases](https://github.com/mmalmi/nostr-social-graph/releases):
 
 ```sh
-npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz
+npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.4.0/nostr-social-graph-4.4.0.tgz
 ```
 
 ```ts
