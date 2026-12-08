@@ -6,6 +6,7 @@
 // settle into distinct organic communities without ever touching the UI thread.
 
 import { detectCommunities } from "./community";
+import { GridRepulsionSolver } from "./gridRepulsion";
 
 export type LayoutWorkerIn =
   | {
@@ -86,6 +87,7 @@ let repX = new Float32Array(0);
 let repY = new Float32Array(0);
 let repZ = new Float32Array(0);
 let tickCount = 0;
+let gridPhase = 0;
 let nodeWeight = new Float32Array(0);
 let nodeDegree = new Uint32Array(0);
 let clusterIds: Uint16Array = new Uint16Array(0);
@@ -486,22 +488,10 @@ function solveOrganicClusterLayout(
   return { sectorX, sectorY, sectorZ };
 }
 
-// Reusable O(N) Particle-Mesh density grid for large graphs (N > 8,000):
-// ~80x faster than building a 350k-node Barnes-Hut Octree while preserving the
-// exact same smooth inter-cluster and intra-cluster organic constellation shape.
-const MAX_GRID_CELLS = 1728; // max(32*32 = 1024 in 2D, 12*12*12 = 1728 in 3D)
-const gMass = new Float64Array(MAX_GRID_CELLS);
-const gSumX = new Float64Array(MAX_GRID_CELLS);
-const gSumY = new Float64Array(MAX_GRID_CELLS);
-const gSumZ = new Float64Array(MAX_GRID_CELLS);
-const gComX = new Float32Array(MAX_GRID_CELLS);
-const gComY = new Float32Array(MAX_GRID_CELLS);
-const gComZ = new Float32Array(MAX_GRID_CELLS);
-const gFx = new Float32Array(MAX_GRID_CELLS);
-const gFy = new Float32Array(MAX_GRID_CELLS);
-const gFz = new Float32Array(MAX_GRID_CELLS);
-const gActive = new Int32Array(MAX_GRID_CELLS);
-let nodeCell = new Uint16Array(0);
+// Reusable O(N) Cloud-in-Cell Particle-Mesh solver for large graphs (N > 8,000):
+// bilinear (2D) / trilinear (3D) deposition & interpolation with deterministic grid-phase shifts
+// eliminates grid-seam pileups while staying ~80x faster than a Barnes-Hut Octree.
+const gridRepulsionSolver = new GridRepulsionSolver();
 
 // Flat Octree pool (reused every tick for N <= 8,000 -> zero GC allocations).
 let maxTreeNodes = 0;
@@ -885,150 +875,20 @@ function initializeClusterPositions(
 }
 
 function computeGridRepulsion(repulsionStrength: number): void {
-  if (N <= 1) return;
-  let minX = Infinity, maxX = -Infinity;
-  let minY = Infinity, maxY = -Infinity;
-  let minZ = Infinity, maxZ = -Infinity;
-
-  for (let i = 0; i < N; i++) {
-    const x = posX[i], y = posY[i], z = is3D ? posZ[i] : 0;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
-  }
-
-  const dim = is3D ? 12 : 32;
-  const totalCells = is3D ? dim * dim * dim : dim * dim;
-  const spanX = Math.max(maxX - minX, 20);
-  const spanY = Math.max(maxY - minY, 20);
-  const spanZ = is3D ? Math.max(maxZ - minZ, 20) : 1;
-  const invSpanX = (dim - 0.001) / spanX;
-  const invSpanY = (dim - 0.001) / spanY;
-  const invSpanZ = is3D ? (dim - 0.001) / spanZ : 0;
-
-  if (nodeCell.length < N) {
-    nodeCell = new Uint16Array(N);
-  }
-  for (let c = 0; c < totalCells; c++) {
-    gMass[c] = 0;
-    gSumX[c] = 0;
-    gSumY[c] = 0;
-    gSumZ[c] = 0;
-    gFx[c] = 0;
-    gFy[c] = 0;
-    gFz[c] = 0;
-  }
-
-  const dimSq = dim * dim;
-  for (let i = 0; i < N; i++) {
-    if (pinnedMask !== null && pinnedMask[i] === 1) {
-      repX[i] = 0;
-      repY[i] = 0;
-      repZ[i] = 0;
-      continue;
-    }
-    const bx = posX[i];
-    const by = posY[i];
-    const bz = is3D ? posZ[i] : 0;
-    const bw = nodeWeight[i];
-    let gx = ((bx - minX) * invSpanX) | 0;
-    let gy = ((by - minY) * invSpanY) | 0;
-    if (gx < 0) gx = 0;
-    else if (gx >= dim) gx = dim - 1;
-    if (gy < 0) gy = 0;
-    else if (gy >= dim) gy = dim - 1;
-    let cell = gy * dim + gx;
-    if (is3D) {
-      let gz = ((bz - minZ) * invSpanZ) | 0;
-      if (gz < 0) gz = 0;
-      else if (gz >= dim) gz = dim - 1;
-      cell += gz * dimSq;
-    }
-    nodeCell[i] = cell;
-    gMass[cell] += bw;
-    gSumX[cell] += bx * bw;
-    gSumY[cell] += by * bw;
-    if (is3D) gSumZ[cell] += bz * bw;
-  }
-
-  let activeCount = 0;
-  for (let c = 0; c < totalCells; c++) {
-    const m = gMass[c];
-    if (m > 0) {
-      const invM = 1 / m;
-      gComX[c] = gSumX[c] * invM;
-      gComY[c] = gSumY[c] * invM;
-      gComZ[c] = is3D ? gSumZ[c] * invM : 0;
-      gActive[activeCount++] = c;
-    }
-  }
-
-  // Pairwise cell-to-cell far-field repulsion (~0.5ms for ~250 active cells)
-  const cellSize = Math.max(spanX, spanY, is3D ? spanZ : 0) / dim;
-  const farSoftening = Math.max(24.0, cellSize * cellSize * 0.25);
-  for (let ai = 0; ai < activeCount; ai++) {
-    const a = gActive[ai];
-    const ax = gComX[a];
-    const ay = gComY[a];
-    const az = gComZ[a];
-    const ma = gMass[a];
-    let afx = gFx[a];
-    let afy = gFy[a];
-    let afz = gFz[a];
-    for (let bi = ai + 1; bi < activeCount; bi++) {
-      const b = gActive[bi];
-      const dx = ax - gComX[b];
-      const dy = ay - gComY[b];
-      const dz = is3D ? az - gComZ[b] : 0;
-      const distSq = dx * dx + dy * dy + dz * dz + farSoftening;
-      const invDist = 1 / Math.sqrt(distSq);
-      const factor = (repulsionStrength * invDist) / distSq;
-      const fa = factor * gMass[b];
-      const fb = factor * ma;
-      afx += dx * fa;
-      afy += dy * fa;
-      if (is3D) afz += dz * fa;
-      gFx[b] -= dx * fb;
-      gFy[b] -= dy * fb;
-      if (is3D) gFz[b] -= dz * fb;
-    }
-    gFx[a] = afx;
-    gFy[a] = afy;
-    if (is3D) gFz[a] = afz;
-  }
-
-  // Per-node force = cell far-field + smooth intra-cell radial expansion
-  const localSoftening = Math.max(18.0, cellSize * cellSize * 0.35);
-  for (let i = 0; i < N; i++) {
-    if (pinnedMask !== null && pinnedMask[i] === 1) {
-      repX[i] = 0;
-      repY[i] = 0;
-      repZ[i] = 0;
-      continue;
-    }
-    const c = nodeCell[i];
-    let fx = gFx[c];
-    let fy = gFy[c];
-    let fz = is3D ? gFz[c] : 0;
-    const localMass = gMass[c] - nodeWeight[i];
-    if (localMass > 0.01) {
-      const dx = posX[i] - gComX[c];
-      const dy = posY[i] - gComY[c];
-      const dz = is3D ? posZ[i] - gComZ[c] : 0;
-      const distSq = dx * dx + dy * dy + dz * dz + localSoftening;
-      const invDist = 1 / Math.sqrt(distSq);
-      const f = (repulsionStrength * 0.62 * localMass * invDist) / distSq;
-      fx += dx * f;
-      fy += dy * f;
-      if (is3D) fz += dz * f;
-    }
-    repX[i] = fx;
-    repY[i] = fy;
-    repZ[i] = is3D ? fz : 0;
-  }
+  gridRepulsionSolver.compute({
+    nodeCount: N,
+    is3D,
+    repulsionStrength,
+    phase: gridPhase++,
+    posX,
+    posY,
+    posZ,
+    nodeWeight,
+    pinnedMask,
+    repX,
+    repY,
+    repZ,
+  });
 }
 
 function stepPhysics(): void {
@@ -1392,6 +1252,7 @@ function runFreshLayout(msg: {
   repY = new Float32Array(N);
   repZ = new Float32Array(N);
   tickCount = 0;
+  gridPhase = 0;
   nodeWeight = new Float32Array(N);
 
   // Run Louvain community detection before seeding organic layout positions
@@ -1503,6 +1364,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       nodeWeight = new Float32Array(N);
       nodeDegree = new Uint32Array(N);
       tickCount = 0;
+      gridPhase = 0;
 
       for (let i = 0; i < N; i++) {
         posX[i] = msg.seedPositions[i * 3];
