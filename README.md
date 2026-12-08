@@ -54,7 +54,7 @@ Distance `0` is you, `1` is a direct follow, and `2` is a follow of a follow. Ap
 ## Documentation
 
 - [TypeScript](./ts/README.md) and [Rust](./rust/README.md) — setup, APIs, ranking/builders, and server ops.
-- [Demo](./ts/examples/README.md), [TS server](./ts/server/README.md), [bootstrap snapshot](./ts/README.md#published-bootstrap-snapshot), and [Hashtree snapshot publication](./rust/crates/nostr-social-graph-server/SNAPSHOT_PUBLICATION.md).
+- [Web app (iris-graph)](https://github.com/mmalmi/iris-graph), [TS server](./ts/server/README.md), [bootstrap snapshot](./ts/README.md#published-bootstrap-snapshot), and [Hashtree snapshot publication](./rust/crates/nostr-social-graph-server/SNAPSHOT_PUBLICATION.md).
 - [Private contact memory](./guides/private-contact-memory.md), [Fact events](./nips/fact-events.md), and [Experiments](./docs/EXPERIMENTS.md).
 
 Main development: [decentralized git](https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/nostr-social-graph) · [Ask DeepWiki](https://deepwiki.com/mmalmi/nostr-social-graph).

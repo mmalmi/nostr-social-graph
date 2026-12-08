@@ -1,4 +1,4 @@
-name: Deploy Examples and Documentation to GitHub Pages
+name: Deploy Documentation to GitHub Pages
 
 on:
   push:
@@ -43,18 +43,11 @@ jobs:
         id: pages
         uses: actions/configure-pages@v5
 
-      - name: Build Examples
-        env:
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
-        run: pnpm run examples
-
       - name: Build Documentation
         run: pnpm run docs
 
       - name: Prepare deployment folder
         run: |
-          mkdir -p deploy
-          cp -r ts/examples/dist/* deploy/
           mkdir -p deploy/docs
           cp -r ts/docs/* deploy/docs/
 

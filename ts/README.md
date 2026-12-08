@@ -146,7 +146,7 @@ zero-mass sources can skip their edges.
 
 - [`src/`](./src/): library source
 - [`tests/`](./tests/): package tests
-- [`examples/`](./examples/): demo app
+- Web app: moved to [iris-graph](https://github.com/mmalmi/iris-graph) ([graph.iris.to](https://graph.iris.to))
 - [`server/`](./server/): graph/profile API server
 
 Common commands:

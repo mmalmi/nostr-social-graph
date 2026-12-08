@@ -1,4 +1,4 @@
-import { decryptObject, encryptObject, sha256 } from '@hashtree/core';
+import { BlossomStore, decryptObject, encryptObject, nhashDecode, sha256 } from '@hashtree/core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fromHex } from '../scripts/hashtreeAdapter';
 import { InMemoryStore } from '../scripts/hashtreeStore';
@@ -8,12 +8,11 @@ import { pushProfileSearchIndex } from '../scripts/publishProfileSearchIndex';
 import legacy from './legacy-profile-index.json';
 
 afterEach(() => {
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
 it.each(['legacy-chk', 'chk-v1', 'rnd-v1'] as const)(
-  'opens a persisted %s profile index, publishes it and searches it in the demo',
+  'opens a persisted %s profile index, publishes it and searches it via BlossomStore',
   async mode => {
     const source = new InMemoryStore();
     for (const [hash, blob] of Object.entries(legacy.blocks)) {
@@ -38,18 +37,19 @@ it.each(['legacy-chk', 'chk-v1', 'rnd-v1'] as const)(
     expect(stats.failed).toBe(0);
     if (mode === 'legacy-chk') expect(nhash).toBe(legacy.nhash);
 
-    vi.stubEnv('VITE_PROFILE_SEARCH_INDEX', nhash);
-    vi.stubEnv('VITE_BLOSSOM_SERVERS', 'https://blossom.test');
     vi.stubGlobal('fetch', async (url: string) => {
       const match = /^https:\/\/blossom\.test\/([0-9a-f]{64})\.bin$/.exec(url);
       const blob = match && await published.get(fromHex(match[1]));
       return blob ? new Response(Buffer.from(blob)) : new Response(null, { status: 404 });
     });
-    vi.resetModules();
-    const { searchProfiles } = await import('../examples/src/utils/profileSearch');
-    expect((await searchProfiles('legacy')).map(hit => hit.item.pubKey)).toEqual(['a']);
+
+    const decodedRoot = nhashDecode(nhash);
+    const reader = new ProfileSearchIndex(
+      new BlossomStore({ servers: [{ url: 'https://blossom.test', read: true, write: false }] }),
+    );
+    expect((await reader.search(decodedRoot, 'legacy')).map(hit => hit.id)).toEqual(['a']);
     if (mode === 'chk-v1') {
-      expect((await searchProfiles('updated')).map(hit => hit.item.pubKey)).toEqual(['b']);
+      expect((await reader.search(decodedRoot, 'updated')).map(hit => hit.id)).toEqual(['b']);
     }
   },
 );
