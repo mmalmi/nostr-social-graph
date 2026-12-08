@@ -24,6 +24,15 @@ export const GRAPH_NODE_LIMIT_OPTIONS = [
   INFINITE_GRAPH_NODE_LIMIT,
 ] as const;
 export const VALID_GRAPH_NODE_LIMITS = new Set<number>(GRAPH_NODE_LIMIT_OPTIONS);
+export const INFINITE_GRAPH_MAX_CLUSTERS = 0;
+export const GRAPH_MAX_CLUSTERS_OPTIONS = [
+  10,
+  25,
+  50,
+  100,
+  INFINITE_GRAPH_MAX_CLUSTERS,
+] as const;
+export const VALID_GRAPH_MAX_CLUSTERS = new Set<number>(GRAPH_MAX_CLUSTERS_OPTIONS);
 
 export function defaultGraphNodeLimit(env?: {
   innerWidth?: number;
@@ -64,6 +73,7 @@ export interface GraphAppSettings {
   showClusterLabels: boolean;
   graphMaxDistance: number;
   graphNodeLimit: number | null;
+  graphMaxClusters: number;
   graphColorMode: GraphDisplayColorMode;
   graphIs3D: boolean;
   graph3DFlyMode: boolean;
@@ -86,6 +96,7 @@ export const DEFAULT_APP_SETTINGS: GraphAppSettings = {
   showClusterLabels: false,
   graphMaxDistance: 4,
   graphNodeLimit: null,
+  graphMaxClusters: INFINITE_GRAPH_MAX_CLUSTERS,
   graphColorMode: "clusters",
   graphIs3D: false,
   graph3DFlyMode: false,
@@ -142,6 +153,10 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     typeof obj.graphNodeLimit === "number" && VALID_GRAPH_NODE_LIMITS.has(obj.graphNodeLimit)
       ? obj.graphNodeLimit
       : null;
+  const graphMaxClusters =
+    typeof obj.graphMaxClusters === "number" && VALID_GRAPH_MAX_CLUSTERS.has(obj.graphMaxClusters)
+      ? obj.graphMaxClusters
+      : DEFAULT_APP_SETTINGS.graphMaxClusters;
   const graphColorMode: GraphDisplayColorMode =
     obj.graphColorMode === "distance" || obj.graphColorMode === "clusters"
       ? obj.graphColorMode
@@ -171,6 +186,7 @@ export function normalizeAppSettings(raw: unknown): GraphAppSettings {
     showClusterLabels: obj.showClusterLabels === true,
     graphMaxDistance,
     graphNodeLimit,
+    graphMaxClusters,
     graphColorMode,
     graphIs3D: obj.graphIs3D === true,
     graph3DFlyMode: obj.graph3DFlyMode === true,
@@ -195,6 +211,7 @@ function cloneSettings(s: GraphAppSettings): GraphAppSettings {
     showClusterLabels: s.showClusterLabels,
     graphMaxDistance: s.graphMaxDistance,
     graphNodeLimit: s.graphNodeLimit,
+    graphMaxClusters: s.graphMaxClusters,
     graphColorMode: s.graphColorMode,
     graphIs3D: s.graphIs3D,
     graph3DFlyMode: s.graph3DFlyMode,

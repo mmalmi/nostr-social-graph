@@ -14,6 +14,7 @@ export type LayoutWorkerIn =
       nodeCount: number;
       rootIndex: number;
       is3D: boolean;
+      maxClusters?: number;
       distances: Uint8Array;
       followerCounts: Uint32Array;
       edges: Uint32Array;
@@ -25,6 +26,7 @@ export type LayoutWorkerIn =
       nodeCount: number;
       rootIndex: number;
       is3D: boolean;
+      maxClusters?: number;
       distances: Uint8Array;
       followerCounts: Uint32Array;
       edges: Uint32Array;
@@ -37,6 +39,7 @@ export type LayoutWorkerIn =
       hasChanges: boolean;
     }
   | { type: "setMode"; is3D: boolean }
+  | { type: "setMaxClusters"; maxClusters: number }
   | { type: "setPaused"; paused: boolean }
   | { type: "reheat" }
   | { type: "stop" };
@@ -81,15 +84,20 @@ let nodeWeight = new Float32Array(0);
 let nodeDegree = new Uint32Array(0);
 let clusterIds: Uint16Array = new Uint16Array(0);
 let clusterCount = 0;
+let maxClustersLimit = 0;
 let majorClusterCount = 0;
-let clusterAvgSpacing = 220;
 let rootClusterId = 0;
 let clusterToSlot = new Int32Array(0);
+let lastClusterSizes: Uint32Array = new Uint32Array(0);
+let lastRootShareIds: Uint16Array = new Uint16Array(0);
+let lastRootShares: Float32Array = new Float32Array(0);
+let lastDistances: Uint8Array = new Uint8Array(0);
+let lastFollowerCounts: Uint32Array = new Uint32Array(0);
 let edges: Uint32Array = new Uint32Array(0);
 let edgeFlags: Uint8Array = new Uint8Array(0);
 let pinnedMask: Uint8Array | null = null;
 
-// Dynamic per-tick cluster centroid buffers (slot 0 is always root's primary community)
+// Dynamic per-tick cluster centroid buffers (slot 0 is root's primary community)
 const MAX_SECTOR_CLUSTERS = 256;
 let cBufCap = 0;
 let cSumX = new Float64Array(0);
@@ -114,11 +122,17 @@ function ensureClusterBuffers(capacity: number): void {
   slotRadius = new Float32Array(capacity);
 }
 
+function hashUnit(seed: number): number {
+  let h = Math.imul(seed ^ 0x9e3779b1, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (((h ^ (h >>> 16)) >>> 0) + 0.5) / 4294967296;
+}
+
 function buildClusterSlots(
   sizes: Uint32Array,
   rootShareIds?: Uint16Array,
   rootShares?: Float32Array
-): { slotOrder: number[]; fieldRadius: number } {
+): { slotOrder: number[] } {
   rootClusterId = rootIdx >= 0 && rootIdx < clusterIds.length ? clusterIds[rootIdx] : 0;
   const totalSlots = Math.max(clusterCount, rootClusterId + 1);
   clusterToSlot = new Int32Array(totalSlots).fill(-1);
@@ -130,19 +144,12 @@ function buildClusterSlots(
     }
   }
 
-  // Slot 0 is always root's primary community so root sits inside its own community at the center.
   const otherCandidates: number[] = [];
   for (let c = 0; c < clusterCount; c++) {
     if (c === rootClusterId) continue;
     if ((sizes[c] ?? 0) >= 5) otherCandidates.push(c);
   }
-  // Place communities root connects to most strongly in the inner shells right around root's community.
-  otherCandidates.sort((a, b) => {
-    const sa = rootShareMap.get(a) ?? 0;
-    const sb = rootShareMap.get(b) ?? 0;
-    if (sb !== sa) return sb - sa;
-    return (sizes[b] ?? 0) - (sizes[a] ?? 0) || a - b;
-  });
+  otherCandidates.sort((a, b) => (sizes[b] ?? 0) - (sizes[a] ?? 0) || a - b);
 
   const slotOrder: number[] = [];
   if (clusterCount > 0) {
@@ -158,24 +165,319 @@ function buildClusterSlots(
     clusterToSlot[slotOrder[s]] = s;
   }
 
-  const sectorCount = Math.max(1, majorClusterCount);
-  const fieldRadius =
-    sectorCount <= 1
-      ? 0
-      : 170 * layoutScale * Math.pow(Math.max(1, sectorCount / 10), is3D ? 0.22 : 0.30);
-  clusterAvgSpacing =
-    sectorCount <= 1
-      ? 140 * layoutScale
-      : is3D
-        ? (1.55 * fieldRadius) / Math.cbrt(sectorCount)
-        : (1.70 * fieldRadius) / Math.sqrt(sectorCount);
-  const maxClusterSpread = Math.max(24, clusterAvgSpacing * 0.44);
+  const maxSpread = 95 * Math.pow(layoutScale, 0.52);
   for (let s = 0; s < majorClusterCount; s++) {
     const cSize = Math.max(1, sizes[slotOrder[s]] ?? 1);
-    slotRadius[s] = Math.min(18 + Math.sqrt(cSize) * 3.4, maxClusterSpread);
+    slotRadius[s] = Math.min(maxSpread, 20 + Math.sqrt(cSize) * 3.0);
   }
 
-  return { slotOrder, fieldRadius };
+  return { slotOrder };
+}
+
+/**
+ * Coarse-to-fine organic community network layout (LinLog-inspired force-directed solver on the
+ * real inter-cluster affinity backbone). Replaces artificial sphere/disk placement so strongly
+ * connected communities organically form continents, bridges, and distinct archipelagos in 2D/3D.
+ */
+function solveOrganicClusterLayout(
+  slotOrder: number[],
+  sizes: Uint32Array
+): { sectorX: Float32Array; sectorY: Float32Array; sectorZ: Float32Array } {
+  const M = slotOrder.length;
+  const sectorX = new Float32Array(Math.max(1, M));
+  const sectorY = new Float32Array(Math.max(1, M));
+  const sectorZ = new Float32Array(Math.max(1, M));
+  if (M <= 1) return { sectorX, sectorY, sectorZ };
+
+  const slotLen = clusterToSlot.length;
+  const pairW = new Map<number, number>();
+  const crossK = new Float64Array(M);
+  const edgeCount = edges.length >>> 1;
+  for (let e = 0; e < edgeCount; e++) {
+    const u = edges[e * 2];
+    const v = edges[e * 2 + 1];
+    if (u >= N || v >= N || u === v) continue;
+    const cu = clusterIds[u];
+    const cv = clusterIds[v];
+    if (cu === cv || cu >= slotLen || cv >= slotLen) continue;
+    const su = clusterToSlot[cu];
+    const sv = clusterToSlot[cv];
+    if (su < 0 || sv < 0 || su === sv) continue;
+    const a = su < sv ? su : sv;
+    const b = su < sv ? sv : su;
+    const isRootEdge = u === rootIdx || v === rootIdx;
+    const baseW = (edgeFlags[e] & 1) ? 2.5 : 1.0;
+    const w = isRootEdge ? baseW * 0.35 : baseW;
+    const key = a * M + b;
+    pairW.set(key, (pairW.get(key) ?? 0) + w);
+    crossK[a] += w;
+    crossK[b] += w;
+  }
+
+  // Extract strong normalized-affinity backbone (top-K affinities per cluster) so dense weak noise
+  // edges don't pull unrelated continents into a uniform ball.
+  const adj: Array<Array<{ to: number; aff: number }>> = Array.from({ length: M }, () => []);
+  for (const [key, w] of pairW) {
+    const a = Math.floor(key / M);
+    const b = key % M;
+    const aff = w / Math.sqrt(Math.max(1, crossK[a] * crossK[b]));
+    adj[a].push({ to: b, aff });
+    adj[b].push({ to: a, aff });
+  }
+
+  const backboneMap = new Map<number, number>();
+  const maxNeighborsPerCluster = M <= 12 ? 3 : M <= 32 ? 3 : 4;
+  let maxAff = 0;
+  for (let s = 0; s < M; s++) {
+    const list = adj[s];
+    if (list.length === 0) continue;
+    list.sort((x, y) => y.aff - x.aff || x.to - y.to);
+    const topAff = list[0].aff;
+    for (let k = 0; k < list.length && k < maxNeighborsPerCluster + 2; k++) {
+      if (k >= maxNeighborsPerCluster && list[k].aff < topAff * 0.62) break;
+      const other = list[k].to;
+      const a = s < other ? s : other;
+      const b = s < other ? other : s;
+      const key = a * M + b;
+      const prev = backboneMap.get(key) ?? 0;
+      if (list[k].aff > prev) backboneMap.set(key, list[k].aff);
+      if (list[k].aff > maxAff) maxAff = list[k].aff;
+    }
+  }
+
+  const bU = new Int32Array(backboneMap.size);
+  const bV = new Int32Array(backboneMap.size);
+  const bNormAff = new Float32Array(backboneMap.size);
+  const bAdj: Array<Array<{ to: number; normAff: number }>> = Array.from({ length: M }, () => []);
+  let bi = 0;
+  const invMaxAff = maxAff > 0 ? 1 / maxAff : 1;
+  for (const [key, aff] of backboneMap) {
+    const a = Math.floor(key / M);
+    const b = key % M;
+    const norm = Math.max(0.15, Math.min(1.0, aff * invMaxAff));
+    bU[bi] = a;
+    bV[bi] = b;
+    bNormAff[bi] = norm;
+    bAdj[a].push({ to: b, normAff: norm });
+    bAdj[b].push({ to: a, normAff: norm });
+    bi++;
+  }
+
+  // Deterministic affinity-BFS tree seed (breaks circular/spherical symmetry cleanly)
+  const visited = new Uint8Array(M);
+  const sx = new Float64Array(M);
+  const sy = new Float64Array(M);
+  const sz = new Float64Array(M);
+  const vx = new Float64Array(M);
+  const vy = new Float64Array(M);
+  const vz = new Float64Array(M);
+  const mass = new Float64Array(M);
+  let sumSqrtMass = 0;
+  let sumRadius = 0;
+  for (let s = 0; s < M; s++) {
+    const sm = Math.sqrt(Math.max(6, sizes[slotOrder[s]] ?? 6));
+    mass[s] = sm;
+    sumSqrtMass += sm;
+    sumRadius += slotRadius[s];
+  }
+  const meanSqrtMass = sumSqrtMass > 0 ? sumSqrtMass / M : 1;
+  const avgRadius = sumRadius > 0 ? sumRadius / M : 60;
+  for (let s = 0; s < M; s++) {
+    mass[s] /= meanSqrtMass;
+  }
+
+  const queue = new Int32Array(M);
+  let componentIdx = 0;
+  for (let startS = 0; startS < M; startS++) {
+    if (visited[startS]) continue;
+    let head = 0;
+    let tail = 0;
+    visited[startS] = 1;
+    queue[tail++] = startS;
+    if (componentIdx > 0) {
+      const ang = hashUnit(startS * 31 + 7) * Math.PI * 2;
+      const dist = (260 + componentIdx * 90) * layoutScale;
+      sx[startS] = Math.cos(ang) * dist;
+      sy[startS] = Math.sin(ang) * dist;
+      sz[startS] = is3D ? (hashUnit(startS * 53 + 11) * 2 - 1) * dist * 0.7 : 0;
+    }
+    componentIdx++;
+
+    while (head < tail) {
+      const cur = queue[head++];
+      const nbs = bAdj[cur];
+      nbs.sort((x, y) => y.normAff - x.normAff || x.to - y.to);
+      for (let k = 0; k < nbs.length; k++) {
+        const nxt = nbs[k].to;
+        if (visited[nxt]) continue;
+        visited[nxt] = 1;
+        const step = (slotRadius[cur] + slotRadius[nxt]) * 1.45;
+        const theta = hashUnit(nxt * 97 + cur * 13 + 3) * Math.PI * 2;
+        if (is3D) {
+          const zDir = hashUnit(nxt * 193 + cur * 29 + 5) * 2 - 1;
+          const xyR = Math.sqrt(Math.max(0, 1 - zDir * zDir));
+          sx[nxt] = sx[cur] + Math.cos(theta) * xyR * step;
+          sy[nxt] = sy[cur] + Math.sin(theta) * xyR * step;
+          sz[nxt] = sz[cur] + zDir * step;
+        } else {
+          sx[nxt] = sx[cur] + Math.cos(theta) * step;
+          sy[nxt] = sy[cur] + Math.sin(theta) * step;
+          sz[nxt] = 0;
+        }
+        queue[tail++] = nxt;
+      }
+    }
+  }
+
+  // Run LinLog-style force-directed layout on the M super-nodes:
+  // ~1/dist far repulsion + affinity-weighted backbone springs + soft non-overlap + light centering
+  const ticks = 220;
+  const repScale = (is3D ? 0.52 : 0.42) * avgRadius * avgRadius;
+  const attractBase = is3D ? 0.068 : 0.062;
+  const gravityK = 0.0042;
+  const damping = 0.80;
+
+  for (let tick = 0; tick < ticks; tick++) {
+    const temp = 1 - tick / ticks;
+    const stepAlpha = 0.08 + 0.92 * temp * temp;
+    const maxV = (45 + 140 * temp) * layoutScale;
+
+    // 1. All-pairs LinLog repulsion + soft non-overlap
+    for (let a = 0; a < M; a++) {
+      const ax = sx[a];
+      const ay = sy[a];
+      const az = sz[a];
+      const ma = mass[a];
+      const ra = slotRadius[a];
+      for (let b = a + 1; b < M; b++) {
+        let dx = ax - sx[b];
+        let dy = ay - sy[b];
+        let dz = is3D ? az - sz[b] : 0;
+        let distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq < 1e-4) {
+          dx = (hashUnit(a * 71 + b * 17 + tick) - 0.5) * 4;
+          dy = (hashUnit(a * 37 + b * 59 + tick) - 0.5) * 4;
+          dz = is3D ? (hashUnit(a * 11 + b * 83 + tick) - 0.5) * 4 : 0;
+          distSq = dx * dx + dy * dy + dz * dz + 1;
+        }
+        const dist = Math.sqrt(distSq);
+        const minTouch = (ra + slotRadius[b]) * 1.18;
+        // Soft inverse-distance (LinLog) repulsion preserves continent/valley separation
+        let f = (repScale * Math.sqrt(ma * mass[b])) / (distSq + minTouch * minTouch * 0.35);
+        if (dist < minTouch) {
+          f += ((minTouch - dist) / dist) * 0.36;
+        }
+        const fx = dx * f * stepAlpha;
+        const fy = dy * f * stepAlpha;
+        const fz = dz * f * stepAlpha;
+        vx[a] += fx;
+        vy[a] += fy;
+        vx[b] -= fx;
+        vy[b] -= fy;
+        if (is3D) {
+          vz[a] += fz;
+          vz[b] -= fz;
+        }
+      }
+    }
+
+    // 2. Strong affinity backbone springs
+    for (let e = 0; e < bi; e++) {
+      const a = bU[e];
+      const b = bV[e];
+      const norm = bNormAff[e];
+      const dx = sx[b] - sx[a];
+      const dy = sy[b] - sy[a];
+      const dz = is3D ? sz[b] - sz[a] : 0;
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz + 1);
+      const rest = (slotRadius[a] + slotRadius[b]) * (1.08 + 1.15 * (1 - norm));
+      const k = attractBase * Math.pow(norm, 1.35) * stepAlpha;
+      const pull = ((dist - rest) / dist) * k;
+      const fx = dx * pull;
+      const fy = dy * pull;
+      const fz = dz * pull;
+      vx[a] += fx;
+      vy[a] += fy;
+      vx[b] -= fx;
+      vy[b] -= fy;
+      if (is3D) {
+        vz[a] += fz;
+        vz[b] -= fz;
+      }
+    }
+
+    // 3. Minimal centering gravity + integrate
+    for (let s = 0; s < M; s++) {
+      let nvx = (vx[s] - sx[s] * gravityK * stepAlpha) * damping;
+      let nvy = (vy[s] - sy[s] * gravityK * stepAlpha) * damping;
+      let nvz = is3D ? (vz[s] - sz[s] * gravityK * stepAlpha) * damping : 0;
+      const spSq = nvx * nvx + nvy * nvy + nvz * nvz;
+      if (spSq > maxV * maxV) {
+        const sc = maxV / Math.sqrt(spSq);
+        nvx *= sc;
+        nvy *= sc;
+        nvz *= sc;
+      }
+      vx[s] = nvx;
+      vy[s] = nvy;
+      vz[s] = nvz;
+      sx[s] += nvx;
+      sy[s] += nvy;
+      sz[s] = is3D ? sz[s] + nvz : 0;
+    }
+  }
+
+  // Center the organic network's mass at (0, 0, 0) and isotropically fit to the natural viewport
+  // world radius without distorting its organic continent/archipelago silhouette.
+  let totalM = 0;
+  let meanX = 0;
+  let meanY = 0;
+  let meanZ = 0;
+  for (let s = 0; s < M; s++) {
+    const w = Math.max(1, sizes[slotOrder[s]] ?? 1);
+    meanX += sx[s] * w;
+    meanY += sy[s] * w;
+    meanZ += sz[s] * w;
+    totalM += w;
+  }
+  if (totalM > 0) {
+    meanX /= totalM;
+    meanY /= totalM;
+    meanZ /= totalM;
+  }
+  const extents = new Float64Array(M);
+  let maxExtent = 1;
+  for (let s = 0; s < M; s++) {
+    const cx = sx[s] - meanX;
+    const cy = sy[s] - meanY;
+    const cz = is3D ? sz[s] - meanZ : 0;
+    const ext = Math.hypot(cx, cy, cz) + slotRadius[s];
+    extents[s] = ext;
+    if (ext > maxExtent) maxExtent = ext;
+  }
+  const sortedExt = Array.from(extents).sort((a, b) => a - b);
+  const p95Ext = sortedExt[Math.min(M - 1, Math.floor(M * 0.95))] || maxExtent;
+  const refExtent = Math.min(maxExtent, p95Ext * 1.18);
+  const targetExtent = (is3D ? 225 : 242) * layoutScale;
+  let fitScale = 1;
+  if (refExtent > targetExtent) {
+    fitScale = Math.max(0.35, targetExtent / refExtent);
+  } else if (refExtent < targetExtent * 0.62 && refExtent > 1) {
+    fitScale = Math.min(1.45, (targetExtent * 0.72) / refExtent);
+  }
+  if (fitScale < 0.95) {
+    const rScale = Math.max(0.68, Math.sqrt(fitScale));
+    for (let s = 0; s < M; s++) {
+      slotRadius[s] = Math.max(18, slotRadius[s] * rScale);
+    }
+  }
+  for (let s = 0; s < M; s++) {
+    sectorX[s] = (sx[s] - meanX) * fitScale;
+    sectorY[s] = (sy[s] - meanY) * fitScale;
+    sectorZ[s] = is3D ? (sz[s] - meanZ) * fitScale : 0;
+  }
+
+  return { sectorX, sectorY, sectorZ };
 }
 
 // Reusable O(N) Particle-Mesh density grid for large graphs (N > 8,000):
@@ -431,58 +733,49 @@ function initializeClusterPositions(
     nodeDegree[edges[e * 2 + 1]]++;
   }
 
-  const { slotOrder, fieldRadius } = buildClusterSlots(clusterSizes, rootShareIds, rootShares);
+  const { slotOrder } = buildClusterSlots(clusterSizes, rootShareIds, rootShares);
   const sectorCount = Math.max(1, slotOrder.length);
+  const { sectorX, sectorY, sectorZ } = solveOrganicClusterLayout(slotOrder, clusterSizes);
 
-  // Slot 0 (root's primary community) sits at the center (0, 0, 0) wrapping around root.
-  // Remaining communities radiate outward: single shell for small counts, volumetric Fibonacci
-  // ball (3D) or Phyllotaxis Vogel disk (2D) for larger cluster counts.
-  const sectorX = new Float32Array(sectorCount);
-  const sectorY = new Float32Array(sectorCount);
-  const sectorZ = new Float32Array(sectorCount);
-  const otherCount = Math.max(0, sectorCount - 1);
-  const minShellR = Math.max(slotRadius[0] * 1.9, clusterAvgSpacing * 1.15);
+  // Measure natural organic bounding radius for any rare untracked tail clusters (>256 or size<5)
+  let maxOrganicR = 180 * layoutScale;
+  for (let s = 0; s < sectorCount; s++) {
+    const r = Math.hypot(sectorX[s], sectorY[s], is3D ? sectorZ[s] : 0) + slotRadius[s];
+    if (r > maxOrganicR) maxOrganicR = r;
+  }
 
-  for (let s = 1; s < sectorCount; s++) {
-    const rank = s - 1;
-    if (otherCount <= 14) {
-      const shellR = Math.max(minShellR, fieldRadius);
-      if (is3D) {
-        const y = 1 - ((rank + 0.5) / otherCount) * 2;
-        const radAtY = Math.sqrt(Math.max(0, 1 - y * y));
-        const theta = goldenAngle * rank + 0.4;
-        sectorX[s] = Math.cos(theta) * radAtY * shellR;
-        sectorY[s] = y * shellR;
-        sectorZ[s] = Math.sin(theta) * radAtY * shellR;
-      } else {
-        const theta = (rank / otherCount) * Math.PI * 2 - Math.PI * 0.5;
-        sectorX[s] = Math.cos(theta) * shellR;
-        sectorY[s] = Math.sin(theta) * shellR;
-        sectorZ[s] = 0;
-      }
-    } else {
-      const frac = (rank + 0.5) / otherCount;
-      const maxR = Math.max(minShellR + 40, fieldRadius);
-      if (is3D) {
-        const r = minShellR + (maxR - minShellR) * Math.cbrt(frac);
-        const y = 1 - frac * 2;
-        const radAtY = Math.sqrt(Math.max(0, 1 - y * y));
-        const theta = goldenAngle * (rank + 1) + 0.4;
-        sectorX[s] = Math.cos(theta) * radAtY * r;
-        sectorY[s] = y * r;
-        sectorZ[s] = Math.sin(theta) * radAtY * r;
-      } else {
-        const r = minShellR + (maxR - minShellR) * Math.sqrt(frac);
-        const theta = goldenAngle * (rank + 1);
-        sectorX[s] = Math.cos(theta) * r;
-        sectorY[s] = Math.sin(theta) * r;
-        sectorZ[s] = 0;
-      }
+  // Pull cross-cluster bridge nodes gently toward their connected neighboring clusters so
+  // inter-cluster filaments emerge cleanly along facing borders of organic continents.
+  const bridgeX = new Float64Array(N);
+  const bridgeY = new Float64Array(N);
+  const bridgeZ = new Float64Array(N);
+  const bridgeCnt = new Uint16Array(N);
+  const slotLen = clusterToSlot.length;
+  for (let e = 0; e < edgeCount; e++) {
+    const u = edges[e * 2];
+    const v = edges[e * 2 + 1];
+    if (u >= N || v >= N || u === rootIdx || v === rootIdx) continue;
+    const cu = clusterIds[u];
+    const cv = clusterIds[v];
+    if (cu === cv || cu >= slotLen || cv >= slotLen) continue;
+    const su = clusterToSlot[cu];
+    const sv = clusterToSlot[cv];
+    if (sv >= 0 && sv < sectorCount) {
+      bridgeX[u] += sectorX[sv];
+      bridgeY[u] += sectorY[sv];
+      bridgeZ[u] += sectorZ[sv];
+      bridgeCnt[u]++;
+    }
+    if (su >= 0 && su < sectorCount) {
+      bridgeX[v] += sectorX[su];
+      bridgeY[v] += sectorY[su];
+      bridgeZ[v] += sectorZ[su];
+      bridgeCnt[v]++;
     }
   }
 
   const seenInCluster = new Uint32Array(Math.max(1, clusterCount));
-  const outerBaseR = Math.max(220 * layoutScale, fieldRadius * 1.04);
+  const outerBaseR = maxOrganicR * 1.04;
 
   for (let i = 0; i < N; i++) {
     const d = Math.min(distances[i], 15);
@@ -490,18 +783,17 @@ function initializeClusterPositions(
     nodeWeight[i] = d === 0 ? 5.5 : 1.0 + Math.log10(followers + 1) * 0.58;
 
     if (i === rootIdx || d === 0) {
-      posX[i] = 0;
-      posY[i] = 0;
-      posZ[i] = 0;
+      posX[i] = sectorX[0] ?? 0;
+      posY[i] = sectorY[0] ?? 0;
+      posZ[i] = is3D ? (sectorZ[0] ?? 0) : 0;
       continue;
     }
 
     const c = clusterIds[i];
     const localIdx = seenInCluster[c]++;
     const cSize = Math.max(1, clusterSizes[c] ?? 1);
-    const slot = c < clusterToSlot.length ? clusterToSlot[c] : -1;
+    const slot = c < slotLen ? clusterToSlot[c] : -1;
 
-    // Scatter nodes in a compact organic cloud around their cluster's sector center
     let baseX: number;
     let baseY: number;
     let baseZ: number;
@@ -511,16 +803,23 @@ function initializeClusterPositions(
       baseY = sectorY[slot];
       baseZ = sectorZ[slot];
       clusterSpread = slotRadius[slot];
+    } else if (bridgeCnt[i] > 0) {
+      baseX = bridgeX[i] / bridgeCnt[i];
+      baseY = bridgeY[i] / bridgeCnt[i];
+      baseZ = is3D ? bridgeZ[i] / bridgeCnt[i] : 0;
+      clusterSpread = 22 + Math.sqrt(cSize) * 3.0;
     } else {
       const ang = goldenAngle * (c + 1);
       baseX = Math.cos(ang) * outerBaseR;
       baseY = Math.sin(ang) * outerBaseR;
-      baseZ = is3D ? Math.sin((c + 1) * 1.13) * outerBaseR * 0.6 : 0;
-      clusterSpread = Math.min(20 + Math.sqrt(cSize) * 3.0, Math.max(24, clusterAvgSpacing * 0.35));
+      baseZ = is3D ? Math.sin((c + 1) * 1.13) * outerBaseR * 0.55 : 0;
+      clusterSpread = Math.min(20 + Math.sqrt(cSize) * 3.0, 56);
     }
 
+    let ox: number;
+    let oy: number;
+    let oz: number;
     if (is3D) {
-      // Murmur3-mixed latitude independent of goldenAngle so 3D clusters form isotropic spherical clouds
       let h = Math.imul((localIdx + 1) ^ Math.imul(c + 1, 0x9e3779b1), 0x85ebca6b);
       h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
       const u = (((h ^ (h >>> 16)) >>> 0) + 0.5) / 4294967296;
@@ -528,16 +827,21 @@ function initializeClusterPositions(
       const radAtY = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = goldenAngle * localIdx + c * 1.7;
       const spreadR = clusterSpread * Math.cbrt((localIdx + 0.5) / cSize);
-      posX[i] = baseX + Math.cos(theta) * radAtY * spreadR;
-      posY[i] = baseY + y * spreadR;
-      posZ[i] = baseZ + Math.sin(theta) * radAtY * spreadR;
+      ox = Math.cos(theta) * radAtY * spreadR;
+      oy = y * spreadR;
+      oz = Math.sin(theta) * radAtY * spreadR;
     } else {
       const spreadR = clusterSpread * Math.sqrt((localIdx + 0.5) / cSize);
       const theta = goldenAngle * localIdx + c * 1.7;
-      posX[i] = baseX + Math.cos(theta) * spreadR;
-      posY[i] = baseY + Math.sin(theta) * spreadR;
-      posZ[i] = 0;
+      ox = Math.cos(theta) * spreadR;
+      oy = Math.sin(theta) * spreadR;
+      oz = 0;
     }
+
+    // Keep nodes seeded organically inside their own cluster without pulling hubs off-center
+    posX[i] = baseX + ox;
+    posY[i] = baseY + oy;
+    posZ[i] = is3D ? baseZ + oz : 0;
   }
 
   velX.fill(0);
@@ -725,19 +1029,19 @@ function stepPhysics(): void {
     let mult = 1.0;
     if (isRootEdge) {
       if (sameCluster) {
-        // Keep root's own community anchored smoothly around root at the center
-        rest = isMutual ? baseRestLen * 0.72 : baseRestLen * 0.92;
-        mult = isMutual ? 0.75 : 0.48;
+        // Keep root woven tightly into its own organic community
+        rest = isMutual ? baseRestLen * 0.65 : baseRestLen * 0.85;
+        mult = isMutual ? 0.95 : 0.60;
       } else {
-        rest = baseRestLen * 1.6;
-        mult = isMutual ? 0.24 : 0.16;
+        rest = baseRestLen * 1.75;
+        mult = isMutual ? 0.22 : 0.14;
       }
     } else if (sameCluster) {
       rest = isMutual ? baseRestLen * 0.56 : baseRestLen * 0.72;
       mult = isMutual ? 2.05 : 1.45;
     } else {
-      rest = baseRestLen * 1.85;
-      mult = isMutual ? 0.34 : 0.20;
+      rest = baseRestLen * 2.15;
+      mult = isMutual ? 0.14 : 0.08;
     }
 
     const degNorm = 1 / Math.sqrt(Math.max(nodeDegree[u], nodeDegree[v], 1));
@@ -791,17 +1095,9 @@ function stepPhysics(): void {
       }
     }
 
-    // Keep root's community (slot 0) centered smoothly around root at (0, 0, 0)
-    if (cCnt[0] > 0) {
-      const rootAnchorK = 0.045 * alpha;
-      cPushX[0] -= cSumX[0] * rootAnchorK;
-      cPushY[0] -= cSumY[0] * rootAnchorK;
-      if (is3D) cPushZ[0] -= cSumZ[0] * rootAnchorK;
-    }
-
-    // O(M^2) size-aware centroid separation keeps all distinct communities cleanly spaced apart
-    const sepFloor = clusterAvgSpacing * 0.75;
-    const sepK = 0.052 * alpha;
+    // Soft non-overlap ONLY between cluster centroids: lets organically adjacent communities
+    // stay nestled side-by-side in real continents/chains without blasting into an artificial sphere.
+    const sepK = 0.042 * alpha;
     for (let a = 0; a < M; a++) {
       if (cCnt[a] === 0) continue;
       const ra = slotRadius[a];
@@ -811,39 +1107,36 @@ function stepPhysics(): void {
         const dy = cSumY[a] - cSumY[b];
         const dz = is3D ? cSumZ[a] - cSumZ[b] : 0;
         const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-        const pairMinSep = Math.max(sepFloor, (ra + slotRadius[b]) * 1.38);
+        const pairMinSep = (ra + slotRadius[b]) * 1.04;
         if (dist < pairMinSep) {
           const push = ((pairMinSep - dist) / dist) * sepK;
-          if (a === 0) {
-            // Root's cluster stays anchored at the center; push neighboring clusters outward around it
-            cPushX[b] -= dx * push * 1.25;
-            cPushY[b] -= dy * push * 1.25;
-            cPushZ[b] -= dz * push * 1.25;
-          } else {
-            cPushX[a] += dx * push;
-            cPushY[a] += dy * push;
-            cPushZ[a] += dz * push;
-            cPushX[b] -= dx * push;
-            cPushY[b] -= dy * push;
-            cPushZ[b] -= dz * push;
-          }
+          cPushX[a] += dx * push;
+          cPushY[a] += dy * push;
+          cPushZ[a] += dz * push;
+          cPushX[b] -= dx * push;
+          cPushY[b] -= dy * push;
+          cPushZ[b] -= dz * push;
         }
       }
     }
   }
 
-  // Soft global center gravity + cluster cohesion + velocity integration
-  const centerK = 0.009 * alpha;
-  const cohesionK = 0.026 * alpha;
+  // Ultra-light global centering (preserves asymmetric organic silhouette) + cluster cohesion
+  const centerK = 0.0024 * alpha;
+  const cohesionK = 0.032 * alpha;
   const damping = 0.76;
   const maxSpeed = 30;
   const slotLen = clusterToSlot.length;
 
   for (let i = 0; i < N; i++) {
     if (i === rootIdx) {
-      posX[i] *= 0.85;
-      posY[i] *= 0.85;
-      posZ[i] *= 0.85;
+      // Let root ride organically inside its own community (slot 0) rather than forcing (0, 0, 0)
+      if (M > 0 && cCnt[0] > 0) {
+        const pull = 0.14;
+        posX[i] += (cSumX[0] - posX[i]) * pull;
+        posY[i] += (cSumY[0] - posY[i]) * pull;
+        posZ[i] = is3D ? posZ[i] + (cSumZ[0] - posZ[i]) * pull : 0;
+      }
       velX[i] = 0;
       velY[i] = 0;
       velZ[i] = 0;
@@ -996,6 +1289,7 @@ function runFreshLayout(msg: {
   nodeCount: number;
   rootIndex: number;
   is3D: boolean;
+  maxClusters?: number;
   distances: Uint8Array;
   followerCounts: Uint32Array;
   edges: Uint32Array;
@@ -1007,6 +1301,9 @@ function runFreshLayout(msg: {
   N = msg.nodeCount;
   rootIdx = msg.rootIndex;
   is3D = msg.is3D;
+  if (typeof msg.maxClusters === "number") {
+    maxClustersLimit = msg.maxClusters;
+  }
   edges = msg.edges;
   edgeFlags = msg.edgeFlags;
 
@@ -1022,8 +1319,8 @@ function runFreshLayout(msg: {
   tickCount = 0;
   nodeWeight = new Float32Array(N);
 
-  // Run Louvain community detection before seeding layout positions
-  const comm = detectCommunities(N, edges, edgeFlags, rootIdx);
+  // Run Louvain community detection before seeding organic layout positions
+  const comm = detectCommunities(N, edges, edgeFlags, rootIdx, 1.12, maxClustersLimit);
   clusterIds = comm.clusterIds;
   clusterCount = comm.clusterCount;
 
@@ -1046,6 +1343,12 @@ function runFreshLayout(msg: {
     rootClusterIdsOut.buffer,
     rootClusterSharesOut.buffer,
   ]);
+
+  lastDistances = msg.distances;
+  lastFollowerCounts = msg.followerCounts;
+  lastClusterSizes = comm.clusterSizes;
+  lastRootShareIds = comm.rootClusterIds;
+  lastRootShares = comm.rootClusterShares;
 
   initializeClusterPositions(
     msg.distances,
@@ -1127,6 +1430,9 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
         nodeDegree[edges[e * 2 + 1]]++;
       }
 
+      lastDistances = msg.distances;
+      lastFollowerCounts = msg.followerCounts;
+      lastClusterSizes = msg.clusterSizes;
       buildClusterSlots(msg.clusterSizes);
 
       if (!msg.hasChanges || N <= 1) {
@@ -1147,30 +1453,47 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       }
       break;
     }
+    case "setMaxClusters": {
+      const nextCap = Math.max(0, Math.floor(msg.maxClusters || 0));
+      if (nextCap === maxClustersLimit) break;
+      maxClustersLimit = nextCap;
+      if (N <= 1 || lastDistances.length !== N || lastFollowerCounts.length !== N) break;
+      runFreshLayout({
+        runId,
+        nodeCount: N,
+        rootIndex: rootIdx,
+        is3D,
+        maxClusters: maxClustersLimit,
+        distances: lastDistances,
+        followerCounts: lastFollowerCounts,
+        edges,
+        edgeFlags,
+      });
+      break;
+    }
     case "setMode": {
       if (is3D === msg.is3D) break;
       pinnedMask = null;
       is3D = msg.is3D;
       if (N === 0) break;
-      if (is3D && N > 1) {
-        // Spread cluster bands cleanly along Z when transitioning 2D -> 3D (keeping root's cluster centered at z=0)
-        const M = Math.max(1, majorClusterCount);
-        const slotLen = clusterToSlot.length;
-        for (let i = 0; i < N; i++) {
-          if (i === rootIdx) continue;
-          const c = clusterIds[i];
-          const s = c < slotLen ? clusterToSlot[c] : -1;
-          const bandZ = s <= 0 ? 0 : (((s - 0.5) / Math.max(1, M - 1)) - 0.5) * 210 * layoutScale;
-          posZ[i] = bandZ + Math.sin(i * 1.6180339) * 35 * layoutScale;
-        }
+      if (N > 1 && lastClusterSizes.length > 0 && lastDistances.length === N && lastFollowerCounts.length === N) {
+        // Re-solve organic cluster positions natively in 3D or 2D so toggling dimensions produces
+        // a true organic 3D/2D network rather than artificial Z bands.
+        initializeClusterPositions(
+          lastDistances,
+          lastFollowerCounts,
+          lastClusterSizes,
+          lastRootShareIds,
+          lastRootShares
+        );
       }
       if (N > PRESETTLE_NODE_THRESHOLD) {
-        alpha = 0.55;
-        preSettleTicks(30, 0.015);
+        alpha = 0.75;
+        preSettleTicks(N > 150_000 ? 28 : 42, 0.012);
         alpha = 0;
         emitPositions(true);
       } else {
-        alpha = Math.max(alpha, 0.55);
+        alpha = Math.max(alpha, 0.75);
         if (!paused && N > 1) loop();
         else emitPositions(true);
       }

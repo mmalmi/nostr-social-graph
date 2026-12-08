@@ -81,7 +81,8 @@ export function detectCommunities(
   edges: Uint32Array,
   edgeFlags: Uint8Array,
   rootIndex: number,
-  resolution = 1.12
+  resolution = 1.12,
+  maxClusters = 0
 ): CommunityResult {
   const clusterIds = new Uint16Array(nodeCount);
   if (nodeCount <= 1) {
@@ -262,14 +263,85 @@ export function detectCommunities(
     curK = nextK;
   }
 
-  // Rank all detected Louvain communities by member count descending without forced merging.
+  // Optional cap consolidation when maxClusters > 0 (0 = ∞ preserves all Louvain communities).
+  const mergeTarget = new Int32Array(curN);
+  for (let c = 0; c < curN; c++) mergeTarget[c] = c;
+
+  if (maxClusters > 0 && curN > maxClusters) {
+    const rawCounts = new Int32Array(curN);
+    for (let i = 0; i < nodeCount; i++) {
+      if (i === rootIndex) continue;
+      if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
+      rawCounts[nodeToCur[i]]++;
+    }
+    const candidates: number[] = [];
+    for (let c = 0; c < curN; c++) {
+      if (rawCounts[c] > 0) candidates.push(c);
+    }
+    candidates.sort((a, b) => rawCounts[b] - rawCounts[a] || a - b);
+    const keepCount = Math.min(maxClusters, candidates.length);
+    const isMajor = new Uint8Array(curN);
+    for (let k = 0; k < keepCount; k++) isMajor[candidates[k]] = 1;
+
+    // Up to 3 passes let multi-hop minor communities flow into their strongest coupled major cluster.
+    for (let pass = 0; pass < 3; pass++) {
+      const coupling = new Map<number, Map<number, number>>();
+      for (let i = 0; i < nodeCount; i++) {
+        if (i === rootIndex) continue;
+        if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
+        const ci = mergeTarget[nodeToCur[i]];
+        if (isMajor[ci]) continue;
+        const s = start[i];
+        const end = start[i + 1];
+        for (let p = s; p < end; p++) {
+          const cj = mergeTarget[nodeToCur[nbr[p]]];
+          if (cj === ci || !isMajor[cj]) continue;
+          let m = coupling.get(ci);
+          if (!m) {
+            m = new Map();
+            coupling.set(ci, m);
+          }
+          m.set(cj, (m.get(cj) ?? 0) + wArr[p]);
+        }
+      }
+      if (coupling.size === 0) break;
+      const updates = new Map<number, number>();
+      for (const [minorC, targets] of coupling) {
+        let bestC = minorC;
+        let bestW = 0;
+        for (const [cand, w] of targets) {
+          if (w > bestW || (w === bestW && rawCounts[cand] > rawCounts[bestC])) {
+            bestW = w;
+            bestC = cand;
+          }
+        }
+        updates.set(minorC, bestC);
+      }
+      for (let c = 0; c < curN; c++) {
+        const mapped = updates.get(mergeTarget[c]);
+        if (mapped !== undefined) mergeTarget[c] = mapped;
+      }
+    }
+
+    // Fold any remaining disconnected minor components into the smallest kept cluster so maxClusters is strictly honored.
+    if (keepCount > 0) {
+      const fallbackCluster = candidates[keepCount - 1];
+      for (let c = 0; c < curN; c++) {
+        if (!isMajor[mergeTarget[c]]) {
+          mergeTarget[c] = fallbackCluster;
+        }
+      }
+    }
+  }
+
+  // Rank communities by member count descending.
   // Direct leaves connected *only* to root (rawDeg === 0 && hasRootEdge === 1) inherit root's
   // resolved community afterward so they don't spawn artificial 1-node communities.
   const counts = new Map<number, number>();
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
     if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
-    const c = nodeToCur[i];
+    const c = mergeTarget[nodeToCur[i]];
     counts.set(c, (counts.get(c) ?? 0) + 1);
   }
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
@@ -285,7 +357,7 @@ export function detectCommunities(
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
     if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
-    const rawC = finalRemap.get(nodeToCur[i]) ?? 0;
+    const rawC = finalRemap.get(mergeTarget[nodeToCur[i]]) ?? 0;
     const finalC = rawC < MAX_CLUSTER_SLOTS ? rawC : tailBucket;
     clusterIds[i] = finalC;
     clusterSizes[finalC]++;

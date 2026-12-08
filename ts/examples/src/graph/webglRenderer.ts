@@ -1,7 +1,7 @@
 import type { SpotlightConnectionsResult, VisualGraphPayload } from "../worker/protocol";
 import { formatDisplayName, hasRealDisplayName } from "../utils/coolName";
 import { getSocialDistanceIndicator, type SocialDistanceIndicator } from "../ui/badge";
-import { AvatarCache } from "./avatarCache";
+import { AvatarCache, type CachedAvatarSprite } from "./avatarCache";
 import { computeRootClusterShares } from "./community";
 import {
   DEFAULT_SPOTLIGHT_FILTER,
@@ -717,7 +717,8 @@ varying float vAlpha;
 void main() {
   float r2 = dot(vUv, vUv);
   if (r2 > 1.0) discard;
-  float falloff = exp(-r2 * 3.0) * (1.0 - r2);
+  float t = 1.0 - r2;
+  float falloff = t * t * t;
   gl_FragColor = vec4(vColor, falloff * vAlpha);
 }
 `;
@@ -773,7 +774,8 @@ void main() {
   else if (aHighlight > 0.5) ps *= 1.24;
   float clampedPs = clamp(ps, uMinPointSize * uPixelRatio, 38.0 * uPixelRatio);
   gl_PointSize = clampedPs;
-  vPointSize = clampedPs;
+  // Pass logical CSS pixel size so NODE_FRAG's fast polynomial path (<= 4.2) fires on Retina displays too.
+  vPointSize = clampedPs / max(uPixelRatio, 1.0);
   vColor = aColor.rgb;
   vBrilliance = aColor.a;
   vHighlight = aHighlight;
@@ -1230,7 +1232,7 @@ function selectTopHubs(
   return out;
 }
 
-const MAX_HALO_CLUSTERS = 36;
+const MAX_HALO_CLUSTERS = 14;
 const MAX_INFO_CLUSTERS = 512;
 const MAX_LIVE_TWINKLES = 200;
 const MAX_LIVE_COMETS = 140;
@@ -1397,7 +1399,7 @@ export class NetworkGraphRenderer {
   private haloAlphas = new Float32Array(0);
 
   private ensureHaloCapacity(clusterCap: number): void {
-    const needed = Math.min(MAX_HALO_CLUSTERS, Math.max(16, clusterCap));
+    const needed = Math.min(MAX_HALO_CLUSTERS, Math.max(8, clusterCap));
     if (needed <= this.haloCapacity) return;
     this.haloCapacity = needed;
     const verts = needed * 6;
@@ -1631,8 +1633,9 @@ export class NetworkGraphRenderer {
   private particlesDirty = false;
   private halosDirty = false;
   private labelsDirty = true;
+  private lastLiveOverlayPaintMs = 0;
   private labelWidthCache = new Map<string, number>();
-  private avatarAnim = new Map<number, { r: number; alpha: number; img: HTMLImageElement }>();
+  private avatarAnim = new Map<number, { r: number; alpha: number; img: CachedAvatarSprite }>();
   private animatingAvatars = false;
   private lastFrameTime = performance.now();
   private keysDown = new Set<string>();
@@ -1668,8 +1671,11 @@ export class NetworkGraphRenderer {
   private initWebGL(): void {
     try {
       const gl = this.glCanvas.getContext("webgl", {
-        antialias: true,
+        antialias: false,
         alpha: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
         powerPreference: "high-performance",
       });
       if (!gl) return;
@@ -1782,9 +1788,14 @@ export class NetworkGraphRenderer {
     const nextWidth = Math.max(200, Math.floor(rect?.width ?? 640));
     const nextHeight = Math.max(200, Math.floor(rect?.height ?? 420));
     const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
-    // Keep text/avatar 2D overlay at full crisp DPR while capping WebGL fill-rate on 40k+ graphs
+    // Keep text/avatar 2D overlay at full crisp DPR while scaling WebGL fill-rate for Retina GPUs
+    const nodeCount = this.data?.nodeCount ?? 0;
     const nextGlDpr =
-      (this.data?.nodeCount ?? 0) > 40_000 ? Math.min(nextDpr, 1.5) : nextDpr;
+      nodeCount > 100_000
+        ? 1
+        : nodeCount >= 25_000
+          ? Math.min(nextDpr, 1.25)
+          : Math.min(nextDpr, 1.5);
     const nextGlW = Math.floor(nextWidth * nextGlDpr);
     const nextGlH = Math.floor(nextHeight * nextGlDpr);
     const nextLabelW = Math.floor(nextWidth * nextDpr);
@@ -2286,7 +2297,7 @@ export class NetworkGraphRenderer {
     // Preserve active avatar animations across live graph patches so visible avatars
     // never vanish or restart their fade-in when node indices shift.
     if (this.avatarAnim.size > 0) {
-      const remappedAvatars = new Map<number, { r: number; alpha: number; img: HTMLImageElement }>();
+      const remappedAvatars = new Map<number, { r: number; alpha: number; img: CachedAvatarSprite }>();
       for (const [oldIdx, state] of this.avatarAnim) {
         const pk = prevData.pubKeys[oldIdx]?.toLowerCase();
         const ni = pk ? this.pubKeyToIndex.get(pk) : undefined;
@@ -2351,6 +2362,7 @@ export class NetworkGraphRenderer {
     this.syncEdgeGeometry();
     this.gpuBuffersDirty = true;
     this.labelsDirty = true;
+    this.resize();
     return plan;
   }
 
@@ -5188,8 +5200,8 @@ export class NetworkGraphRenderer {
           const picNodes = this.spatialPicNodes;
           const dim = this.spatialDim;
           const dimMinus1 = dim - 1;
-          const scanCap = 3_600;
-          const rawCap = 60_000;
+          const scanCap = 1_000;
+          const rawCap = 16_000;
           let scanned = 0;
           let rawVisited = 0;
 
@@ -5313,7 +5325,10 @@ export class NetworkGraphRenderer {
 
       candidates.sort((a, b) => b.score - a.score);
       const maxAvatars = this.width < 640 ? 48 : 80;
-      const targetMap = new Map<number, { img: HTMLImageElement; radius: number; alpha: number; z: number }>();
+      const targetMap = new Map<
+        number,
+        { img: CachedAvatarSprite; radius: number; alpha: number; z: number }
+      >();
 
       let activeSlots = 0;
       let cursor = 0;
@@ -5350,7 +5365,13 @@ export class NetworkGraphRenderer {
       }
 
       // Smoothly transition avatar radius & opacity on zoom, hover, click, and initial decode
-      const toDraw: { idx: number; img: HTMLImageElement; radius: number; alpha: number; z: number }[] = [];
+      const toDraw: {
+        idx: number;
+        img: CachedAvatarSprite;
+        radius: number;
+        alpha: number;
+        z: number;
+      }[] = [];
 
       for (const [idx, tgt] of targetMap) {
         let state = this.avatarAnim.get(idx);
@@ -5409,58 +5430,70 @@ export class NetworkGraphRenderer {
 
         // Soft starlike corona behind every avatar; radiant white-core glow + star glint on active/hovered/spotlighted
         if (!dimmed) {
-          const glowR = isGlowing ? radius * 2.55 : radius * 1.72;
-          const grad = ctx.createRadialGradient(sx, sy, radius * 0.6, sx, sy, glowR);
-          if (isSpotlight || isHovered) {
-            grad.addColorStop(0, "rgba(255, 255, 255, 0.72)");
-            grad.addColorStop(0.38, `rgba(${r255}, ${g255}, ${b255}, 0.48)`);
-            grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, 0)`);
-          } else if (isActiveUser || isRoot) {
-            grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, 0.56)`);
-            grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, 0.24)`);
-            grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, 0)`);
+          if (isGlowing) {
+            const glowR = radius * 2.55;
+            const grad = ctx.createRadialGradient(sx, sy, radius * 0.6, sx, sy, glowR);
+            if (isSpotlight || isHovered) {
+              grad.addColorStop(0, "rgba(255, 255, 255, 0.72)");
+              grad.addColorStop(0.38, `rgba(${r255}, ${g255}, ${b255}, 0.48)`);
+              grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, 0)`);
+            } else {
+              grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, 0.56)`);
+              grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, 0.24)`);
+              grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, 0)`);
+            }
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Delicate 4-point star flare on the spotlighted / hovered / active avatar
+            if (isSpotlight || isHovered || isActiveUser) {
+              const flareLen = radius * (isSpotlight ? 2.8 : 2.2);
+              const flareW = Math.max(1.2, radius * 0.14);
+              const hGrad = ctx.createLinearGradient(sx - flareLen, sy, sx + flareLen, sy);
+              hGrad.addColorStop(0, "rgba(255,255,255,0)");
+              hGrad.addColorStop(0.5, "rgba(255,255,255,0.55)");
+              hGrad.addColorStop(1, "rgba(255,255,255,0)");
+              ctx.fillStyle = hGrad;
+              ctx.fillRect(sx - flareLen, sy - flareW * 0.5, flareLen * 2, flareW);
+
+              const vGrad = ctx.createLinearGradient(sx, sy - flareLen, sx, sy + flareLen);
+              vGrad.addColorStop(0, "rgba(255,255,255,0)");
+              vGrad.addColorStop(0.5, "rgba(255,255,255,0.55)");
+              vGrad.addColorStop(1, "rgba(255,255,255,0)");
+              ctx.fillStyle = vGrad;
+              ctx.fillRect(sx - flareW * 0.5, sy - flareLen, flareW, flareLen * 2);
+            }
           } else {
-            grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, 0.34)`);
-            grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, 0)`);
-          }
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Delicate 4-point star flare on the spotlighted / hovered / active avatar
-          if (isSpotlight || isHovered || isActiveUser) {
-            const flareLen = radius * (isSpotlight ? 2.8 : 2.2);
-            const flareW = Math.max(1.2, radius * 0.14);
-            const hGrad = ctx.createLinearGradient(sx - flareLen, sy, sx + flareLen, sy);
-            hGrad.addColorStop(0, "rgba(255,255,255,0)");
-            hGrad.addColorStop(0.5, "rgba(255,255,255,0.55)");
-            hGrad.addColorStop(1, "rgba(255,255,255,0)");
-            ctx.fillStyle = hGrad;
-            ctx.fillRect(sx - flareLen, sy - flareW * 0.5, flareLen * 2, flareW);
-
-            const vGrad = ctx.createLinearGradient(sx, sy - flareLen, sx, sy + flareLen);
-            vGrad.addColorStop(0, "rgba(255,255,255,0)");
-            vGrad.addColorStop(0.5, "rgba(255,255,255,0.55)");
-            vGrad.addColorStop(1, "rgba(255,255,255,0)");
-            ctx.fillStyle = vGrad;
-            ctx.fillRect(sx - flareW * 0.5, sy - flareLen, flareW, flareLen * 2);
+            // Lightweight translucent corona disc avoids per-frame radial gradient allocations across 60+ ambient avatars
+            ctx.fillStyle = `rgba(${r255}, ${g255}, ${b255}, 0.16)`;
+            ctx.beginPath();
+            ctx.arc(sx, sy, radius * 1.38, 0, Math.PI * 2);
+            ctx.fill();
           }
         }
 
-        // Clean circular backing disc
-        ctx.beginPath();
-        ctx.arc(sx, sy, radius, 0, Math.PI * 2);
-        ctx.fillStyle = "#090b13";
-        ctx.fill();
+        // Pre-baked circular canvas sprites skip per-frame backing fill + ctx.clip() stencil overhead
+        const isBakedCircle =
+          typeof HTMLCanvasElement !== "undefined" && img instanceof HTMLCanvasElement;
+        if (isBakedCircle) {
+          ctx.drawImage(img, sx - radius, sy - radius, radius * 2, radius * 2);
+        } else {
+          // Clean circular backing disc
+          ctx.beginPath();
+          ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+          ctx.fillStyle = "#090b13";
+          ctx.fill();
 
-        // Circular clipped 2D avatar
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(sx, sy, Math.max(1, radius - 0.7), 0, Math.PI * 2);
-        ctx.clip();
-        ctx.drawImage(img, sx - radius, sy - radius, radius * 2, radius * 2);
-        ctx.restore();
+          // Circular clipped 2D avatar
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sx, sy, Math.max(1, radius - 0.7), 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(img, sx - radius, sy - radius, radius * 2, radius * 2);
+          ctx.restore();
+        }
 
         // Subtle cluster/distance colored ring preserving cluster identity (or event-colored ring for blooming live avatars).
         // For the root in clusters mode, render proportional community arcs so its primary community & cross-community mix read at a glance.
@@ -5880,12 +5913,18 @@ export class NetworkGraphRenderer {
             !isLabelHovered &&
             !relColor;
           if (miniImg) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-            ctx.clip();
-            ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
-            ctx.restore();
+            const isBakedMini =
+              typeof HTMLCanvasElement !== "undefined" && miniImg instanceof HTMLCanvasElement;
+            if (isBakedMini) {
+              ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+            } else {
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+              ctx.clip();
+              ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+              ctx.restore();
+            }
             if (drawMiniRing) {
               this.drawRootCommunityRing(ctx, avX, avY, avR, 1.5);
             } else {
@@ -6004,18 +6043,61 @@ export class NetworkGraphRenderer {
     } else {
       let repCursor = 0;
       let hubCursor = 0;
+      let orderedReps: number[] = this.clusterRepIndices;
+      let orderedPrimaryEnd = Math.min(this.primaryClusterRepCount, this.clusterRepIndices.length);
 
       if (this.showClusterLabels) {
-        // 1. Scan ALL communities' primary top users (not just top 10), capping only the count
-        // of visible on-screen pills. At overview zoom this stays uncluttered (largest communities),
-        // and when zoomed into any region, off-screen communities skip cleanly so every visible
-        // community in the viewport gets its top user pill.
-        const primaryEnd = Math.min(this.primaryClusterRepCount, this.clusterRepIndices.length);
+        // 1. Prioritize communities nearest to the camera (in 3D) or viewport center (in 2D),
+        // keeping primary top users ahead of secondary reps while capping only visible on-screen pills.
+        const rawPrimaryEnd = Math.min(this.primaryClusterRepCount, this.clusterRepIndices.length);
+        const pos = this.positions;
+        const hasPos = pos.length >= N * 3;
+        const centerX = this.width * 0.5;
+        const centerY = this.height * 0.5;
+        const rankRangeByProximity = (start: number, end: number): number[] => {
+          const items: { idx: number; distSq: number }[] = [];
+          for (let i = start; i < end; i++) {
+            const idx = this.clusterRepIndices[i];
+            if (idx === data.rootIndex) continue;
+            const sz = this.screenZ[idx];
+            if (sz < -1 || sz > 1) continue;
+            const sx = this.screenX[idx];
+            const sy = this.screenY[idx];
+            if (sx < -24 || sx > this.width + 24 || sy < -24 || sy > this.height + 24) continue;
+            let distSq: number;
+            if (this.is3D && hasPos) {
+              const o = idx * 3;
+              const dx = pos[o] - this.camX;
+              const dy = pos[o + 1] - this.camY;
+              const dz = pos[o + 2] - this.camZ;
+              distSq = dx * dx + dy * dy + dz * dz;
+            } else {
+              const dx = sx - centerX;
+              const dy = sy - centerY;
+              distSq = dx * dx + dy * dy;
+            }
+            items.push({ idx, distSq });
+          }
+          if (items.length > 1) {
+            items.sort((a, b) => a.distSq - b.distSq);
+          }
+          const out = new Array<number>(items.length);
+          for (let i = 0; i < items.length; i++) out[i] = items[i].idx;
+          return out;
+        };
+
+        const nearestPrimaries = rankRangeByProximity(0, rawPrimaryEnd);
+        const nearestSecondaries = rankRangeByProximity(rawPrimaryEnd, this.clusterRepIndices.length);
+        orderedPrimaryEnd = nearestPrimaries.length;
+        orderedReps =
+          nearestSecondaries.length > 0
+            ? nearestPrimaries.concat(nearestSecondaries)
+            : nearestPrimaries;
+
         const coreReps = this.width < 640 ? 8 : 14;
         let repsPlaced = 0;
-        for (; repCursor < primaryEnd && repsPlaced < coreReps; repCursor++) {
-          const idx = this.clusterRepIndices[repCursor];
-          if (idx === data.rootIndex) continue;
+        for (; repCursor < orderedPrimaryEnd && repsPlaced < coreReps; repCursor++) {
+          const idx = orderedReps[repCursor];
           if (
             tryDrawLabel(idx, false, undefined, undefined, false, {
               tryAllSides: true,
@@ -6084,11 +6166,10 @@ export class NetworkGraphRenderer {
         }
       }
 
-      // 3. Fill remaining visible slots with further on-screen community reps then global hubs
+      // 3. Fill remaining visible slots with further nearest on-screen community reps then global hubs
       if (this.showClusterLabels) {
-        for (; repCursor < this.clusterRepIndices.length && placed.length < maxAmbient; repCursor++) {
-          const idx = this.clusterRepIndices[repCursor];
-          if (idx === data.rootIndex) continue;
+        for (; repCursor < orderedReps.length && placed.length < maxAmbient; repCursor++) {
+          const idx = orderedReps[repCursor];
           tryDrawLabel(idx, false, undefined, undefined, false, {
             tryAllSides: true,
             clusterAccent: true,
@@ -6652,6 +6733,10 @@ export class NetworkGraphRenderer {
         this.webglDirty = true;
       }
 
+      const liveFxOverlayDue =
+        (hasLiveFx && (!this.hadLiveFx || now - this.lastLiveOverlayPaintMs >= 50)) ||
+        (!hasLiveFx && this.hadLiveFx);
+
       const overlayNeedsProject =
         cameraMoving ||
         this.webglDirty ||
@@ -6659,8 +6744,7 @@ export class NetworkGraphRenderer {
         this.labelsDirty ||
         this.animatingAvatars ||
         this.voidArrowAnimating ||
-        hasLiveFx ||
-        this.hadLiveFx;
+        liveFxOverlayDue;
 
       if (overlayNeedsProject) {
         this.updateCameraMatrix(dtSec);
@@ -6690,11 +6774,13 @@ export class NetworkGraphRenderer {
         }
         if (this.labelsDirty) {
           this.renderOverlay(dtSec, now);
+          this.lastLiveOverlayPaintMs = now;
           this.labelsDirty = false;
         }
-      } else if (this.labelsDirty || hasLiveFx || this.hadLiveFx) {
+      } else if (this.labelsDirty || liveFxOverlayDue) {
         this.renderCanvas2DFallback();
         this.renderOverlay(dtSec, now);
+        this.lastLiveOverlayPaintMs = now;
         this.labelsDirty = false;
       }
       this.hadLiveFx = hasLiveFx;

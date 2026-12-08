@@ -11,13 +11,41 @@ const MAX_CACHED = 600;
 const MAX_CONCURRENT = 6;
 const MAX_FAILED = 512;
 const FAILED_COOLDOWN_MS = 30_000;
+const CIRCLE_SPRITE_SIZE = 64;
+
+export type CachedAvatarSprite = HTMLCanvasElement | HTMLImageElement;
+
+function bakeCircularAvatar(img: HTMLImageElement): CachedAvatarSprite {
+  if (typeof document === "undefined") return img;
+  try {
+    const c = document.createElement("canvas");
+    c.width = CIRCLE_SPRITE_SIZE;
+    c.height = CIRCLE_SPRITE_SIZE;
+    const ctx = c.getContext("2d");
+    if (!ctx) return img;
+    const half = CIRCLE_SPRITE_SIZE * 0.5;
+    ctx.fillStyle = "#090b13";
+    ctx.beginPath();
+    ctx.arc(half, half, half, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(half, half, half - 0.5, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(img, 0, 0, CIRCLE_SPRITE_SIZE, CIRCLE_SPRITE_SIZE);
+    ctx.restore();
+    return c;
+  } catch {
+    return img;
+  }
+}
 
 function toProxyUrl(rawUrl: string): Promise<string> {
   return resolveCachedProxyUrl(rawUrl, 48, true);
 }
 
 export class AvatarCache {
-  private cache = new Map<string, HTMLImageElement>();
+  private cache = new Map<string, CachedAvatarSprite>();
   private inFlight = new Set<string>();
   private failedUntil = new Map<string, number>();
   private pending = new Map<string, number>(); // rawUrl -> priority
@@ -64,7 +92,7 @@ export class AvatarCache {
    * Returns a decoded image ready for Canvas2D `drawImage`, or `null` while loading.
    * Enqueues loading with the given priority (higher = fetched sooner).
    */
-  getOrLoad(rawUrl: string, priority: number): HTMLImageElement | null {
+  getOrLoad(rawUrl: string, priority: number): CachedAvatarSprite | null {
     if (this.destroyed || !rawUrl) return null;
 
     const existing = this.cache.get(rawUrl);
@@ -143,7 +171,7 @@ export class AvatarCache {
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
           markProxyUrlLoaded(src);
           this.failedUntil.delete(rawUrl);
-          this.insert(rawUrl, img);
+          this.insert(rawUrl, bakeCircularAvatar(img));
           this.onReady();
         } else {
           this.markFailed(rawUrl);
@@ -162,7 +190,7 @@ export class AvatarCache {
     });
   }
 
-  private insert(rawUrl: string, img: HTMLImageElement): void {
+  private insert(rawUrl: string, img: CachedAvatarSprite): void {
     if (this.cache.has(rawUrl)) {
       this.cache.delete(rawUrl);
     } else if (this.cache.size >= MAX_CACHED) {

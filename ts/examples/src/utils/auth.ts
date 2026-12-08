@@ -406,7 +406,7 @@ export function resolvePostSignInViewAs(params: {
   const def = params.defaultRoot.toLowerCase();
 
   if (params.signedInFollowCount > 0) {
-    if (params.manualViewAs && current !== def && current !== signedPk) {
+    if (params.manualViewAs && current !== signedPk) {
       return current;
     }
     return signedPk;

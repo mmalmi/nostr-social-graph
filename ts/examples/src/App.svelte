@@ -83,6 +83,7 @@
     LOCALSTORAGE_PUBLICKEY,
     DEFAULT_SOCIAL_GRAPH_ROOT
   );
+  const manualViewAsStore = createLocalStorageStore<boolean>("iris.graph.manualViewAs", false);
 
   const initialRoute = getRouteState();
   const initialCardRoute = decodeCardRoute(initialRoute.paramSelectedUser);
@@ -114,7 +115,7 @@
   let contactsFetchPromise: Promise<NostrEvent | null> | null = null;
   let lastLocalContactTs = 0;
   let followPublishInFlight = false;
-  let manualViewAs = false;
+  const manualViewAs = $derived($manualViewAsStore === true);
 
   const normalizedViewAs = $derived(
     typeof $viewAsStore === "string" && HEX_64.test($viewAsStore)
@@ -710,12 +711,12 @@
   }
 
   function handleViewAs(pubkey: string) {
-    manualViewAs = true;
+    manualViewAsStore.set(true);
     viewAsStore.set(pubkey.toLowerCase());
   }
 
   function resetToDefault() {
-    manualViewAs = false;
+    manualViewAsStore.set(false);
     viewAsStore.set(homeRoot);
     focusedPost = null;
     panelMode = "none";
@@ -729,13 +730,13 @@
   }
 
   function handleSignedIn(_account: GraphAccount) {
-    manualViewAs = false;
+    manualViewAsStore.set(false);
     followError = null;
   }
 
   function handleSignedOutCleanup(pubkey: string) {
     if (normalizedViewAs === pubkey.toLowerCase()) {
-      manualViewAs = false;
+      manualViewAsStore.set(false);
       viewAsStore.set(DEFAULT_SOCIAL_GRAPH_ROOT);
     }
     followError = null;

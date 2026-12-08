@@ -147,6 +147,20 @@ describe("CompactSocialGraph CSR engine", () => {
     const largeCommunities = Array.from(comm5k.clusterSizes).filter((sz) => sz >= 20).length;
     expect(largeCommunities).toBeGreaterThan(10);
     expect(comm5k.clusterIds[sub5k.rootIndex]).toBe(comm5k.rootClusterIds[0]);
+
+    // Optional maxClusters cap consolidates smaller communities cleanly into top-K while keeping root shares valid
+    const capped10 = detectCommunities(
+      sub5k.nodeCount,
+      sub5k.edges,
+      sub5k.edgeFlags,
+      sub5k.rootIndex,
+      1.12,
+      10
+    );
+    expect(capped10.clusterCount).toBeLessThanOrEqual(10);
+    expect(capped10.clusterCount).toBeGreaterThanOrEqual(6);
+    expect(capped10.clusterIds[sub5k.rootIndex]).toBe(capped10.rootClusterIds[0]);
+    expect(capped10.rootClusterShares.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 4);
   });
 
   it("extracts unlimited visual subgraphs without 120k clamping and clamps huge community counts safely", () => {

@@ -38,7 +38,9 @@
   import { LiveWhisperThrottle } from "../utils/liveWhisperThrottle";
   import {
     defaultGraphNodeLimit,
+    GRAPH_MAX_CLUSTERS_OPTIONS,
     GRAPH_NODE_LIMIT_OPTIONS,
+    INFINITE_GRAPH_MAX_CLUSTERS,
     INFINITE_GRAPH_NODE_LIMIT,
     settingsStore,
   } from "../utils/settings";
@@ -168,6 +170,7 @@
 
   const showDistance = $derived($appSettings.graphMaxDistance);
   const nodeLimit = $derived($appSettings.graphNodeLimit ?? defaultGraphNodeLimit());
+  const maxClusters = $derived($appSettings.graphMaxClusters);
   const colorMode = $derived($appSettings.graphColorMode);
   const showAvatars = $derived($appSettings.showAvatars);
   const showClusterLabels = $derived($appSettings.showClusterLabels);
@@ -408,6 +411,11 @@
     const mode3D = is3D;
     renderer?.setMode(mode3D);
     layoutWorker?.postMessage({ type: "setMode", is3D: mode3D });
+  });
+
+  $effect(() => {
+    const cap = maxClusters;
+    layoutWorker?.postMessage({ type: "setMaxClusters", maxClusters: cap });
   });
 
   $effect(() => {
@@ -1008,6 +1016,7 @@
               nodeCount: payload.nodeCount,
               rootIndex: payload.rootIndex,
               is3D: curIs3D,
+              maxClusters: untrack(() => maxClusters),
               distances: distancesCopy,
               followerCounts: followersCopy,
               edges: edgesCopy,
@@ -1089,11 +1098,19 @@
             : formatCompact(opt),
   }));
 
+  const maxClustersOptions = GRAPH_MAX_CLUSTERS_OPTIONS.map((opt) => ({
+    value: opt,
+    label: opt === INFINITE_GRAPH_MAX_CLUSTERS ? "∞" : String(opt),
+  }));
+
   function setShowDistance(next: number) {
     settingsStore.update({ graphMaxDistance: next });
   }
   function handleNodeLimitChange(nextLimit: number) {
     settingsStore.update({ graphNodeLimit: nextLimit });
+  }
+  function handleMaxClustersChange(nextCap: number) {
+    settingsStore.update({ graphMaxClusters: nextCap });
   }
   function setColorMode(next: GraphColorMode) {
     settingsStore.update({ graphColorMode: next });
@@ -1342,6 +1359,18 @@
           onChange={setColorMode}
           minMenuWidth={124}
         />
+
+        {#if colorMode === "clusters"}
+          <GlassSelect
+            ariaLabel="Maximum clusters"
+            label="Clusters"
+            title="Maximum number of community clusters"
+            value={maxClusters}
+            options={maxClustersOptions}
+            onChange={handleMaxClustersChange}
+            minMenuWidth={92}
+          />
+        {/if}
 
         <GlassCheckboxChip
           label="3D"
