@@ -3,8 +3,8 @@
   const LINKS = [
     {
       id: "git-iris",
-      title: "git.iris.to",
-      subtitle: "Decentralized git repository",
+      title: "nostr-social-graph source code",
+      subtitle: "Decentralized git · git.iris.to",
       href: "https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/nostr-social-graph",
       badgeClassName: "",
       kind: "git-iris" as const,

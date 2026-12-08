@@ -510,6 +510,15 @@ test.describe("examples web app E2E", () => {
     for (const item of ["account", "network", "graph", "data", "about"]) {
       await page.click(`[data-testid="menu-item-${item}"]`);
       await expect(page.locator('[data-testid="menu-back"]')).toBeVisible();
+      if (item === "about") {
+        const gitIrisLink = page.locator('[data-testid="about-link-git-iris"]');
+        await expect(gitIrisLink).toHaveAttribute(
+          "href",
+          "https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/nostr-social-graph"
+        );
+        await expect(gitIrisLink).toContainText("nostr-social-graph source code");
+        await expect(gitIrisLink).toContainText("Decentralized git · git.iris.to");
+      }
       await page.click('[data-testid="menu-back"]');
     }
 
