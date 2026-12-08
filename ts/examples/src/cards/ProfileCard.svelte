@@ -1146,6 +1146,7 @@
               {layoutVersion}
               shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
               {ready}
+              {active}
             />
           {/each}
           {#if moreDegreesExpanded}
@@ -1158,6 +1159,7 @@
                 {layoutVersion}
                 shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
                 {ready}
+                {active}
               />
             {/each}
           {/if}
@@ -1208,6 +1210,7 @@
           {layoutVersion}
           shuffleSeed={followingShuffleSeed}
           {ready}
+          {active}
         />
       {:else if !isViewingAsUser}
         <div
@@ -1237,6 +1240,7 @@
             {layoutVersion}
             {shuffleSeed}
             {ready}
+            {active}
           />
           {#if displaySummary && $appSettings.showMutes}
             <FollowAvatarStrip
@@ -1248,6 +1252,7 @@
               {layoutVersion}
               {shuffleSeed}
               {ready}
+              {active}
             />
             <FollowAvatarStrip
               testId="profile-muted-by-strip"
@@ -1258,6 +1263,7 @@
               {layoutVersion}
               {shuffleSeed}
               {ready}
+              {active}
             />
           {/if}
         </div>
@@ -1282,6 +1288,7 @@
 
     <UserPostsFeed
       pubKey={cardPubKey}
+      {active}
       author={feedAuthor}
       {focusedPost}
       viewerPubKey={signedInPubKey ?? currentUser}

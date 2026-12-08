@@ -318,6 +318,34 @@ export interface InfiniteScrollSentinelParams {
   onLoadMore: () => void;
 }
 
+export interface InfiniteScrollProximityParams {
+  axis: "horizontal" | "vertical";
+  sentinelRect: { left: number; top: number; width: number; height: number };
+  rootRect?: { right: number; bottom: number; width: number; height: number } | null;
+  viewportWidth: number;
+  viewportHeight: number;
+  prefetchPx: number;
+}
+
+/**
+ * Pure proximity check for infinite-scroll sentinels.
+ * Returns `false` for hidden (`display: none`) or zero-sized sentinels/scroll roots so
+ * backgrounded route-stack cards never enter a runaway pagination loop on 0x0 rects.
+ */
+export function shouldTriggerInfiniteScrollProximity(
+  params: InfiniteScrollProximityParams
+): boolean {
+  const { axis, sentinelRect, rootRect, viewportWidth, viewportHeight, prefetchPx } = params;
+  if (sentinelRect.width <= 0 && sentinelRect.height <= 0) return false;
+  if (rootRect && (rootRect.width <= 0 || rootRect.height <= 0)) return false;
+  if (axis === "horizontal") {
+    const rightBound = rootRect ? rootRect.right : viewportWidth;
+    return sentinelRect.left <= rightBound + prefetchPx;
+  }
+  const bottomBound = rootRect ? rootRect.bottom : viewportHeight;
+  return sentinelRect.top <= bottomBound + prefetchPx;
+}
+
 /**
  * Svelte action: IntersectionObserver-backed infinite scroll sentinel.
  */
@@ -348,18 +376,21 @@ export function infiniteScrollSentinel(
     rafId = requestAnimationFrame(() => {
       rafId = null;
       if (!current.enabled || !sentinel.isConnected) return;
+      if (sentinel.getClientRects().length === 0) return;
       const root = resolveRoot();
       const sRect = sentinel.getBoundingClientRect();
-      if (current.axis === "horizontal") {
-        const rightBound = root ? root.getBoundingClientRect().right : window.innerWidth;
-        if (sRect.left <= rightBound + prefetchPx) {
-          current.onLoadMore();
-        }
-      } else {
-        const bottomBound = root ? root.getBoundingClientRect().bottom : window.innerHeight;
-        if (sRect.top <= bottomBound + prefetchPx) {
-          current.onLoadMore();
-        }
+      const rootRect = root ? root.getBoundingClientRect() : null;
+      if (
+        shouldTriggerInfiniteScrollProximity({
+          axis: current.axis,
+          sentinelRect: sRect,
+          rootRect,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          prefetchPx,
+        })
+      ) {
+        current.onLoadMore();
       }
     });
   };
@@ -385,7 +416,15 @@ export function infiniteScrollSentinel(
       current.axis === "horizontal" ? `0px ${prefetchPx}px 0px 0px` : `${prefetchPx}px 0px`;
     observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
+        if (sentinel.getClientRects().length === 0) return;
+        if (root && (root.clientWidth <= 0 || root.clientHeight <= 0)) return;
+        if (
+          entries.some(
+            (e) =>
+              e.isIntersecting &&
+              (e.boundingClientRect.width > 0 || e.boundingClientRect.height > 0)
+          )
+        ) {
           current.onLoadMore();
         }
       },

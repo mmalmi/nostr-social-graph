@@ -169,6 +169,7 @@
 
   interface Props {
     pubKey: string;
+    active?: boolean;
     author?: PostAuthorMeta;
     focusedPost?: FocusedPostRequest | null;
     viewerPubKey?: string | null;
@@ -190,6 +191,7 @@
 
   let {
     pubKey,
+    active = true,
     author = undefined,
     focusedPost = null,
     viewerPubKey = null,
@@ -1289,6 +1291,7 @@
         <div
           use:infiniteScrollSentinel={{
             enabled:
+              active &&
               currentBucket.hasMore &&
               currentBucket.loaded &&
               !initialLoading &&
@@ -1296,7 +1299,7 @@
               !autoFetchPaused,
             axis: "vertical",
             prefetchPx: 240,
-            recheckKey: `${normalizedPubKey}:${activeTab}:${visibleItems.length}:${currentBucket.events.length}:${isStreamLoading ? 1 : 0}`,
+            recheckKey: `${active ? 1 : 0}:${normalizedPubKey}:${activeTab}:${visibleItems.length}:${currentBucket.events.length}:${isStreamLoading ? 1 : 0}`,
             onLoadMore: () => loadStreamPage(activeStream, false),
           }}
           class="py-1.5 text-center text-[11px] text-slate-500"

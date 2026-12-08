@@ -4684,8 +4684,8 @@ export class NetworkGraphRenderer {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    // 1. Draw all edges in 1 draw call (keep identical brightness while dragging/zooming)
-    if (E > 0 && this.edgeProg && this.edgeLocs) {
+    // 1. Draw all edges in 1 draw call (skip when spotlight hides all background edges at 0 alpha)
+    if (E > 0 && this.spotlightIndex === -1 && this.edgeProg && this.edgeLocs) {
       const loc = this.edgeLocs;
       gl.useProgram(this.edgeProg);
       gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);

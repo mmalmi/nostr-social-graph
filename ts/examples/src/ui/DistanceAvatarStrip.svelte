@@ -11,6 +11,7 @@
     layoutVersion: number;
     shuffleSeed?: number;
     ready: boolean;
+    active?: boolean;
     testId?: string;
   }
 
@@ -22,6 +23,7 @@
     layoutVersion,
     shuffleSeed = 0,
     ready,
+    active = true,
     testId = undefined,
   }: Props = $props();
 
@@ -49,6 +51,7 @@
   totalCount={count}
   resetKey={`${pubKey}:dist:${distance}:${andAbove ? "plus" : "eq"}:${shuffleSeed}:${layoutVersion}`}
   {ready}
+  {active}
   {fetchPage}
   {getCachedFirstPage}
   pageSize={24}

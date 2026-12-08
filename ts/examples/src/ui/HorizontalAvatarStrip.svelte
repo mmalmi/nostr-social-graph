@@ -52,6 +52,7 @@
     totalCount: number;
     resetKey: string;
     ready: boolean;
+    active?: boolean;
     fetchPage: (offset: number, limit: number) => Promise<RelationsPage>;
     getCachedFirstPage?: () => RelationsPage | undefined;
     pageSize?: number;
@@ -70,6 +71,7 @@
     totalCount,
     resetKey,
     ready,
+    active = true,
     fetchPage,
     getCachedFirstPage = undefined,
     pageSize = DEFAULT_PAGE_SIZE,
@@ -178,6 +180,7 @@
   }
 
   $effect(() => {
+    if (!active) return;
     const rk = resetKey;
     const tc = totalCount;
     const r = ready;
@@ -336,10 +339,10 @@
         <div
           use:infiniteScrollSentinel={{
             root: scrollEl,
-            enabled: totalCount > 0 && visibleHasMore,
+            enabled: active && totalCount > 0 && visibleHasMore,
             axis: "horizontal",
             prefetchPx: 160,
-            recheckKey: `${visibleItems.length}:${loading ? 1 : 0}`,
+            recheckKey: `${active ? 1 : 0}:${visibleItems.length}:${loading ? 1 : 0}`,
             onLoadMore: () => void loadMore(false),
           }}
           class="shrink-0 w-6 h-8 flex items-center justify-center"

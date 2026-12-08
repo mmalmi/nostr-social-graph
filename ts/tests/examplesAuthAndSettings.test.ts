@@ -40,6 +40,7 @@ import {
   buildHorizontalOverflowMask,
   computeHorizontalOverflowState,
   resolveHorizontalWheelDelta,
+  shouldTriggerInfiniteScrollProximity,
 } from "../examples/src/utils/infiniteScroll";
 import {
   clearLoadedImageThumbnails,
@@ -1639,6 +1640,54 @@ describe("Horizontal overflow fade helpers", () => {
     expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120 }, { allowVerticalFallback: true })).toBe(120);
     expect(resolveHorizontalWheelDelta({ deltaX: 10, deltaY: -80 }, { allowVerticalFallback: true })).toBe(-80);
     expect(resolveHorizontalWheelDelta({ deltaX: 0, deltaY: 120 }, { allowVerticalFallback: false })).toBe(0);
+  });
+
+  it("never triggers infinite-scroll proximity on hidden 0x0 sentinels or scroll roots", () => {
+    // Hidden display:none sentinel + scroll root (all rects 0x0) must NOT trigger runaway loading
+    expect(
+      shouldTriggerInfiniteScrollProximity({
+        axis: "horizontal",
+        sentinelRect: { left: 0, top: 0, width: 0, height: 0 },
+        rootRect: { right: 0, bottom: 0, width: 0, height: 0 },
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        prefetchPx: 160,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldTriggerInfiniteScrollProximity({
+        axis: "vertical",
+        sentinelRect: { left: 0, top: 0, width: 0, height: 0 },
+        rootRect: { right: 0, bottom: 0, width: 0, height: 0 },
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        prefetchPx: 240,
+      })
+    ).toBe(false);
+
+    // Visible sentinel near right/bottom edge triggers normally; far off-edge does not
+    expect(
+      shouldTriggerInfiniteScrollProximity({
+        axis: "horizontal",
+        sentinelRect: { left: 380, top: 20, width: 24, height: 32 },
+        rootRect: { right: 320, bottom: 60, width: 320, height: 48 },
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        prefetchPx: 160,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldTriggerInfiniteScrollProximity({
+        axis: "horizontal",
+        sentinelRect: { left: 720, top: 20, width: 24, height: 32 },
+        rootRect: { right: 320, bottom: 60, width: 320, height: 48 },
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        prefetchPx: 160,
+      })
+    ).toBe(false);
   });
 });
 
