@@ -52,6 +52,7 @@ class GraphWorkerClient {
   >();
   private listeners = new Set<Listener>();
   private profileListeners = new Set<ProfileListener>();
+  private listUpdateListeners = new Set<(pubKeys: ReadonlySet<string>) => void>();
   private liveProfiles = new Map<string, ProfileEntry>();
   private knownProfiles = new Map<string, ProfileEntry>();
   private recentlyCheckedPubKeys = new Set<string>();
@@ -160,6 +161,30 @@ class GraphWorkerClient {
   subscribeProfiles(listener: ProfileListener): () => void {
     this.profileListeners.add(listener);
     return () => this.profileListeners.delete(listener);
+  }
+
+  subscribeListUpdates(listener: (pubKeys: ReadonlySet<string>) => void): () => void {
+    this.listUpdateListeners.add(listener);
+    return () => this.listUpdateListeners.delete(listener);
+  }
+
+  private invalidatePubKeyListCaches(pubKeys: ReadonlySet<string>): void {
+    if (pubKeys.size === 0) return;
+    const prefix = this.layoutCacheKeyPrefix;
+    for (const pk of pubKeys) {
+      this.graphHints.delete(pk);
+      if (!prefix) continue;
+      const sumKey = `${prefix}:${pk}`;
+      this.summaryCache.delete(sumKey);
+      this.inFlightSummaries.delete(sumKey);
+      const relPrefix = `${prefix}:${pk}:`;
+      for (const k of this.firstRelationsCache.keys()) {
+        if (k.startsWith(relPrefix)) this.firstRelationsCache.delete(k);
+      }
+      for (const k of this.inFlightRelations) {
+        if (k.startsWith(relPrefix)) this.inFlightRelations.delete(k);
+      }
+    }
   }
 
   private rememberKnownProfile(entry: Partial<ProfileEntry> & { pubKey: string }): void {
@@ -657,15 +682,44 @@ class GraphWorkerClient {
     return this.call({ type: "exportBinary" });
   }
 
-  applyEvents(events: NostrListEvent[], refreshLayout = false): Promise<boolean> {
-    return this.call({ type: "applyEvents", events, refreshLayout });
+  async applyEvents(events: NostrListEvent[], refreshLayout = false): Promise<boolean> {
+    const changed = await this.call<boolean>({ type: "applyEvents", events, refreshLayout });
+    if (changed && events.length > 0) {
+      const affected = new Set<string>();
+      for (const ev of events) {
+        if (ev.pubkey) affected.add(ev.pubkey.toLowerCase());
+      }
+      if (!refreshLayout) {
+        this.invalidatePubKeyListCaches(affected);
+      }
+      for (const fn of this.listUpdateListeners) fn(affected);
+    }
+    return changed;
   }
 
-  applyEventsWithDiffs(
+  async applyEventsWithDiffs(
     events: NostrListEvent[],
     refreshLayout = false
   ): Promise<ApplyEventsDiffResult> {
-    return this.call({ type: "applyEventsWithDiffs", events, refreshLayout });
+    const res = await this.call<ApplyEventsDiffResult>({
+      type: "applyEventsWithDiffs",
+      events,
+      refreshLayout,
+    });
+    if (res.changed && events.length > 0) {
+      const affected = new Set<string>();
+      for (const ev of events) {
+        if (ev.pubkey) affected.add(ev.pubkey.toLowerCase());
+      }
+      for (const d of res.diffs) {
+        if (d.targetPubKey) affected.add(d.targetPubKey.toLowerCase());
+      }
+      if (!refreshLayout) {
+        this.invalidatePubKeyListCaches(affected);
+      }
+      for (const fn of this.listUpdateListeners) fn(affected);
+    }
+    return res;
   }
 
   upsertProfile(profile: ProfileEntry): Promise<boolean> {

@@ -725,6 +725,24 @@ function colorForDistance(d: number): [number, number, number] {
   return DISTANCE_PALETTE_RGB[Math.min(d, DISTANCE_PALETTE_RGB.length - 1)];
 }
 
+/**
+ * Unified dimming multipliers applied to non-spotlighted background graph layers
+ * when a user's directed links are shown, keeping the whole graph softly visible
+ * for spatial context while spotlighted connections pop cleanly in the foreground.
+ */
+export const SPOTLIGHT_DIM = {
+  haloAlphaScale: 0.44,
+  edgeColorScale: 0.65,
+  edgeAlphaScale: 0.34,
+  nodeColorScale: 0.60,
+  nodeAlphaScale: 0.42,
+  nodeFallbackAlphaScale: 0.34,
+  avatarAlphaScale: 0.32,
+  labelAlphaScale: 0.38,
+  liveColorScale: 0.65,
+  liveAlphaScale: 0.28,
+} as const;
+
 const HALO_VERT = `
 precision mediump float;
 attribute vec3 aCenter;
@@ -855,8 +873,8 @@ void main() {
     vec3 starCol = mix(vColor, vec3(1.0, 0.99, 1.0), falloff * falloff * mix(0.10, 0.72, bright));
     float alpha = falloff * 0.92 * bright * vDepthFade;
     if (vHighlight < -0.5) {
-      starCol *= 0.22;
-      alpha *= 0.12;
+      starCol *= ${SPOTLIGHT_DIM.nodeColorScale.toFixed(3)};
+      alpha *= ${SPOTLIGHT_DIM.nodeAlphaScale.toFixed(3)};
     }
     gl_FragColor = vec4(starCol, alpha);
     return;
@@ -886,8 +904,8 @@ void main() {
   vec3 starCol = mix(vColor, vec3(1.0, 0.99, 1.0), coreMix);
   float alpha = max(disc * 0.96, corona * 0.58) * bright * vDepthFade;
   if (vHighlight < -0.5) {
-    starCol *= 0.22;
-    alpha *= 0.12;
+    starCol *= ${SPOTLIGHT_DIM.nodeColorScale.toFixed(3)};
+    alpha *= ${SPOTLIGHT_DIM.nodeAlphaScale.toFixed(3)};
   }
   gl_FragColor = vec4(starCol, alpha);
 }
@@ -912,11 +930,13 @@ void main() {
 
 const EDGE_FRAG = `
 precision mediump float;
+uniform float uColorScale;
+uniform float uAlphaScale;
 varying vec3 vColor;
 varying float vAlpha;
 
 void main() {
-  gl_FragColor = vec4(vColor, vAlpha);
+  gl_FragColor = vec4(vColor * uColorScale, vAlpha * uAlphaScale);
 }
 `;
 
@@ -992,6 +1012,7 @@ void main() {
 
 const TWINKLE_FRAG = `
 precision mediump float;
+uniform float uAlphaScale;
 varying vec3 vColor;
 varying float vAge;
 
@@ -1020,7 +1041,7 @@ void main() {
 
   float intensity = (core + (spikeMain + spikeDiag) * shimmer + ring) * env;
   vec3 col = mix(vColor, vec3(1.0, 1.0, 1.0), clamp(core * 0.75 + spikeMain * 0.52, 0.0, 1.0));
-  gl_FragColor = vec4(col, clamp(intensity, 0.0, 1.0));
+  gl_FragColor = vec4(col, clamp(intensity, 0.0, 1.0) * uAlphaScale);
 }
 `;
 
@@ -1046,6 +1067,7 @@ void main() {
 
 const COMET_FRAG = `
 precision mediump float;
+uniform float uAlphaScale;
 varying vec3 vColor;
 varying float vAlpha;
 
@@ -1060,7 +1082,7 @@ void main() {
                + exp(-abs(p.x) * 18.0) * exp(-abs(p.y) * 3.8)) * 0.24;
   float intensity = (halo + outerGlow + glint) * vAlpha;
   vec3 col = mix(vColor, vec3(1.0, 1.0, 1.0), clamp(glint * 0.35 + halo * 0.12, 0.0, 0.35));
-  gl_FragColor = vec4(col, clamp(intensity, 0.0, 0.78));
+  gl_FragColor = vec4(col, clamp(intensity, 0.0, 0.78) * uAlphaScale);
 }
 `;
 
@@ -1365,6 +1387,8 @@ export class NetworkGraphRenderer {
   } | null = null;
   private edgeLocs: {
     uMVP: WebGLUniformLocation | null;
+    uColorScale: WebGLUniformLocation | null;
+    uAlphaScale: WebGLUniformLocation | null;
     aPos: number;
     aColor: number;
     aAlpha: number;
@@ -1396,6 +1420,7 @@ export class NetworkGraphRenderer {
   private cometLocs: {
     uMVP: WebGLUniformLocation | null;
     uPixelRatio: WebGLUniformLocation | null;
+    uAlphaScale: WebGLUniformLocation | null;
     aPos: number;
     aColor: number;
     aAlpha: number;
@@ -1403,6 +1428,7 @@ export class NetworkGraphRenderer {
   private twinkleLocs: {
     uMVP: WebGLUniformLocation | null;
     uPixelRatio: WebGLUniformLocation | null;
+    uAlphaScale: WebGLUniformLocation | null;
     aPos: number;
     aColor: number;
     aAge: number;
@@ -1419,7 +1445,6 @@ export class NetworkGraphRenderer {
   private nodeHighlights: Float32Array = new Float32Array(0);
 
   private edgePos: Float32Array = new Float32Array(0);
-  private baseEdgeColors: Float32Array = new Float32Array(0);
   private edgeColors: Float32Array = new Float32Array(0);
   private edgeAlphas: Float32Array = new Float32Array(0);
 
@@ -1752,6 +1777,8 @@ export class NetworkGraphRenderer {
       };
       this.edgeLocs = {
         uMVP: gl.getUniformLocation(this.edgeProg, "uMVP"),
+        uColorScale: gl.getUniformLocation(this.edgeProg, "uColorScale"),
+        uAlphaScale: gl.getUniformLocation(this.edgeProg, "uAlphaScale"),
         aPos: gl.getAttribLocation(this.edgeProg, "aPos"),
         aColor: gl.getAttribLocation(this.edgeProg, "aColor"),
         aAlpha: gl.getAttribLocation(this.edgeProg, "aAlpha"),
@@ -1783,6 +1810,7 @@ export class NetworkGraphRenderer {
       this.cometLocs = {
         uMVP: gl.getUniformLocation(this.cometProg, "uMVP"),
         uPixelRatio: gl.getUniformLocation(this.cometProg, "uPixelRatio"),
+        uAlphaScale: gl.getUniformLocation(this.cometProg, "uAlphaScale"),
         aPos: gl.getAttribLocation(this.cometProg, "aPos"),
         aColor: gl.getAttribLocation(this.cometProg, "aColor"),
         aAlpha: gl.getAttribLocation(this.cometProg, "aAlpha"),
@@ -1790,6 +1818,7 @@ export class NetworkGraphRenderer {
       this.twinkleLocs = {
         uMVP: gl.getUniformLocation(this.twinkleProg, "uMVP"),
         uPixelRatio: gl.getUniformLocation(this.twinkleProg, "uPixelRatio"),
+        uAlphaScale: gl.getUniformLocation(this.twinkleProg, "uAlphaScale"),
         aPos: gl.getAttribLocation(this.twinkleProg, "aPos"),
         aColor: gl.getAttribLocation(this.twinkleProg, "aColor"),
         aAge: gl.getAttribLocation(this.twinkleProg, "aAge"),
@@ -2150,7 +2179,6 @@ export class NetworkGraphRenderer {
     this.fullProjectionDirty = true;
 
     this.edgePos = new Float32Array(E * 6);
-    this.baseEdgeColors = new Float32Array(E * 6);
     this.edgeColors = new Float32Array(E * 6);
     this.edgeAlphas = new Float32Array(E * 2);
 
@@ -2302,7 +2330,6 @@ export class NetworkGraphRenderer {
     this.fullProjectionDirty = true;
 
     this.edgePos = new Float32Array(E * 6);
-    this.baseEdgeColors = new Float32Array(E * 6);
     this.edgeColors = new Float32Array(E * 6);
     this.edgeAlphas = new Float32Array(E * 2);
 
@@ -2568,31 +2595,58 @@ export class NetworkGraphRenderer {
       this.nodeColors[o + 3] = a;
     }
 
+    const baseEdgeAlpha =
+      E > 500_000
+        ? 0.008
+        : E > 220_000
+          ? 0.012
+          : E > 90_000
+            ? 0.020
+            : E > 45_000
+              ? 0.032
+              : E > 20_000
+                ? 0.048
+                : E > 8_000
+                  ? 0.08
+                  : E > 3_000
+                    ? 0.135
+                    : 0.22;
+
     for (let e = 0; e < E; e++) {
       const u = data.edges[e * 2];
       const v = data.edges[e * 2 + 1];
+      const isMutual = (data.edgeFlags[e] & 1) !== 0;
       let rgb: [number, number, number];
+      let a = baseEdgeAlpha;
       if (useClusters) {
         const cu = this.clusterIds[u];
         const cv = this.clusterIds[v];
         if (cu === cv) {
           rgb = colorForClusterRgb(cu);
+          // Crisp intra-cluster links make community structure (including root's own community) obvious
+          a = Math.min(0.42, baseEdgeAlpha * (isMutual ? 2.2 : 1.55));
         } else {
           rgb = BRIDGE_EDGE_RGB;
+          // Gossamer cross-cluster bridges keep space between clusters open and clean
+          a = baseEdgeAlpha * 0.42;
         }
       } else {
         rgb = colorForDistance(data.edgeDistances[e]);
+        if (isMutual) {
+          a = Math.min(0.36, baseEdgeAlpha * 1.6);
+        }
       }
       const o = e * 6;
-      this.baseEdgeColors[o] = rgb[0];
-      this.baseEdgeColors[o + 1] = rgb[1];
-      this.baseEdgeColors[o + 2] = rgb[2];
-      this.baseEdgeColors[o + 3] = rgb[0];
-      this.baseEdgeColors[o + 4] = rgb[1];
-      this.baseEdgeColors[o + 5] = rgb[2];
+      this.edgeColors[o] = rgb[0];
+      this.edgeColors[o + 1] = rgb[1];
+      this.edgeColors[o + 2] = rgb[2];
+      this.edgeColors[o + 3] = rgb[0];
+      this.edgeColors[o + 4] = rgb[1];
+      this.edgeColors[o + 5] = rgb[2];
+      this.edgeAlphas[e * 2] = a;
+      this.edgeAlphas[e * 2 + 1] = a;
     }
 
-    this.edgeColors.set(this.baseEdgeColors);
     this.staticColorsDirty = true;
   }
 
@@ -3784,7 +3838,8 @@ export class NetworkGraphRenderer {
 
     // Scale additive halo intensity & radius gracefully when many communities are present
     const densityAtten = Math.min(1, Math.sqrt(10 / Math.max(10, eligibleHalos)));
-    const baseAlpha = (this.spotlightIndex >= 0 ? 0.045 : 0.17) * densityAtten;
+    const baseAlpha =
+      0.17 * (this.spotlightIndex >= 0 ? SPOTLIGHT_DIM.haloAlphaScale : 1.0) * densityAtten;
     const radiusMult = eligibleHalos > 16 ? 1.24 : 1.42;
     let v = 0;
     for (let k = 0; k < eligibleHalos; k++) {
@@ -3867,8 +3922,6 @@ export class NetworkGraphRenderer {
     const E = data.edgeCount;
     const edges = data.edges;
     const active = this.spotlightIndex;
-    const useClusters =
-      this.colorMode === "clusters" && this.clusterIds.length === N && this.clusterCount > 1;
 
     this.spotlightNeighbors.clear();
     this.spotlightNeighborDir.clear();
@@ -3940,55 +3993,6 @@ export class NetworkGraphRenderer {
         this.nodeHighlights[i] = 1.0;
       } else {
         this.nodeHighlights[i] = 0.0;
-      }
-    }
-
-    // Start from clean base palette colors and override incident edges when a node is clicked
-    this.edgeColors.set(this.baseEdgeColors);
-    const baseAlpha =
-      E > 500_000
-        ? 0.008
-        : E > 220_000
-          ? 0.012
-          : E > 90_000
-            ? 0.020
-            : E > 45_000
-              ? 0.032
-              : E > 20_000
-                ? 0.048
-                : E > 8_000
-                  ? 0.08
-                  : E > 3_000
-                    ? 0.135
-                    : 0.22;
-
-    if (active >= 0) {
-      // Hide unrelated background edges while spotlighted so the dimly glowing cluster stars
-      // act as a clean map underneath the spotlighted user's real Canvas2D connection fan.
-      for (let e = 0; e < E; e++) {
-        this.edgeAlphas[e * 2] = 0.0;
-        this.edgeAlphas[e * 2 + 1] = 0.0;
-      }
-    } else {
-      for (let e = 0; e < E; e++) {
-        const u = edges[e * 2];
-        const v = edges[e * 2 + 1];
-        const isMutual = (data.edgeFlags[e] & 1) !== 0;
-        let a = baseAlpha;
-        if (useClusters) {
-          const sameCluster = this.clusterIds[u] === this.clusterIds[v];
-          if (sameCluster) {
-            // Crisp intra-cluster links make community structure (including root's own community) obvious
-            a = Math.min(0.42, baseAlpha * (isMutual ? 2.2 : 1.55));
-          } else {
-            // Gossamer cross-cluster bridges keep space between clusters open and clean
-            a = baseAlpha * 0.42;
-          }
-        } else if (isMutual) {
-          a = Math.min(0.36, baseAlpha * 1.6);
-        }
-        this.edgeAlphas[e * 2] = a;
-        this.edgeAlphas[e * 2 + 1] = a;
       }
     }
 
@@ -4580,6 +4584,10 @@ export class NetworkGraphRenderer {
     if (this.staticColorsDirty) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeColorBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.nodeColors, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeColorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.edgeColors, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeAlphaBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.edgeAlphas, gl.STATIC_DRAW);
       this.staticColorsDirty = false;
     }
 
@@ -4614,10 +4622,6 @@ export class NetworkGraphRenderer {
     if (this.highlightDirty) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeHighlightBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.nodeHighlights, gl.DYNAMIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeColorBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, this.edgeColors, gl.DYNAMIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeAlphaBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, this.edgeAlphas, gl.DYNAMIC_DRAW);
       this.highlightDirty = false;
     }
 
@@ -4684,11 +4688,14 @@ export class NetworkGraphRenderer {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    // 1. Draw all edges in 1 draw call (skip when spotlight hides all background edges at 0 alpha)
-    if (E > 0 && this.spotlightIndex === -1 && this.edgeProg && this.edgeLocs) {
+    // 1. Draw all edges in 1 draw call (dim softly behind spotlighted connections instead of hiding)
+    if (E > 0 && this.edgeProg && this.edgeLocs) {
       const loc = this.edgeLocs;
+      const dimEdges = this.spotlightIndex >= 0;
       gl.useProgram(this.edgeProg);
       gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uColorScale, dimEdges ? SPOTLIGHT_DIM.edgeColorScale : 1.0);
+      gl.uniform1f(loc.uAlphaScale, dimEdges ? SPOTLIGHT_DIM.edgeAlphaScale : 1.0);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.edgePosBuf);
       gl.enableVertexAttribArray(loc.aPos);
@@ -4790,9 +4797,12 @@ export class NetworkGraphRenderer {
     // 4. Draw live Nostr mention curved arc trails + radiant comet heads
     if (this.cometTailVertCount > 0 && this.edgeProg && this.edgeLocs) {
       const loc = this.edgeLocs;
+      const dimLive = this.spotlightIndex >= 0;
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.edgeProg);
       gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
+      gl.uniform1f(loc.uColorScale, dimLive ? SPOTLIGHT_DIM.liveColorScale : 1.0);
+      gl.uniform1f(loc.uAlphaScale, dimLive ? SPOTLIGHT_DIM.liveAlphaScale : 1.0);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometTailPosBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometTailPos.subarray(0, this.cometTailVertCount * 3), gl.STREAM_DRAW);
@@ -4821,6 +4831,7 @@ export class NetworkGraphRenderer {
       gl.useProgram(this.cometProg);
       gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
       gl.uniform1f(loc.uPixelRatio, glDpr);
+      gl.uniform1f(loc.uAlphaScale, this.spotlightIndex >= 0 ? SPOTLIGHT_DIM.liveAlphaScale : 1.0);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cometHeadPosBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.cometHeadPos.subarray(0, this.cometHeadCount * 3), gl.STREAM_DRAW);
@@ -4851,6 +4862,7 @@ export class NetworkGraphRenderer {
       gl.useProgram(this.twinkleProg);
       gl.uniformMatrix4fv(loc.uMVP, false, this.mvpMat);
       gl.uniform1f(loc.uPixelRatio, glDpr);
+      gl.uniform1f(loc.uAlphaScale, this.spotlightIndex >= 0 ? SPOTLIGHT_DIM.liveAlphaScale : 1.0);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.twinklePosBuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.twinklePos.subarray(0, this.twinkleCount * 3), gl.STREAM_DRAW);
@@ -4901,7 +4913,8 @@ export class NetworkGraphRenderer {
         if (eligible >= MAX_HALO_CLUSTERS) break;
       }
       const densityAtten = Math.min(1, Math.sqrt(10 / Math.max(10, eligible)));
-      const alphaScale = (this.spotlightIndex >= 0 ? 0.04 : 0.14) * densityAtten;
+      const alphaScale =
+        0.14 * (this.spotlightIndex >= 0 ? SPOTLIGHT_DIM.haloAlphaScale : 1.0) * densityAtten;
       let drawn = 0;
       for (const info of this.clusterInfos) {
         if (info.size < 6) continue;
@@ -4924,18 +4937,21 @@ export class NetworkGraphRenderer {
       }
     }
 
-    // Draw edges
+    // Draw edges (dim softly behind spotlighted connections instead of hiding)
     ctx.lineWidth = 0.85;
+    const edgeDimScale = this.spotlightIndex >= 0 ? SPOTLIGHT_DIM.edgeAlphaScale : 1.0;
     const E = data.edgeCount;
     for (let e = 0; e < E; e++) {
       const u = data.edges[e * 2];
       const v = data.edges[e * 2 + 1];
       if (this.screenZ[u] > 1 || this.screenZ[v] > 1) continue;
+      const a = this.edgeAlphas[e * 2] * edgeDimScale;
+      if (a <= 0.002) continue;
       const o = e * 6;
       ctx.strokeStyle = `rgb(${Math.round(this.edgeColors[o] * 255)},${Math.round(
         this.edgeColors[o + 1] * 255
       )},${Math.round(this.edgeColors[o + 2] * 255)})`;
-      ctx.globalAlpha = this.edgeAlphas[e * 2];
+      ctx.globalAlpha = a;
       ctx.beginPath();
       ctx.moveTo(this.screenX[u], this.screenY[u]);
       ctx.lineTo(this.screenX[v], this.screenY[v]);
@@ -4951,7 +4967,10 @@ export class NetworkGraphRenderer {
       if (this.screenZ[i] > 1 || this.screenZ[i] < -1) continue;
       const hi = this.nodeHighlights[i];
       const bright = hi > 0.5 ? 1.0 : distanceBrilliance(data.distances[i], useClusters ? "clusters" : "distance");
-      const alpha = hi < -0.5 ? 0.12 : 0.94 * bright;
+      const alpha =
+        hi < -0.5
+          ? Math.max(0.10, 0.94 * bright * SPOTLIGHT_DIM.nodeFallbackAlphaScale)
+          : 0.94 * bright;
       const r = this.screenR[i];
       ctx.globalAlpha = alpha * 0.55;
       ctx.fillStyle = this.nodeColorCss(i);
@@ -5046,11 +5065,30 @@ export class NetworkGraphRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
     this.drawnAvatars.length = 0;
+    this.drawnLabelBoxes.length = 0;
 
-    // 1. Draw crisp directional styling for clicked/spotlighted node's real connections:
-    //    - Painter's order: incoming (amber) -> outgoing (cyan) -> mutual (bright emerald on top)
-    //    - Density-aware stroke width, alpha, and arrowheads so 5 links look bold & 180 links stay airy
-    if (this.spotlightIndex >= 0 && this.spotlightLinks.length > 0) {
+    // 1. Round 2D avatars: compute candidates first so dimmed background avatars can render
+    //    behind spotlight links while spotlighted & neighbor avatars render crisply on top.
+    const avatarDrawnRadius = new Map<number, number>();
+    type DrawnAvatarItem = {
+      idx: number;
+      img: CachedAvatarSprite;
+      radius: number;
+      alpha: number;
+      z: number;
+    };
+    const dimmedAvatars: DrawnAvatarItem[] = [];
+    const foregroundAvatars: DrawnAvatarItem[] = [];
+    const isNodeInteracted = (idx: number) =>
+      idx === this.hoveredIndex ||
+      idx === this.hoveredLabelIndex ||
+      idx === this.externalHoverIndex;
+
+    const drawSpotlightLinks = () => {
+      // Crisp directional styling for clicked/spotlighted node's real connections:
+      // - Painter's order: incoming (amber) -> outgoing (cyan) -> mutual (bright emerald on top)
+      // - Density-aware stroke width, alpha, and arrowheads so 5 links look bold & 180 links stay airy
+      if (this.spotlightIndex < 0 || this.spotlightLinks.length === 0) return;
       const totalLinks = this.spotlightLinks.length;
       const density = Math.min(1, Math.max(0, (totalLinks - 12) / 140));
       const sparseMode = totalLinks <= 28;
@@ -5160,11 +5198,8 @@ export class NetworkGraphRenderer {
       drawPass(1, sparseMode ? totalLinks : 32);
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
-    }
+    };
 
-    // 2. Round 2D avatars: luminous white-core stars at overview zoom, smoothly cross-fading
-    //    into crisp circular avatars as you zoom closer (and immediately on hover / click spotlight).
-    const avatarDrawnRadius = new Map<number, number>();
     this.avatarCache.beginFrame();
     if (this.showAvatars) {
       const candidates: { idx: number; score: number; radius: number; fade: number; z: number }[] = [];
@@ -5263,7 +5298,6 @@ export class NetworkGraphRenderer {
       if (this.avatarAnim.size > 0) {
         for (const [idx, state] of this.avatarAnim) {
           if (state.alpha < 0.12) continue;
-          if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(idx)) continue;
           considerNode(idx, 0, 85);
         }
       }
@@ -5287,7 +5321,6 @@ export class NetworkGraphRenderer {
           const nodeScale = this.getNodePointScale();
           for (let i = 0; i < this.liveAddedPictureNodes.length; i++) {
             const idx = this.liveAddedPictureNodes[i];
-            if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(idx)) continue;
             if (!this.is3D && pos.length >= N * 3) {
               const o = idx * 3;
               if (pos[o] < minWX || pos[o] > maxWX || pos[o + 1] < minWY || pos[o + 1] > maxWY) {
@@ -5304,7 +5337,6 @@ export class NetworkGraphRenderer {
         }
         for (let i = 0; i < this.topAvatarIndices.length; i++) {
           const idx = this.topAvatarIndices[i];
-          if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(idx)) continue;
           considerNode(idx, 0, 100 - i * 0.4);
         }
         if (N <= 15_000) {
@@ -5313,11 +5345,10 @@ export class NetworkGraphRenderer {
             const i = pics[k];
             if (!this.is3D && this.rawScreenR[i] < minZoomRawR) continue;
             if (this.is3D && this.rawScreenR[i] < 3.8) continue;
-            if (this.spotlightIndex >= 0 && !this.spotlightNeighbors.has(i)) continue;
             considerNode(i, 0, 30);
             if (candidates.length >= 1_200) break;
           }
-        } else if (this.spotlightIndex === -1 && pos.length >= N * 3) {
+        } else if (pos.length >= N * 3) {
           // Query spatial grid cells fairly across the ENTIRE visible viewport (center-outward in 2D,
           // near-depth-first in 3D) with no premature bottom-row cutoff so zooming closer enriches
           // avatars evenly without ever wiping visible stars in other regions of the screen.
@@ -5468,11 +5499,11 @@ export class NetworkGraphRenderer {
         activeSlots++;
         const img = this.avatarCache.getOrLoad(picUrl, c.score);
         if (img) {
-          const dimmed = this.nodeHighlights[c.idx] < -0.5;
+          const dimmed = this.nodeHighlights[c.idx] < -0.5 && !isNodeInteracted(c.idx);
           targetMap.set(c.idx, {
             img,
             radius: c.radius,
-            alpha: (dimmed ? 0.22 : 1.0) * c.fade,
+            alpha: (dimmed ? SPOTLIGHT_DIM.avatarAlphaScale : 1.0) * c.fade,
             z: c.z,
           });
         }
@@ -5483,24 +5514,18 @@ export class NetworkGraphRenderer {
           const c = candidates[cursor];
           const prevAnim = this.avatarAnim.get(c.idx);
           if (!prevAnim || prevAnim.alpha < 0.12) continue;
-          const dimmed = this.nodeHighlights[c.idx] < -0.5;
+          const dimmed = this.nodeHighlights[c.idx] < -0.5 && !isNodeInteracted(c.idx);
           targetMap.set(c.idx, {
             img: prevAnim.img,
             radius: c.radius,
-            alpha: (dimmed ? 0.22 : 1.0) * c.fade,
+            alpha: (dimmed ? SPOTLIGHT_DIM.avatarAlphaScale : 1.0) * c.fade,
             z: c.z,
           });
         }
       }
 
       // Smoothly transition avatar radius & opacity on zoom, hover, click, and initial decode
-      const toDraw: {
-        idx: number;
-        img: CachedAvatarSprite;
-        radius: number;
-        alpha: number;
-        z: number;
-      }[] = [];
+      const toDraw: DrawnAvatarItem[] = [];
 
       for (const [idx, tgt] of targetMap) {
         let state = this.avatarAnim.get(idx);
@@ -5555,7 +5580,26 @@ export class NetworkGraphRenderer {
         return this.is3D ? b.z - a.z : a.radius - b.radius;
       });
       for (let i = 0; i < toDraw.length; i++) {
-        const { idx, img, radius, alpha } = toDraw[i];
+        const item = toDraw[i];
+        avatarDrawnRadius.set(item.idx, item.radius);
+        if (
+          this.spotlightIndex >= 0 &&
+          this.nodeHighlights[item.idx] < -0.5 &&
+          !isNodeInteracted(item.idx)
+        ) {
+          dimmedAvatars.push(item);
+        } else {
+          foregroundAvatars.push(item);
+        }
+      }
+    } else if (this.avatarAnim.size > 0) {
+      this.avatarAnim.clear();
+    }
+    this.animatingAvatars = anyAvatarAnimating;
+
+    const paintAvatars = (list: DrawnAvatarItem[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const { idx, img, radius, alpha } = list[i];
         const sx = this.screenX[idx];
         const sy = this.screenY[idx];
         const isHovered = idx === this.hoveredIndex;
@@ -5563,7 +5607,7 @@ export class NetworkGraphRenderer {
         const isActiveUser = idx === this.selectedIndex;
         const isRoot = idx === data.rootIndex;
         const isGlowing = isSpotlight || isHovered || isActiveUser || isRoot;
-        const dimmed = this.nodeHighlights[idx] < -0.5;
+        const dimmed = this.nodeHighlights[idx] < -0.5 && !isNodeInteracted(idx);
         const [cr, cg, cb] = this.nodeColorRgb(idx);
         const r255 = Math.round(cr * 255);
         const g255 = Math.round(cg * 255);
@@ -5675,7 +5719,6 @@ export class NetworkGraphRenderer {
         }
 
         ctx.restore();
-        avatarDrawnRadius.set(idx, radius);
         if (alpha > 0.12) {
           this.drawnAvatars.push({
             x: sx,
@@ -5686,89 +5729,22 @@ export class NetworkGraphRenderer {
           });
         }
       }
-    } else if (this.avatarAnim.size > 0) {
-      this.avatarAnim.clear();
-    }
-    this.animatingAvatars = anyAvatarAnimating;
+    };
 
-    // 3. Calm single-node selection & hover rings (no spiderweb flash, no dimming!)
-    if (this.selectedIndex >= 0 && this.selectedIndex < N && this.spotlightIndex === -1) {
-      const si = this.selectedIndex;
-      const sz = this.screenZ[si];
-      if (sz >= -1 && sz <= 1) {
-        const sx = this.screenX[si];
-        const sy = this.screenY[si];
-        const r = Math.max(avatarDrawnRadius.get(si) ?? this.screenR[si], 7);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(sx, sy, r + 7.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
-        ctx.lineWidth = 3.0;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
-        ctx.restore();
-      }
+    // Draw dimmed background avatars behind spotlight links so active links glide cleanly over them
+    if (dimmedAvatars.length > 0) {
+      paintAvatars(dimmedAvatars);
     }
 
-    if (this.hoveredIndex >= 0 && this.hoveredIndex < N && this.hoveredIndex !== this.selectedIndex) {
-      const hi = this.hoveredIndex;
-      const sz = this.screenZ[hi];
-      if (sz >= -1 && sz <= 1) {
-        const sx = this.screenX[hi];
-        const sy = this.screenY[hi];
-        const r = Math.max(avatarDrawnRadius.get(hi) ?? this.screenR[hi], 6);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.82)";
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
+    // Reserve label placements when labels are enabled so dimmed background labels can paint behind
+    // spotlight links while foreground spotlight & neighbor labels paint on top of links & avatars.
+    const foregroundLabelPaints: Array<() => void> = [];
+    let deferredHoveredPaint: (() => void) | null = null;
+    const drawnLabelIndices = new Set<number>();
 
-    if (this.externalHoverIndex >= 0 && this.externalHoverIndex < N) {
-      const ei = this.externalHoverIndex;
-      const sz = this.screenZ[ei];
-      if (sz >= -1 && sz <= 1) {
-        const sx = this.screenX[ei];
-        const sy = this.screenY[ei];
-        const r = Math.max(avatarDrawnRadius.get(ei) ?? this.screenR[ei], 7);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(sx, sy, r + 7.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(167, 139, 250, 0.55)";
-        ctx.lineWidth = 4.5;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.96)";
-        ctx.lineWidth = 1.9;
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    this.drawnLabelBoxes.length = 0;
-
-    if (!this.showLabels) {
-      this.avatarCache.endFrame();
-      ctx.restore();
-      return;
-    }
-
-    const placed: [number, number, number, number][] = [];
-
-    // 4. Individual visible node name pills (with small circular avatar + hover/click hitboxes; hover never opens bare-star popups)
     const REGULAR_LABEL_FONT = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     const PLACEHOLDER_LABEL_FONT = "italic 500 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     const DIST_BADGE_FONT = "700 9.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
-    ctx.font = REGULAR_LABEL_FONT;
-    ctx.textBaseline = "middle";
 
     const getNodeDistanceIndicator = (idx: number): SocialDistanceIndicator => {
       const rawDist = data.distances[idx];
@@ -5838,361 +5814,310 @@ export class NetworkGraphRenderer {
       }
     };
 
-    const drawnLabelIndices = new Set<number>();
-    let deferredHoveredPaint: (() => void) | null = null;
+    if (this.showLabels) {
+      const placed: [number, number, number, number][] = [];
+      ctx.font = REGULAR_LABEL_FONT;
+      ctx.textBaseline = "middle";
 
-    const tryDrawLabel = (
-      idx: number,
-      priority: boolean,
-      liveOverlay?: {
-        alpha: number;
-        css: string;
-        glyph: string;
-        eventContext?: LiveLabelEventRef;
-      },
-      pinnedMeta?: {
-        side: 0 | 1 | 2 | 3;
-        anchorR: number;
-        showMiniAvatar: boolean;
-      },
-      deferPaint = false,
-      repOpts?: {
-        tryAllSides?: boolean;
-        clusterAccent?: boolean;
-      }
-    ): boolean => {
-      if (idx < 0 || idx >= N || drawnLabelIndices.has(idx)) return false;
-      const sz = this.screenZ[idx];
-      if (sz < -1 || sz > 1) return false;
-      const sx = this.screenX[idx];
-      const sy = this.screenY[idx];
-      if (pinnedMeta) {
-        if (sx < -80 || sx > this.width + 80 || sy < -40 || sy > this.height + 40) return false;
-      } else if (sx < 16 || sx > this.width - 16 || sy < 16 || sy > this.height - 16) {
-        return false;
-      }
-
-      const isPlaceholder = !hasRealDisplayName(data.names[idx], data.nip05s[idx]);
-      const rawLabel = formatDisplayName(data.names[idx], data.pubKeys[idx], data.nip05s[idx]);
-      const label = truncateCodePoints(rawLabel, 22);
-      const labelFont = isPlaceholder ? PLACEHOLDER_LABEL_FONT : REGULAR_LABEL_FONT;
-      const widthKey = isPlaceholder ? `i:${label}` : label;
-      let textW = this.labelWidthCache.get(widthKey);
-      if (textW === undefined) {
-        ctx.font = labelFont;
-        textW = ctx.measureText(label).width;
-        if (this.labelWidthCache.size > 1024) this.labelWidthCache.clear();
-        this.labelWidthCache.set(widthKey, textW);
-      }
-
-      const drawnR = avatarDrawnRadius.get(idx) ?? 0;
-      const pic = data.pictures[idx];
-      // Show explicit relation badge (↔ mutual, → one-way following, ← one-way follower) on spotlight neighbor pills
-      const rel =
-        this.spotlightIndex >= 0 && idx !== this.spotlightIndex
-          ? this.spotlightNeighborDir.get(idx)
-          : undefined;
-      const relGlyph = rel === 1 ? "↔" : rel === 2 ? "→" : rel === 3 ? "←" : liveOverlay?.glyph || "";
-      const relColor =
-        rel === 1
-          ? EDGE_MUTUAL_CSS
-          : rel === 2
-            ? EDGE_OUTGOING_CSS
-            : rel === 3
-              ? EDGE_INCOMING_CSS
-              : liveOverlay?.css || "";
-      const relSpace = relGlyph ? 14 : 0;
-
-      // Show a crisp small circular avatar inside the name pill unless a round avatar is already drawn beside it.
-      // Lock mini-avatar + anchor radius while hovered so hovering never changes pill width or jumps it under the cursor.
-      const showMiniAvatar = pinnedMeta
-        ? pinnedMeta.showMiniAvatar
-        : this.showAvatars && (Boolean(pic) || Boolean(liveOverlay)) && drawnR < 5.5;
-      const miniImg = showMiniAvatar && pic ? this.avatarCache.getOrLoad(pic, priority ? 880 : 220) : null;
-
-      const anchorR = pinnedMeta ? pinnedMeta.anchorR : drawnR > 0 ? drawnR : this.screenR[idx];
-      const isLabelHoveredNow =
-        idx === this.hoveredIndex ||
-        idx === this.hoveredLabelIndex ||
-        idx === this.externalHoverIndex;
-      const hoverIndicator = isLabelHoveredNow ? getNodeDistanceIndicator(idx) : { kind: "none" as const };
-      const hoverIndicatorW = measureDistanceIndicator(hoverIndicator);
-      const hoverIndicatorSpace = hoverIndicatorW > 0 ? 5 + hoverIndicatorW : 0;
-      const boxH = showMiniAvatar ? 22 : 19;
-      const pillRadius = boxH * 0.5;
-      const padLeft = (showMiniAvatar ? 23 : 7) + relSpace;
-      const padRight = 8;
-      const boxW = padLeft + textW + hoverIndicatorSpace + padRight;
-
-      const overlapsPlaced = (cx: number, cy: number): boolean => {
-        for (let i = 0; i < placed.length; i++) {
-          const [px, py, pw, ph] = placed[i];
-          if (cx < px + pw + 4 && cx + boxW + 4 > px && cy < py + ph + 3 && cy + boxH + 3 > py) {
-            return true;
-          }
+      const tryDrawLabel = (
+        idx: number,
+        priority: boolean,
+        liveOverlay?: {
+          alpha: number;
+          css: string;
+          glyph: string;
+          eventContext?: LiveLabelEventRef;
+        },
+        pinnedMeta?: {
+          side: 0 | 1 | 2 | 3;
+          anchorR: number;
+          showMiniAvatar: boolean;
+        },
+        deferPaint = false,
+        repOpts?: {
+          tryAllSides?: boolean;
+          clusterAccent?: boolean;
+          dimmed?: boolean;
         }
-        return false;
-      };
-
-      const minY = !priority && !liveOverlay ? 62 : 8;
-      const clampX = (v: number) => Math.max(8, Math.min(this.width - boxW - 8, v));
-      const clampY = (v: number) => Math.max(minY, Math.min(this.height - boxH - 8, v));
-
-      const rightX = clampX(sx + anchorR + 5);
-      const midY = clampY(sy - boxH * 0.5);
-      const sidePositions: [number, number][] = [
-        [rightX, midY],
-        [clampX(sx - anchorR - 5 - boxW), midY],
-        [clampX(sx - boxW * 0.5), clampY(sy - anchorR - boxH - 5)],
-        [clampX(sx - boxW * 0.5), clampY(sy + anchorR + 5)],
-      ];
-      let chosenSide: 0 | 1 | 2 | 3 = 0;
-      let boxX = rightX;
-      let boxY = midY;
-
-      if (pinnedMeta) {
-        chosenSide = pinnedMeta.side;
-        [boxX, boxY] = sidePositions[chosenSide];
-      } else if (!priority) {
-        const preferRight = sx + anchorR + 5 + boxW <= this.width - 8;
-        const candidateSides: (0 | 1 | 2 | 3)[] =
-          liveOverlay || repOpts?.tryAllSides
-            ? preferRight
-              ? [0, 1, 2, 3]
-              : [1, 0, 2, 3]
-            : [preferRight ? 0 : 1];
-        let found = false;
-        for (let c = 0; c < candidateSides.length; c++) {
-          const s = candidateSides[c];
-          const [cx, cy] = sidePositions[s];
-          if (!overlapsPlaced(cx, cy)) {
-            boxX = cx;
-            boxY = cy;
-            chosenSide = s;
-            found = true;
-            break;
-          }
+      ): boolean => {
+        if (idx < 0 || idx >= N || drawnLabelIndices.has(idx)) return false;
+        const sz = this.screenZ[idx];
+        if (sz < -1 || sz > 1) return false;
+        const sx = this.screenX[idx];
+        const sy = this.screenY[idx];
+        if (pinnedMeta) {
+          if (sx < -80 || sx > this.width + 80 || sy < -40 || sy > this.height + 40) return false;
+        } else if (sx < 16 || sx > this.width - 16 || sy < 16 || sy > this.height - 16) {
+          return false;
         }
-        if (!found) return false;
-      } else if (sx + anchorR + 5 + boxW > this.width - 8) {
-        chosenSide = 1;
-        [boxX, boxY] = sidePositions[1];
-      }
 
-      const ly = boxY + boxH * 0.5;
-      placed.push([boxX, boxY, boxW, boxH]);
-      drawnLabelIndices.add(idx);
-      const boxEntry = {
-        x: boxX,
-        y: boxY,
-        w: boxW,
-        h: boxH,
-        idx,
-        side: chosenSide,
-        anchorR,
-        showMiniAvatar,
-        liveOverlay: liveOverlay
-          ? {
-              css: liveOverlay.css,
-              glyph: liveOverlay.glyph,
-              eventContext: liveOverlay.eventContext,
-            }
-          : undefined,
-      };
+        const isPlaceholder = !hasRealDisplayName(data.names[idx], data.nip05s[idx]);
+        const rawLabel = formatDisplayName(data.names[idx], data.pubKeys[idx], data.nip05s[idx]);
+        const label = truncateCodePoints(rawLabel, 22);
+        const labelFont = isPlaceholder ? PLACEHOLDER_LABEL_FONT : REGULAR_LABEL_FONT;
+        const widthKey = isPlaceholder ? `i:${label}` : label;
+        let textW = this.labelWidthCache.get(widthKey);
+        if (textW === undefined) {
+          ctx.font = labelFont;
+          textW = ctx.measureText(label).width;
+          if (this.labelWidthCache.size > 1024) this.labelWidthCache.clear();
+          this.labelWidthCache.set(widthKey, textW);
+        }
 
-      const paintLabel = () => {
-        this.drawnLabelBoxes.push(boxEntry);
-        const isLabelHovered =
+        const drawnR = avatarDrawnRadius.get(idx) ?? 0;
+        const pic = data.pictures[idx];
+        // Show explicit relation badge (↔ mutual, → one-way following, ← one-way follower) on spotlight neighbor pills
+        const rel =
+          this.spotlightIndex >= 0 && idx !== this.spotlightIndex
+            ? this.spotlightNeighborDir.get(idx)
+            : undefined;
+        const relGlyph = rel === 1 ? "↔" : rel === 2 ? "→" : rel === 3 ? "←" : liveOverlay?.glyph || "";
+        const relColor =
+          rel === 1
+            ? EDGE_MUTUAL_CSS
+            : rel === 2
+              ? EDGE_OUTGOING_CSS
+              : rel === 3
+                ? EDGE_INCOMING_CSS
+                : liveOverlay?.css || "";
+        const relSpace = relGlyph ? 14 : 0;
+
+        // Show a crisp small circular avatar inside the name pill unless a round avatar is already drawn beside it.
+        // Lock mini-avatar + anchor radius while hovered so hovering never changes pill width or jumps it under the cursor.
+        const showMiniAvatar = pinnedMeta
+          ? pinnedMeta.showMiniAvatar
+          : this.showAvatars && (Boolean(pic) || Boolean(liveOverlay)) && drawnR < 5.5;
+        const miniImg = showMiniAvatar && pic ? this.avatarCache.getOrLoad(pic, priority ? 880 : 220) : null;
+
+        const anchorR = pinnedMeta ? pinnedMeta.anchorR : drawnR > 0 ? drawnR : this.screenR[idx];
+        const isLabelHoveredNow =
           idx === this.hoveredIndex ||
           idx === this.hoveredLabelIndex ||
           idx === this.externalHoverIndex;
-        const isSelectedPill = idx === this.selectedIndex && this.spotlightIndex === -1;
-        const accentColor = relColor || this.nodeColorCss(idx);
+        const hoverIndicator = isLabelHoveredNow ? getNodeDistanceIndicator(idx) : { kind: "none" as const };
+        const hoverIndicatorW = measureDistanceIndicator(hoverIndicator);
+        const hoverIndicatorSpace = hoverIndicatorW > 0 ? 5 + hoverIndicatorW : 0;
+        const boxH = showMiniAvatar ? 22 : 19;
+        const pillRadius = boxH * 0.5;
+        const padLeft = (showMiniAvatar ? 23 : 7) + relSpace;
+        const padRight = 8;
+        const boxW = padLeft + textW + hoverIndicatorSpace + padRight;
 
-        ctx.save();
-        if (liveOverlay && !isLabelHovered) {
-          ctx.globalAlpha = Math.max(0.08, liveOverlay.alpha * 0.94);
+        const overlapsPlaced = (cx: number, cy: number): boolean => {
+          for (let i = 0; i < placed.length; i++) {
+            const [px, py, pw, ph] = placed[i];
+            if (cx < px + pw + 4 && cx + boxW + 4 > px && cy < py + ph + 3 && cy + boxH + 3 > py) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const minY = !priority && !liveOverlay ? 62 : 8;
+        const clampX = (v: number) => Math.max(8, Math.min(this.width - boxW - 8, v));
+        const clampY = (v: number) => Math.max(minY, Math.min(this.height - boxH - 8, v));
+
+        const rightX = clampX(sx + anchorR + 5);
+        const midY = clampY(sy - boxH * 0.5);
+        const sidePositions: [number, number][] = [
+          [rightX, midY],
+          [clampX(sx - anchorR - 5 - boxW), midY],
+          [clampX(sx - boxW * 0.5), clampY(sy - anchorR - boxH - 5)],
+          [clampX(sx - boxW * 0.5), clampY(sy + anchorR + 5)],
+        ];
+        let chosenSide: 0 | 1 | 2 | 3 = 0;
+        let boxX = rightX;
+        let boxY = midY;
+
+        if (pinnedMeta) {
+          chosenSide = pinnedMeta.side;
+          [boxX, boxY] = sidePositions[chosenSide];
+        } else if (!priority) {
+          const preferRight = sx + anchorR + 5 + boxW <= this.width - 8;
+          const candidateSides: (0 | 1 | 2 | 3)[] =
+            liveOverlay || repOpts?.tryAllSides
+              ? preferRight
+                ? [0, 1, 2, 3]
+                : [1, 0, 2, 3]
+              : [preferRight ? 0 : 1];
+          let found = false;
+          for (let c = 0; c < candidateSides.length; c++) {
+            const s = candidateSides[c];
+            const [cx, cy] = sidePositions[s];
+            if (!overlapsPlaced(cx, cy)) {
+              boxX = cx;
+              boxY = cy;
+              chosenSide = s;
+              found = true;
+              break;
+            }
+          }
+          if (!found) return false;
+        } else if (sx + anchorR + 5 + boxW > this.width - 8) {
+          chosenSide = 1;
+          [boxX, boxY] = sidePositions[1];
         }
 
-        ctx.fillStyle = isLabelHovered
-          ? "rgba(24, 34, 64, 0.96)"
-          : isSelectedPill
-            ? "rgba(18, 26, 50, 0.95)"
-            : priority
-              ? "rgba(13, 18, 34, 0.90)"
-              : liveOverlay
-                ? "rgba(10, 15, 29, 0.86)"
-                : "rgba(10, 14, 26, 0.78)";
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
-        ctx.fill();
+        const ly = boxY + boxH * 0.5;
+        placed.push([boxX, boxY, boxW, boxH]);
+        drawnLabelIndices.add(idx);
+        const boxEntry = {
+          x: boxX,
+          y: boxY,
+          w: boxW,
+          h: boxH,
+          idx,
+          side: chosenSide,
+          anchorR,
+          showMiniAvatar,
+          liveOverlay: liveOverlay
+            ? {
+                css: liveOverlay.css,
+                glyph: liveOverlay.glyph,
+                eventContext: liveOverlay.eventContext,
+              }
+            : undefined,
+        };
 
-        if (isLabelHovered || isSelectedPill) {
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-        } else if (priority || relColor) {
-          ctx.strokeStyle = accentColor;
-          ctx.lineWidth = rel === 1 ? 1.25 : 1.05;
-          ctx.stroke();
-        } else if (repOpts?.clusterAccent && this.colorMode === "clusters") {
-          const [cr, cg, cb] = colorForClusterRgb(this.clusterIds[idx] ?? 0);
-          ctx.strokeStyle = `rgba(${Math.round(cr * 255)}, ${Math.round(cg * 255)}, ${Math.round(cb * 255)}, 0.48)`;
-          ctx.lineWidth = 0.9;
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = isPlaceholder ? "rgba(148, 163, 184, 0.16)" : "rgba(148, 163, 184, 0.24)";
-          ctx.lineWidth = 0.85;
-          ctx.stroke();
-        }
+        const paintLabel = () => {
+          this.drawnLabelBoxes.push(boxEntry);
+          const isLabelHovered =
+            idx === this.hoveredIndex ||
+            idx === this.hoveredLabelIndex ||
+            idx === this.externalHoverIndex;
+          const isSelectedPill = idx === this.selectedIndex && this.spotlightIndex === -1;
+          const accentColor = relColor || this.nodeColorCss(idx);
 
-        if (showMiniAvatar) {
-          const avR = 7.5;
-          const avX = boxX + 11;
-          const avY = ly;
-          const drawMiniRing =
-            idx === data.rootIndex &&
-            this.colorMode === "clusters" &&
-            this.clusterCount > 1 &&
-            !isLabelHovered &&
-            !relColor;
-          if (miniImg) {
-            const isBakedMini =
-              typeof HTMLCanvasElement !== "undefined" && miniImg instanceof HTMLCanvasElement;
-            if (isBakedMini) {
-              ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+          ctx.save();
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          if (liveOverlay && !isLabelHovered) {
+            ctx.globalAlpha = Math.max(0.08, liveOverlay.alpha * 0.94);
+          } else if (repOpts?.dimmed && !isLabelHovered) {
+            ctx.globalAlpha = SPOTLIGHT_DIM.labelAlphaScale;
+          }
+
+          ctx.fillStyle = isLabelHovered
+            ? "rgba(24, 34, 64, 0.96)"
+            : isSelectedPill
+              ? "rgba(18, 26, 50, 0.95)"
+              : priority
+                ? "rgba(13, 18, 34, 0.90)"
+                : liveOverlay
+                  ? "rgba(10, 15, 29, 0.86)"
+                  : "rgba(10, 14, 26, 0.78)";
+          ctx.beginPath();
+          ctx.roundRect(boxX, boxY, boxW, boxH, pillRadius);
+          ctx.fill();
+
+          if (isLabelHovered || isSelectedPill) {
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          } else if (priority || relColor) {
+            ctx.strokeStyle = accentColor;
+            ctx.lineWidth = rel === 1 ? 1.25 : 1.05;
+            ctx.stroke();
+          } else if (repOpts?.clusterAccent && this.colorMode === "clusters") {
+            const [cr, cg, cb] = colorForClusterRgb(this.clusterIds[idx] ?? 0);
+            ctx.strokeStyle = `rgba(${Math.round(cr * 255)}, ${Math.round(cg * 255)}, ${Math.round(cb * 255)}, 0.48)`;
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+          } else {
+            ctx.strokeStyle = isPlaceholder ? "rgba(148, 163, 184, 0.16)" : "rgba(148, 163, 184, 0.24)";
+            ctx.lineWidth = 0.85;
+            ctx.stroke();
+          }
+
+          if (showMiniAvatar) {
+            const avR = 7.5;
+            const avX = boxX + 11;
+            const avY = ly;
+            const drawMiniRing =
+              idx === data.rootIndex &&
+              this.colorMode === "clusters" &&
+              this.clusterCount > 1 &&
+              !isLabelHovered &&
+              !relColor;
+            if (miniImg) {
+              const isBakedMini =
+                typeof HTMLCanvasElement !== "undefined" && miniImg instanceof HTMLCanvasElement;
+              if (isBakedMini) {
+                ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+              } else {
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+                ctx.clip();
+                ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+                ctx.restore();
+              }
+              if (drawMiniRing) {
+                this.drawRootCommunityRing(ctx, avX, avY, avR, 1.5);
+              } else {
+                ctx.beginPath();
+                ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+                ctx.strokeStyle = isLabelHovered ? "#ffffff" : accentColor;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+              }
             } else {
-              ctx.save();
+              // Crisp colored circular monogram badge when user has no profile photo (or while decoding)
+              ctx.fillStyle = this.nodeColorCss(idx);
               ctx.beginPath();
               ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-              ctx.clip();
-              ctx.drawImage(miniImg, avX - avR, avY - avR, avR * 2, avR * 2);
+              ctx.fill();
+              if (drawMiniRing) {
+                this.drawRootCommunityRing(ctx, avX, avY, avR, 1.5);
+              } else {
+                ctx.strokeStyle = isLabelHovered ? "#ffffff" : accentColor;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+              }
+              const initial = (Array.from(label.trim())[0] || "?").toUpperCase();
+              ctx.save();
+              ctx.font = "700 9.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillStyle = "#090b13";
+              ctx.fillText(initial, avX, avY + 0.5);
               ctx.restore();
             }
-            if (drawMiniRing) {
-              this.drawRootCommunityRing(ctx, avX, avY, avR, 1.5);
-            } else {
-              ctx.beginPath();
-              ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-              ctx.strokeStyle = isLabelHovered ? "#ffffff" : accentColor;
-              ctx.lineWidth = 1;
-              ctx.stroke();
-            }
-          } else {
-            // Crisp colored circular monogram badge when user has no profile photo (or while decoding)
-            ctx.fillStyle = this.nodeColorCss(idx);
-            ctx.beginPath();
-            ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-            ctx.fill();
-            if (drawMiniRing) {
-              this.drawRootCommunityRing(ctx, avX, avY, avR, 1.5);
-            } else {
-              ctx.strokeStyle = isLabelHovered ? "#ffffff" : accentColor;
-              ctx.lineWidth = 1;
-              ctx.stroke();
-            }
-            const initial = (Array.from(label.trim())[0] || "?").toUpperCase();
-            ctx.save();
-            ctx.font = "700 9.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillStyle = "#090b13";
-            ctx.fillText(initial, avX, avY + 0.5);
-            ctx.restore();
           }
-        }
 
-        if (relGlyph) {
-          ctx.font = REGULAR_LABEL_FONT;
-          ctx.fillStyle = relColor;
-          ctx.fillText(relGlyph, boxX + (showMiniAvatar ? 22 : 7), ly + 0.5);
-        }
+          if (relGlyph) {
+            ctx.font = REGULAR_LABEL_FONT;
+            ctx.fillStyle = relColor;
+            ctx.fillText(relGlyph, boxX + (showMiniAvatar ? 22 : 7), ly + 0.5);
+          }
 
-        ctx.font = labelFont;
-        ctx.fillStyle = isPlaceholder
-          ? isLabelHovered || priority
-            ? "rgba(210, 222, 240, 0.88)"
-            : "rgba(154, 170, 196, 0.72)"
-          : isLabelHovered || priority
-            ? "#ffffff"
-            : "rgba(235, 242, 255, 0.92)";
-        ctx.fillText(label, boxX + padLeft, ly + 0.5);
-        if (hoverIndicator.kind !== "none") {
-          drawDistanceIndicator(boxX + padLeft + textW + 5, ly, hoverIndicator);
+          ctx.font = labelFont;
+          ctx.fillStyle = isPlaceholder
+            ? isLabelHovered || priority
+              ? "rgba(210, 222, 240, 0.88)"
+              : "rgba(154, 170, 196, 0.72)"
+            : isLabelHovered || priority
+              ? "#ffffff"
+              : "rgba(235, 242, 255, 0.92)";
+          ctx.fillText(label, boxX + padLeft, ly + 0.5);
+          if (hoverIndicator.kind !== "none") {
+            drawDistanceIndicator(boxX + padLeft + textW + 5, ly, hoverIndicator);
+          }
+          ctx.restore();
+        };
+
+        if (deferPaint) {
+          deferredHoveredPaint = paintLabel;
+        } else if (repOpts?.dimmed) {
+          // Paint dimmed background landmark labels immediately behind spotlight links
+          paintLabel();
+        } else {
+          foregroundLabelPaints.push(paintLabel);
         }
-        ctx.restore();
+        return true;
       };
 
-      if (deferPaint) {
-        deferredHoveredPaint = paintLabel;
-      } else {
-        paintLabel();
-      }
-      return true;
-    };
-
-    // Reserve any hovered visible label FIRST at its exact pinned anchor so no overlap, layout shift,
-    // or incoming live event can ever displace or fade it out while the cursor stays on it; paint it on top last.
-    if (this.hoveredLabelIndex >= 0 && this.pinnedLabelMeta?.idx === this.hoveredLabelIndex) {
-      const liveHover = liveActors.get(this.hoveredLabelIndex);
-      const pinnedOverlay = liveHover
-        ? {
-            alpha: 1.0,
-            css: liveHover.css,
-            glyph: liveHover.glyph,
-            eventContext: liveHover.eventContext ?? this.pinnedLabelMeta.liveOverlay?.eventContext,
-          }
-        : this.pinnedLabelMeta.liveOverlay
-          ? { alpha: 1.0, ...this.pinnedLabelMeta.liveOverlay }
-          : undefined;
-      tryDrawLabel(
-        this.hoveredLabelIndex,
-        true,
-        pinnedOverlay,
-        {
-          side: this.pinnedLabelMeta.side,
-          anchorR: this.pinnedLabelMeta.anchorR,
-          showMiniAvatar: this.pinnedLabelMeta.showMiniAvatar,
-        },
-        true
-      );
-    }
-
-    if (this.externalHoverIndex >= 0) {
-      tryDrawLabel(this.externalHoverIndex, true);
-    }
-    if (this.spotlightIndex >= 0) {
-      tryDrawLabel(this.spotlightIndex, true);
-    } else if (this.selectedIndex >= 0) {
-      tryDrawLabel(this.selectedIndex, true);
-    }
-    if (
-      data.rootIndex !== this.spotlightIndex &&
-      data.rootIndex !== this.selectedIndex &&
-      (this.spotlightIndex === -1 || this.spotlightNeighbors.has(data.rootIndex))
-    ) {
-      tryDrawLabel(data.rootIndex, true);
-    }
-
-    const maxAmbient = this.width < 640 ? 14 : 26;
-    if (this.spotlightIndex >= 0) {
-      // Prioritize labels for direct neighbors of the clicked node
-      const nbList = Array.from(this.spotlightNeighbors);
-      nbList.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
-      for (let i = 0; i < nbList.length && placed.length < maxAmbient; i++) {
-        const idx = nbList[i];
-        if (idx === this.spotlightIndex || idx === data.rootIndex) continue;
-        tryDrawLabel(idx, false);
-      }
-    } else {
-      let repCursor = 0;
-      let hubCursor = 0;
-      let orderedReps: number[] = this.clusterRepIndices;
-      let orderedPrimaryEnd = Math.min(this.primaryClusterRepCount, this.clusterRepIndices.length);
-
-      if (this.showClusterLabels) {
-        // 1. Prioritize communities nearest to the camera (in 3D) or viewport center (in 2D),
-        // keeping primary top users ahead of secondary reps while capping only visible on-screen pills.
+      const computeOrderedClusterReps = (): { orderedReps: number[]; orderedPrimaryEnd: number } => {
         const rawPrimaryEnd = Math.min(this.primaryClusterRepCount, this.clusterRepIndices.length);
         const pos = this.positions;
         const hasPos = pos.length >= N * 3;
@@ -6232,70 +6157,147 @@ export class NetworkGraphRenderer {
 
         const nearestPrimaries = rankRangeByProximity(0, rawPrimaryEnd);
         const nearestSecondaries = rankRangeByProximity(rawPrimaryEnd, this.clusterRepIndices.length);
-        orderedPrimaryEnd = nearestPrimaries.length;
-        orderedReps =
-          nearestSecondaries.length > 0
-            ? nearestPrimaries.concat(nearestSecondaries)
-            : nearestPrimaries;
+        return {
+          orderedPrimaryEnd: nearestPrimaries.length,
+          orderedReps:
+            nearestSecondaries.length > 0
+              ? nearestPrimaries.concat(nearestSecondaries)
+              : nearestPrimaries,
+        };
+      };
 
-        const coreReps = this.width < 640 ? 8 : 14;
-        let repsPlaced = 0;
-        for (; repCursor < orderedPrimaryEnd && repsPlaced < coreReps; repCursor++) {
-          const idx = orderedReps[repCursor];
-          if (
+      // Reserve any hovered visible label FIRST at its exact pinned anchor so no overlap, layout shift,
+      // or incoming live event can ever displace or fade it out while the cursor stays on it; paint it on top last.
+      if (this.hoveredLabelIndex >= 0 && this.pinnedLabelMeta?.idx === this.hoveredLabelIndex) {
+        const liveHover = liveActors.get(this.hoveredLabelIndex);
+        const pinnedOverlay = liveHover
+          ? {
+              alpha: 1.0,
+              css: liveHover.css,
+              glyph: liveHover.glyph,
+              eventContext: liveHover.eventContext ?? this.pinnedLabelMeta.liveOverlay?.eventContext,
+            }
+          : this.pinnedLabelMeta.liveOverlay
+            ? { alpha: 1.0, ...this.pinnedLabelMeta.liveOverlay }
+            : undefined;
+        tryDrawLabel(
+          this.hoveredLabelIndex,
+          true,
+          pinnedOverlay,
+          {
+            side: this.pinnedLabelMeta.side,
+            anchorR: this.pinnedLabelMeta.anchorR,
+            showMiniAvatar: this.pinnedLabelMeta.showMiniAvatar,
+          },
+          true
+        );
+      }
+
+      if (this.externalHoverIndex >= 0) {
+        tryDrawLabel(this.externalHoverIndex, true);
+      }
+      if (this.spotlightIndex >= 0) {
+        tryDrawLabel(this.spotlightIndex, true);
+      } else if (this.selectedIndex >= 0) {
+        tryDrawLabel(this.selectedIndex, true);
+      }
+      if (
+        data.rootIndex !== this.spotlightIndex &&
+        data.rootIndex !== this.selectedIndex &&
+        (this.spotlightIndex === -1 || this.spotlightNeighbors.has(data.rootIndex))
+      ) {
+        tryDrawLabel(data.rootIndex, true);
+      }
+
+      const maxAmbient = this.width < 640 ? 14 : 26;
+      if (this.spotlightIndex >= 0) {
+        // Prioritize foreground labels for direct neighbors of the spotlighted node
+        const nbList = Array.from(this.spotlightNeighbors);
+        nbList.sort((a, b) => data.followerCounts[b] - data.followerCounts[a]);
+        for (let i = 0; i < nbList.length && placed.length < maxAmbient; i++) {
+          const idx = nbList[i];
+          if (idx === this.spotlightIndex || idx === data.rootIndex) continue;
+          tryDrawLabel(idx, false);
+        }
+
+        // Keep root & community landmarks softly dimmed behind spotlight links in non-overlapping slots
+        if (data.rootIndex !== this.spotlightIndex && !drawnLabelIndices.has(data.rootIndex)) {
+          tryDrawLabel(data.rootIndex, false, undefined, undefined, false, {
+            tryAllSides: true,
+            dimmed: true,
+          });
+        }
+        if (this.showClusterLabels && placed.length < maxAmbient) {
+          const { orderedReps } = computeOrderedClusterReps();
+          for (let i = 0; i < orderedReps.length && placed.length < maxAmbient; i++) {
+            const idx = orderedReps[i];
+            if (drawnLabelIndices.has(idx)) continue;
             tryDrawLabel(idx, false, undefined, undefined, false, {
               tryAllSides: true,
               clusterAccent: true,
-            })
-          ) {
-            repsPlaced++;
+              dimmed: true,
+            });
+          }
+          for (let i = 0; i < this.topLabelIndices.length && placed.length < maxAmbient; i++) {
+            const idx = this.topLabelIndices[i];
+            if (idx === data.rootIndex || drawnLabelIndices.has(idx)) continue;
+            tryDrawLabel(idx, false, undefined, undefined, false, { dimmed: true });
           }
         }
+      } else {
+        let repCursor = 0;
+        let hubCursor = 0;
+        let orderedReps: number[] = this.clusterRepIndices;
+        let orderedPrimaryEnd = Math.min(this.primaryClusterRepCount, this.clusterRepIndices.length);
 
-        // Fill core landmarks from global hubs if clusters aren't ready yet
-        const coreHubs = this.width < 640 ? 6 : 10;
-        let hubsPlaced = repsPlaced;
-        for (; hubCursor < this.topLabelIndices.length && hubsPlaced < coreHubs; hubCursor++) {
-          const idx = this.topLabelIndices[hubCursor];
-          if (idx === data.rootIndex) continue;
-          if (tryDrawLabel(idx, false)) hubsPlaced++;
-        }
-      }
+        if (this.showClusterLabels) {
+          // 1. Prioritize communities nearest to the camera (in 3D) or viewport center (in 2D),
+          // keeping primary top users ahead of secondary reps while capping only visible on-screen pills.
+          const ranked = computeOrderedClusterReps();
+          orderedReps = ranked.orderedReps;
+          orderedPrimaryEnd = ranked.orderedPrimaryEnd;
 
-      // 2. Draw live event pills (both targeted source/destination AND non-targeted twinklers), sticky in slots until faded
-      for (const existingId of Array.from(this.activeLivePillIds)) {
-        if (!liveActors.has(existingId) && existingId !== this.hoveredLabelIndex) {
-          this.activeLivePillIds.delete(existingId);
-        }
-      }
-      if (liveActors.size > 0) {
-        const maxLivePills = this.width < 640 ? 4 : 8;
-        let drawnLive =
-          this.hoveredLabelIndex >= 0 && this.activeLivePillIds.has(this.hoveredLabelIndex) ? 1 : 0;
-
-        for (const id of this.activeLivePillIds) {
-          if (drawnLive >= maxLivePills) break;
-          if (id === this.hoveredLabelIndex) continue;
-          const la = liveActors.get(id);
-          if (
-            la &&
-            tryDrawLabel(la.idx, false, {
-              alpha: la.alpha,
-              css: la.css,
-              glyph: la.glyph,
-              eventContext: la.eventContext,
-            })
-          ) {
-            drawnLive++;
-          }
-        }
-
-        if (drawnLive < maxLivePills) {
-          const liveRanked = Array.from(liveActors.values()).sort((a, b) => b.startMs - a.startMs);
-          for (let i = 0; i < liveRanked.length && drawnLive < maxLivePills; i++) {
-            const la = liveRanked[i];
-            if (this.activeLivePillIds.has(la.idx)) continue;
+          const coreReps = this.width < 640 ? 8 : 14;
+          let repsPlaced = 0;
+          for (; repCursor < orderedPrimaryEnd && repsPlaced < coreReps; repCursor++) {
+            const idx = orderedReps[repCursor];
             if (
+              tryDrawLabel(idx, false, undefined, undefined, false, {
+                tryAllSides: true,
+                clusterAccent: true,
+              })
+            ) {
+              repsPlaced++;
+            }
+          }
+
+          // Fill core landmarks from global hubs if clusters aren't ready yet
+          const coreHubs = this.width < 640 ? 6 : 10;
+          let hubsPlaced = repsPlaced;
+          for (; hubCursor < this.topLabelIndices.length && hubsPlaced < coreHubs; hubCursor++) {
+            const idx = this.topLabelIndices[hubCursor];
+            if (idx === data.rootIndex) continue;
+            if (tryDrawLabel(idx, false)) hubsPlaced++;
+          }
+        }
+
+        // 2. Draw live event pills (both targeted source/destination AND non-targeted twinklers), sticky in slots until faded
+        for (const existingId of Array.from(this.activeLivePillIds)) {
+          if (!liveActors.has(existingId) && existingId !== this.hoveredLabelIndex) {
+            this.activeLivePillIds.delete(existingId);
+          }
+        }
+        if (liveActors.size > 0) {
+          const maxLivePills = this.width < 640 ? 4 : 8;
+          let drawnLive =
+            this.hoveredLabelIndex >= 0 && this.activeLivePillIds.has(this.hoveredLabelIndex) ? 1 : 0;
+
+          for (const id of this.activeLivePillIds) {
+            if (drawnLive >= maxLivePills) break;
+            if (id === this.hoveredLabelIndex) continue;
+            const la = liveActors.get(id);
+            if (
+              la &&
               tryDrawLabel(la.idx, false, {
                 alpha: la.alpha,
                 css: la.css,
@@ -6303,30 +6305,128 @@ export class NetworkGraphRenderer {
                 eventContext: la.eventContext,
               })
             ) {
-              this.activeLivePillIds.add(la.idx);
               drawnLive++;
             }
           }
-        }
-      }
 
-      // 3. Fill remaining visible slots with further nearest on-screen community reps then global hubs
-      if (this.showClusterLabels) {
-        for (; repCursor < orderedReps.length && placed.length < maxAmbient; repCursor++) {
-          const idx = orderedReps[repCursor];
-          tryDrawLabel(idx, false, undefined, undefined, false, {
-            tryAllSides: true,
-            clusterAccent: true,
-          });
+          if (drawnLive < maxLivePills) {
+            const liveRanked = Array.from(liveActors.values()).sort((a, b) => b.startMs - a.startMs);
+            for (let i = 0; i < liveRanked.length && drawnLive < maxLivePills; i++) {
+              const la = liveRanked[i];
+              if (this.activeLivePillIds.has(la.idx)) continue;
+              if (
+                tryDrawLabel(la.idx, false, {
+                  alpha: la.alpha,
+                  css: la.css,
+                  glyph: la.glyph,
+                  eventContext: la.eventContext,
+                })
+              ) {
+                this.activeLivePillIds.add(la.idx);
+                drawnLive++;
+              }
+            }
+          }
         }
-        for (; hubCursor < this.topLabelIndices.length && placed.length < maxAmbient; hubCursor++) {
-          const idx = this.topLabelIndices[hubCursor];
-          if (idx === data.rootIndex) continue;
-          tryDrawLabel(idx, false);
+
+        // 3. Fill remaining visible slots with further nearest on-screen community reps then global hubs
+        if (this.showClusterLabels) {
+          for (; repCursor < orderedReps.length && placed.length < maxAmbient; repCursor++) {
+            const idx = orderedReps[repCursor];
+            tryDrawLabel(idx, false, undefined, undefined, false, {
+              tryAllSides: true,
+              clusterAccent: true,
+            });
+          }
+          for (; hubCursor < this.topLabelIndices.length && placed.length < maxAmbient; hubCursor++) {
+            const idx = this.topLabelIndices[hubCursor];
+            if (idx === data.rootIndex) continue;
+            tryDrawLabel(idx, false);
+          }
         }
       }
     }
 
+    // 2. Draw crisp spotlight directed links & arrowheads ON TOP of dimmed background avatars & labels
+    drawSpotlightLinks();
+
+    // 3. Draw foreground circular avatars (spotlighted user, spotlight neighbors, hovered, or all normal avatars)
+    if (foregroundAvatars.length > 0) {
+      paintAvatars(foregroundAvatars);
+    }
+
+    // 4. Calm single-node selection & hover rings (no spiderweb flash, no dimming!)
+    if (this.selectedIndex >= 0 && this.selectedIndex < N && this.spotlightIndex === -1) {
+      const si = this.selectedIndex;
+      const sz = this.screenZ[si];
+      if (sz >= -1 && sz <= 1) {
+        const sx = this.screenX[si];
+        const sy = this.screenY[si];
+        const r = Math.max(avatarDrawnRadius.get(si) ?? this.screenR[si], 7);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 7.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+        ctx.lineWidth = 3.0;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (this.hoveredIndex >= 0 && this.hoveredIndex < N && this.hoveredIndex !== this.selectedIndex) {
+      const hi = this.hoveredIndex;
+      const sz = this.screenZ[hi];
+      if (sz >= -1 && sz <= 1) {
+        const sx = this.screenX[hi];
+        const sy = this.screenY[hi];
+        const r = Math.max(avatarDrawnRadius.get(hi) ?? this.screenR[hi], 6);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.82)";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (this.externalHoverIndex >= 0 && this.externalHoverIndex < N) {
+      const ei = this.externalHoverIndex;
+      const sz = this.screenZ[ei];
+      if (sz >= -1 && sz <= 1) {
+        const sx = this.screenX[ei];
+        const sy = this.screenY[ei];
+        const r = Math.max(avatarDrawnRadius.get(ei) ?? this.screenR[ei], 7);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 7.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(167, 139, 250, 0.55)";
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.96)";
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (!this.showLabels) {
+      this.avatarCache.endFrame();
+      ctx.restore();
+      return;
+    }
+
+    // 5. Paint foreground node labels & hovered pill on top of spotlight links and avatars
+    for (let i = 0; i < foregroundLabelPaints.length; i++) {
+      foregroundLabelPaints[i]();
+    }
     const paintHovered = deferredHoveredPaint as (() => void) | null;
     if (paintHovered) {
       paintHovered();

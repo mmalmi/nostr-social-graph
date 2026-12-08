@@ -27,7 +27,11 @@ import {
   SOCIAL_LIVE_KINDS,
 } from "../examples/src/utils/liveActivityStream";
 import { CompactSocialGraph, DEFAULT_OVERMUTE_THRESHOLD } from "../examples/src/worker/compactGraph";
-import { computeVoidReturnDirection, type CameraBasis3D } from "../examples/src/graph/webglRenderer";
+import {
+  SPOTLIGHT_DIM,
+  computeVoidReturnDirection,
+  type CameraBasis3D,
+} from "../examples/src/graph/webglRenderer";
 import { FastProfileStore } from "../examples/src/worker/profileIndex";
 import { SocialGraph } from "../src/SocialGraph";
 import fs from "node:fs";
@@ -1026,5 +1030,38 @@ describe("@npub and @nprofile mention support (graph.iris.to)", () => {
     if (parsedAccount.kind === "account") {
       expect(parsedAccount.account.pubkey).toBe(aliceHex);
     }
+  });
+});
+
+describe("spotlight background dimming & graph stability invariants", () => {
+  it("dims all background layers visibly (0 < scale < 1) rather than hiding them", () => {
+    for (const [key, value] of Object.entries(SPOTLIGHT_DIM)) {
+      expect(value, `SPOTLIGHT_DIM.${key}`).toBeGreaterThan(0.2);
+      expect(value, `SPOTLIGHT_DIM.${key}`).toBeLessThan(0.8);
+    }
+    // Effective star brightness in WebGL (nodeColorScale * nodeAlphaScale) stays clearly legible above #090b13
+    expect(SPOTLIGHT_DIM.nodeColorScale * SPOTLIGHT_DIM.nodeAlphaScale).toBeGreaterThan(0.2);
+    // Background edges remain visibly dimmed (never 0)
+    expect(SPOTLIGHT_DIM.edgeColorScale * SPOTLIGHT_DIM.edgeAlphaScale).toBeGreaterThan(0.18);
+  });
+
+  it("keeps Clusters selector visible regardless of Color mode and avoids non-root layoutVersion bumps in ProfileCard", () => {
+    const examplesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "examples", "src");
+    const networkGraphSrc = fs.readFileSync(path.join(examplesDir, "cards", "NetworkGraph.svelte"), "utf8");
+    const profileCardSrc = fs.readFileSync(path.join(examplesDir, "cards", "ProfileCard.svelte"), "utf8");
+    const layoutWorkerSrc = fs.readFileSync(path.join(examplesDir, "graph", "layoutWorker.ts"), "utf8");
+
+    // Clusters selector must not be hidden when switching Color to Distance
+    expect(networkGraphSrc).toContain('ariaLabel="Maximum clusters"');
+    expect(networkGraphSrc).not.toMatch(/\{#if\s+colorMode\s*===\s*"clusters"\}\s*<GlassSelect[^>]*ariaLabel="Maximum clusters"/s);
+
+    // ProfileCard relay list refreshes must only pass refreshLayout when affecting the active root
+    expect(profileCardSrc).not.toContain("applyEvents([event], true)");
+    expect(profileCardSrc).toContain("const affectsRoot = pk === normalizedCurrentUser;");
+    expect(profileCardSrc).toContain("applyEvents([event], affectsRoot)");
+
+    // layoutWorker patch must strictly pin existing nodes (pinnedMask[i] === 1) instead of drifting them
+    expect(layoutWorkerSrc).toContain("if (!hasUnpinned || !msg.hasChanges || N <= 1)");
+    expect(layoutWorkerSrc).not.toContain("isWarmExisting");
   });
 });

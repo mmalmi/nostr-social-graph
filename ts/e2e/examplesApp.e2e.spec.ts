@@ -1125,4 +1125,162 @@ test.describe("examples web app E2E", () => {
     await desktopCtx.close();
     expect(pageErrors).toEqual([]);
   });
+
+  test("Clusters selector stays visible in Distance color mode and incremental patch keeps pinned nodes stationary", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const patches: Array<{ maxPinnedDrift: number; pinnedCount: number; unpinnedCount: number }> = [];
+      let lastPositions: Float32Array | null = null;
+      let lastPatchSeed: Float32Array | null = null;
+      let lastPatchMask: Uint8Array | null = null;
+      let graphWorkerRef: Worker | null = null;
+      let sampleFollows: string[] = [];
+      (window as unknown as Record<string, unknown>).__patchStability = {
+        patches,
+        triggerRootPatch: () => {
+          if (!graphWorkerRef || sampleFollows.length < 2) return false;
+          const tags = sampleFollows.slice(1).map((pk) => ["p", pk]);
+          graphWorkerRef.postMessage({
+            id: 999_888,
+            type: "applyEvents",
+            refreshLayout: true,
+            events: [
+              {
+                kind: 3,
+                pubkey: sampleFollows[0],
+                created_at: Math.floor(Date.now() / 1000) + 60,
+                tags,
+              },
+            ],
+          });
+          return true;
+        },
+      };
+
+      const OrigWorker = window.Worker;
+      window.Worker = function (url: string | URL, opts?: WorkerOptions) {
+        const w = new OrigWorker(url, opts);
+        const urlStr = String(url);
+        const isLayout = urlStr.includes("layout");
+        if (!isLayout && !graphWorkerRef) {
+          graphWorkerRef = w;
+          w.addEventListener("message", (ev: MessageEvent) => {
+            const msg = ev.data as {
+              ok?: boolean;
+              result?: { pubKeys?: string[]; rootIndex?: number; distances?: Uint8Array };
+            } | null;
+            if (sampleFollows.length === 0 && msg?.ok && msg.result?.pubKeys && msg.result?.distances) {
+              const { pubKeys, distances, rootIndex = 0 } = msg.result;
+              const rootPk = pubKeys[rootIndex];
+              if (rootPk) {
+                const list = [rootPk];
+                for (let i = 0; i < pubKeys.length; i++) {
+                  if (distances[i] === 1) list.push(pubKeys[i]);
+                }
+                if (list.length > 5) sampleFollows = list;
+              }
+            }
+          });
+        }
+        if (isLayout) {
+          const origPost = w.postMessage.bind(w);
+          w.postMessage = ((data: Record<string, unknown>, transfer?: Transferable[]) => {
+            if (data?.type === "patch" && data.seedPositions instanceof Float32Array && data.pinnedMask instanceof Uint8Array) {
+              lastPatchSeed = new Float32Array(data.seedPositions);
+              lastPatchMask = new Uint8Array(data.pinnedMask);
+            }
+            return transfer ? origPost(data, transfer) : origPost(data);
+          }) as typeof w.postMessage;
+          w.addEventListener("message", (ev: MessageEvent) => {
+            const d = ev.data as { type?: string; positions?: Float32Array } | null;
+            if (d?.type === "positions" && d.positions) {
+              lastPositions = new Float32Array(d.positions);
+              if (lastPatchSeed && lastPatchMask && lastPositions.length === lastPatchSeed.length) {
+                let maxDrift = 0;
+                let pinnedCount = 0;
+                let unpinnedCount = 0;
+                for (let i = 0; i < lastPatchMask.length; i++) {
+                  if (lastPatchMask[i] === 1) {
+                    pinnedCount++;
+                    const dx = lastPositions[i * 3] - lastPatchSeed[i * 3];
+                    const dy = lastPositions[i * 3 + 1] - lastPatchSeed[i * 3 + 1];
+                    const dz = lastPositions[i * 3 + 2] - lastPatchSeed[i * 3 + 2];
+                    const drift = Math.hypot(dx, dy, dz);
+                    if (drift > maxDrift) maxDrift = drift;
+                  } else {
+                    unpinnedCount++;
+                  }
+                }
+                patches.push({ maxPinnedDrift: maxDrift, pinnedCount, unpinnedCount });
+                lastPatchSeed = null;
+                lastPatchMask = null;
+              }
+            }
+          });
+        }
+        return w;
+      } as unknown as typeof Worker;
+    });
+
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(
+      () =>
+        /[1-9][0-9,]*\s+stars/.test(document.body.innerText || "") &&
+        !(document.body.innerText || "").includes("Building subgraph"),
+      null,
+      { timeout: 25_000 }
+    );
+    await page.waitForTimeout(1_000);
+
+    // 1. Clusters selector is visible in Clusters mode AND stays visible after switching Color to Distance.
+    const clustersBtn = page.getByRole("button", { name: "Maximum clusters" });
+    await expect(clustersBtn).toBeVisible();
+    await page.getByRole("button", { name: "Color mode" }).click();
+    await page.getByRole("option", { name: "Distance" }).click();
+    await expect(clustersBtn).toBeVisible();
+
+    // 2. Trigger an incremental root patch and verify every pinned existing node moves 0.000px.
+    const triggered = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __patchStability: { triggerRootPatch: () => boolean };
+        }
+      ).__patchStability.triggerRootPatch()
+    );
+    expect(triggered).toBe(true);
+
+    await page.waitForFunction(
+      () =>
+        (
+          window as unknown as {
+            __patchStability: { patches: Array<{ maxPinnedDrift: number }> };
+          }
+        ).__patchStability.patches.length >= 1,
+      null,
+      { timeout: 15_000 }
+    );
+
+    const patches = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __patchStability: {
+              patches: Array<{ maxPinnedDrift: number; pinnedCount: number; unpinnedCount: number }>;
+            };
+          }
+        ).__patchStability.patches
+    );
+    expect(patches.length).toBeGreaterThanOrEqual(1);
+    expect(patches[0].pinnedCount).toBeGreaterThan(1000);
+    expect(patches[0].maxPinnedDrift).toBe(0);
+
+    await context.close();
+    expect(pageErrors).toEqual([]);
+  });
 });

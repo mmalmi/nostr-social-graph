@@ -680,6 +680,12 @@ function computeBarnesHutRepulsion(thetaSq: number, repulsionStrength: number): 
   const softening = 18.0;
 
   for (let i = 0; i < N; i++) {
+    if (pinnedMask !== null && pinnedMask[i] === 1) {
+      repX[i] = 0;
+      repY[i] = 0;
+      repZ[i] = 0;
+      continue;
+    }
     const bx = posX[i];
     const by = posY[i];
     const bz = is3D ? posZ[i] : 0;
@@ -918,6 +924,12 @@ function computeGridRepulsion(repulsionStrength: number): void {
 
   const dimSq = dim * dim;
   for (let i = 0; i < N; i++) {
+    if (pinnedMask !== null && pinnedMask[i] === 1) {
+      repX[i] = 0;
+      repY[i] = 0;
+      repZ[i] = 0;
+      continue;
+    }
     const bx = posX[i];
     const by = posY[i];
     const bz = is3D ? posZ[i] : 0;
@@ -991,6 +1003,12 @@ function computeGridRepulsion(repulsionStrength: number): void {
   // Per-node force = cell far-field + smooth intra-cell radial expansion
   const localSoftening = Math.max(18.0, cellSize * cellSize * 0.35);
   for (let i = 0; i < N; i++) {
+    if (pinnedMask !== null && pinnedMask[i] === 1) {
+      repX[i] = 0;
+      repY[i] = 0;
+      repZ[i] = 0;
+      continue;
+    }
     const c = nodeCell[i];
     let fx = gFx[c];
     let fy = gFy[c];
@@ -1030,6 +1048,7 @@ function stepPhysics(): void {
   tickCount++;
 
   for (let i = 0; i < N; i++) {
+    if (pinnedMask !== null && pinnedMask[i] === 1) continue;
     velX[i] += repX[i] * alpha;
     velY[i] += repY[i] * alpha;
     if (is3D) velZ[i] += repZ[i] * alpha;
@@ -1046,6 +1065,9 @@ function stepPhysics(): void {
   for (let e = 0; e < edgeCount; e++) {
     const u = edges[e * 2];
     const v = edges[e * 2 + 1];
+    const uPinned = pinnedMask !== null && pinnedMask[u] === 1;
+    const vPinned = pinnedMask !== null && pinnedMask[v] === 1;
+    if (uPinned && vPinned) continue;
     const dx = posX[v] - posX[u];
     const dy = posY[v] - posY[u];
     const dz = is3D ? posZ[v] - posZ[u] : 0;
@@ -1080,13 +1102,15 @@ function stepPhysics(): void {
     const fy = dy * f;
     const fz = dz * f;
 
-    velX[u] += fx;
-    velY[u] += fy;
-    velX[v] -= fx;
-    velY[v] -= fy;
-    if (is3D) {
-      velZ[u] += fz;
-      velZ[v] -= fz;
+    if (!uPinned) {
+      velX[u] += fx;
+      velY[u] += fy;
+      if (is3D) velZ[u] += fz;
+    }
+    if (!vPinned) {
+      velX[v] -= fx;
+      velY[v] -= fy;
+      if (is3D) velZ[v] -= fz;
     }
   }
 
@@ -1158,6 +1182,15 @@ function stepPhysics(): void {
   const slotLen = clusterToSlot.length;
 
   for (let i = 0; i < N; i++) {
+    // During incremental patches, keep already-settled existing stars (including root) strictly
+    // anchored at their exact coordinates so live updates never jolt or shift the visible graph.
+    if (pinnedMask !== null && pinnedMask[i] === 1) {
+      velX[i] = 0;
+      velY[i] = 0;
+      velZ[i] = 0;
+      continue;
+    }
+
     if (i === rootIdx) {
       // Let root ride organically inside its own community (slot 0) rather than forcing (0, 0, 0)
       if (M > 0 && cCnt[0] > 0) {
@@ -1176,13 +1209,6 @@ function stepPhysics(): void {
     const y = posY[i];
     const z = is3D ? posZ[i] : 0;
 
-    // During incremental patches, already-settled existing stars start at their exact coordinates
-    // and smoothly force-adjust with gentle mobility (0.35x) instead of jumping or resetting,
-    // while newly added or directly linked stars move at full mobility (1.0x).
-    const isWarmExisting = pinnedMask !== null && pinnedMask[i] === 1;
-    const mobility = isWarmExisting ? 0.35 : 1.0;
-    const nodeMaxSpeed = isWarmExisting ? 6 : maxSpeed;
-
     let ax = -x * centerK;
     let ay = -y * centerK;
     let az = is3D ? -z * centerK : 0;
@@ -1195,13 +1221,13 @@ function stepPhysics(): void {
       if (is3D) az += (cSumZ[s] - z) * cohesionK + cPushZ[s];
     }
 
-    let vx = (velX[i] * mobility + ax * mobility) * damping;
-    let vy = (velY[i] * mobility + ay * mobility) * damping;
-    let vz = is3D ? (velZ[i] * mobility + az * mobility) * damping : 0;
+    let vx = (velX[i] + ax) * damping;
+    let vy = (velY[i] + ay) * damping;
+    let vz = is3D ? (velZ[i] + az) * damping : 0;
 
     const speedSq = vx * vx + vy * vy + vz * vz;
-    if (speedSq > nodeMaxSpeed * nodeMaxSpeed) {
-      const s = nodeMaxSpeed / Math.sqrt(speedSq);
+    if (speedSq > maxSpeed * maxSpeed) {
+      const s = maxSpeed / Math.sqrt(speedSq);
       vx *= s;
       vy *= s;
       vz *= s;
@@ -1497,7 +1523,15 @@ self.onmessage = (event: MessageEvent<LayoutWorkerIn>) => {
       lastClusterSizes = msg.clusterSizes;
       buildClusterSlots(msg.clusterSizes);
 
-      if (!msg.hasChanges || N <= 1) {
+      let hasUnpinned = false;
+      for (let i = 0; i < N; i++) {
+        if (pinnedMask[i] === 0) {
+          hasUnpinned = true;
+          break;
+        }
+      }
+
+      if (!hasUnpinned || !msg.hasChanges || N <= 1) {
         alpha = 0;
         emitPositions(true);
       } else if (N > PRESETTLE_NODE_THRESHOLD) {

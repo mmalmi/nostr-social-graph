@@ -115,6 +115,8 @@
   let aboutExpanded = $state(false);
   let aboutOverflows = $state(false);
   let shuffleSeed = $state(0);
+  let listRefreshSeq = $state(0);
+  const stripLayoutVersion = $derived(layoutVersion + listRefreshSeq);
   let followingShuffleSeed = $state(
     untrack(() => graphClient.getDefaultFollowingSeed(pubKey.toLowerCase()))
   );
@@ -354,8 +356,15 @@
           void graphClient.upsertProfile(liveProfile);
         },
         onListEvent: async (event) => {
-          await graphClient.applyEvents([event], true);
-          if (cancelled) return;
+          // Only trigger a graph layout refresh when the active root's own list changes;
+          // refreshing another viewed user's kind 3/10000 updates their profile & spotlight in place
+          // without shifting the background graph 1-3 seconds after selecting them.
+          const affectsRoot = pk === normalizedCurrentUser;
+          const changed = await graphClient.applyEvents([event], affectsRoot);
+          if (cancelled || !changed) return;
+          if (!affectsRoot) {
+            listRefreshSeq += 1;
+          }
           const fresh = await graphClient.getProfileSummary(pk);
           if (!cancelled) {
             summary = fresh;
@@ -1143,7 +1152,7 @@
               andAbove={b.andAbove}
               count={b.count}
               pubKey={cardPubKey}
-              {layoutVersion}
+              layoutVersion={stripLayoutVersion}
               shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
               {ready}
               {active}
@@ -1156,7 +1165,7 @@
                 andAbove={b.andAbove}
                 count={b.count}
                 pubKey={cardPubKey}
-                {layoutVersion}
+                layoutVersion={stripLayoutVersion}
                 shuffleSeed={b.distance === 1 && !b.andAbove ? followingShuffleSeed : shuffleSeed}
                 {ready}
                 {active}
@@ -1207,7 +1216,7 @@
           relation="following"
           label="Following"
           totalCount={effectiveFollowingCount ?? 0}
-          {layoutVersion}
+          layoutVersion={stripLayoutVersion}
           shuffleSeed={followingShuffleSeed}
           {ready}
           {active}
@@ -1237,7 +1246,7 @@
             relation="followers"
             label="Known followers"
             totalCount={effectiveFollowerCount ?? 0}
-            {layoutVersion}
+            layoutVersion={stripLayoutVersion}
             {shuffleSeed}
             {ready}
             {active}
@@ -1249,7 +1258,7 @@
               relation="muted"
               label="Mute list"
               totalCount={displaySummary.mutedCount}
-              {layoutVersion}
+              layoutVersion={stripLayoutVersion}
               {shuffleSeed}
               {ready}
               {active}
@@ -1260,7 +1269,7 @@
               relation="mutedBy"
               label="Muted by"
               totalCount={displaySummary.mutedByCount}
-              {layoutVersion}
+              layoutVersion={stripLayoutVersion}
               {shuffleSeed}
               {ready}
               {active}

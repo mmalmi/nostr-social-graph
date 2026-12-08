@@ -442,6 +442,26 @@
     renderer?.setShowClusterLabels(showClusterLabels);
   });
 
+  // Refresh active spotlight connections in place if a live kind 3/10000 event updates the spotlighted user.
+  $effect(() => {
+    return graphClient.subscribeListUpdates((affected) => {
+      const cur = spotlight;
+      const r = renderer;
+      if (!cur || !r) return;
+      const pk = cur.pubKey.toLowerCase();
+      if (!affected.has(pk)) return;
+      const gen = ++spotlightRequestGen;
+      void graphClient
+        .getSpotlightConnections(pk)
+        .then((res) => {
+          if (gen === spotlightRequestGen) {
+            r.setSpotlightConnections(res);
+          }
+        })
+        .catch(() => {});
+    });
+  });
+
   // Update graph canvas labels, avatars, and local subgraph cache in-place on live kind 0 updates.
   $effect(() => {
     return graphClient.subscribeProfiles((profile) => {
@@ -1384,17 +1404,15 @@
           minMenuWidth={124}
         />
 
-        {#if colorMode === "clusters"}
-          <GlassSelect
-            ariaLabel="Maximum clusters"
-            label="Clusters"
-            title="Maximum number of community clusters"
-            value={maxClusters}
-            options={maxClustersOptions}
-            onChange={handleMaxClustersChange}
-            minMenuWidth={92}
-          />
-        {/if}
+        <GlassSelect
+          ariaLabel="Maximum clusters"
+          label="Clusters"
+          title="Maximum number of community clusters"
+          value={maxClusters}
+          options={maxClustersOptions}
+          onChange={handleMaxClustersChange}
+          minMenuWidth={92}
+        />
 
         <GlassCheckboxChip
           label="3D"
@@ -1712,7 +1730,7 @@
     class={`${hideOnMobileSheet} pointer-events-none absolute bottom-2.5 left-3 md:left-4 right-3 md:right-4 z-10 items-center justify-between gap-2 text-[11px] text-slate-400`}
   >
     <div class="glass-control border border-slate-700/55 px-2.5 py-1 rounded-full truncate tabular-nums [contain:layout_style]">
-      {meta.nodeCount.toLocaleString()} stars · {formatCompact(meta.edgeCount)} links{#if colorMode === "clusters" && clusterCount > 1}{" · "}{clusterCount} clusters{/if}{#if liveActive && liveStats}{#if liveStats.connectedRelays > 0}{" · "}{liveStats.connectedRelays} relays{/if}{#if liveStats.peerCount > 0}{" · "}{liveStats.peerCount} P2P{/if}{#if liveStats.totalMatched > 0}{" · "}{liveStats.totalMatched} live{/if}{/if}{#if fps > 0}{" · "}{fps} fps{/if}
+      {meta.nodeCount.toLocaleString()} stars · {formatCompact(meta.edgeCount)} links{#if clusterCount > 1}{" · "}{clusterCount} clusters{/if}{#if liveActive && liveStats}{#if liveStats.connectedRelays > 0}{" · "}{liveStats.connectedRelays} relays{/if}{#if liveStats.peerCount > 0}{" · "}{liveStats.peerCount} P2P{/if}{#if liveStats.totalMatched > 0}{" · "}{liveStats.totalMatched} live{/if}{/if}{#if fps > 0}{" · "}{fps} fps{/if}
     </div>
     {#if is3D && flyMode3D && pointerLocked}
       <div
