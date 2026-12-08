@@ -8,7 +8,10 @@ import {
   resolveDisplayName,
 } from "../examples/src/utils/coolName";
 import {
+  CLUSTER_OTHER_CSS,
   CLUSTER_PALETTE_RGB,
+  colorForClusterCss,
+  colorForClusterRgb,
   computeFollowerStarSize,
   distanceBrilliance,
   shadeColorByDistance,
@@ -120,6 +123,22 @@ describe("distance-modulated cluster coloring & brilliance", () => {
       expect(b3).toBeGreaterThan(b4);
       expect(b4).toBeGreaterThan(0);
     }
+  });
+
+  it("generates distinct vivid colors for clusters beyond the curated 10-color palette", () => {
+    const seen = new Set<string>();
+    for (let cid = 0; cid < 60; cid++) {
+      const rgb = colorForClusterRgb(cid);
+      const css = colorForClusterCss(cid);
+      expect(css).not.toBe(CLUSTER_OTHER_CSS);
+      for (const ch of rgb) {
+        expect(ch).toBeGreaterThanOrEqual(0);
+        expect(ch).toBeLessThanOrEqual(1);
+      }
+      expect(luminance(rgb)).toBeGreaterThan(0.28);
+      seen.add(css);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(55);
   });
 });
 

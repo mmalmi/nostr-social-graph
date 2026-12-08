@@ -1,12 +1,79 @@
-// Fast deterministic 2-phase Louvain community detection for visual subgraphs.
+// Fast deterministic multi-level Louvain community detection for visual subgraphs.
 // Runs in ~3–10ms on 1,000 nodes and ~30–50ms on 15,000 nodes inside the layout worker.
 // Excludes root star edges during clustering so the perspective root doesn't collapse
-// distinct communities into one giant blob.
+// distinct communities into one giant blob, preserves all detected communities without
+// forced consolidation, and records root's weighted neighbor mix across communities.
 
 export interface CommunityResult {
   clusterIds: Uint16Array;
   clusterCount: number;
   clusterSizes: Uint32Array;
+  rootClusterIds: Uint16Array;
+  rootClusterShares: Float32Array;
+}
+
+export interface RootClusterBreakdown {
+  primaryCluster: number;
+  rootClusterIds: Uint16Array;
+  rootClusterShares: Float32Array;
+}
+
+export function computeRootClusterShares(
+  edges: Uint32Array,
+  edgeFlags: Uint8Array,
+  rootIndex: number,
+  clusterIds: Uint16Array,
+  nodeCount: number,
+  eligibleMask?: Uint8Array | Uint32Array
+): RootClusterBreakdown {
+  if (rootIndex < 0 || rootIndex >= nodeCount) {
+    return {
+      primaryCluster: 0,
+      rootClusterIds: new Uint16Array(0),
+      rootClusterShares: new Float32Array(0),
+    };
+  }
+
+  const E = edges.length >>> 1;
+  const rootVotes = new Map<number, number>();
+  let totalVotes = 0;
+
+  for (let e = 0; e < E; e++) {
+    const u = edges[e * 2];
+    const v = edges[e * 2 + 1];
+    let other = -1;
+    if (u === rootIndex) other = v;
+    else if (v === rootIndex) other = u;
+    if (other < 0 || other === rootIndex || other >= nodeCount) continue;
+    if (eligibleMask && eligibleMask[other] === 0) continue;
+    const c = clusterIds[other];
+    const w = (edgeFlags[e] & 1) ? 2 : 1;
+    rootVotes.set(c, (rootVotes.get(c) ?? 0) + w);
+    totalVotes += w;
+  }
+
+  if (totalVotes <= 0 || rootVotes.size === 0) {
+    const fallback = clusterIds[rootIndex] ?? 0;
+    return {
+      primaryCluster: fallback,
+      rootClusterIds: new Uint16Array([fallback]),
+      rootClusterShares: new Float32Array([1]),
+    };
+  }
+
+  const rankedVotes = [...rootVotes.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  const rootClusterIds = new Uint16Array(rankedVotes.length);
+  const rootClusterShares = new Float32Array(rankedVotes.length);
+  for (let i = 0; i < rankedVotes.length; i++) {
+    rootClusterIds[i] = rankedVotes[i][0];
+    rootClusterShares[i] = rankedVotes[i][1] / totalVotes;
+  }
+
+  return {
+    primaryCluster: rankedVotes[0][0],
+    rootClusterIds,
+    rootClusterShares,
+  };
 }
 
 export function detectCommunities(
@@ -22,15 +89,26 @@ export function detectCommunities(
       clusterIds,
       clusterCount: nodeCount > 0 ? 1 : 0,
       clusterSizes: nodeCount > 0 ? new Uint32Array([nodeCount]) : new Uint32Array(0),
+      rootClusterIds: nodeCount > 0 ? new Uint16Array([0]) : new Uint16Array(0),
+      rootClusterShares: nodeCount > 0 ? new Float32Array([1]) : new Float32Array(0),
     };
   }
 
   const E = edges.length >>> 1;
   const rawDeg = new Uint32Array(nodeCount);
+  const hasRootEdge = new Uint8Array(nodeCount);
   for (let e = 0; e < E; e++) {
     const u = edges[e * 2];
     const v = edges[e * 2 + 1];
-    if (u === v || u === rootIndex || v === rootIndex || u >= nodeCount || v >= nodeCount) continue;
+    if (u === v || u >= nodeCount || v >= nodeCount) continue;
+    if (u === rootIndex) {
+      hasRootEdge[v] = 1;
+      continue;
+    }
+    if (v === rootIndex) {
+      hasRootEdge[u] = 1;
+      continue;
+    }
     rawDeg[u]++;
     rawDeg[v]++;
   }
@@ -68,6 +146,8 @@ export function detectCommunities(
       clusterIds,
       clusterCount: 1,
       clusterSizes: new Uint32Array([nodeCount]),
+      rootClusterIds: new Uint16Array([0]),
+      rootClusterShares: new Float32Array([1]),
     };
   }
 
@@ -182,74 +262,14 @@ export function detectCommunities(
     curK = nextK;
   }
 
-  // Consolidate smaller communities into their strongest-coupled major community so
-  // large graphs (15k–100k nodes) form up to 10 vivid macro communities instead of
-  // leaving a large uncolored gray tail in the center.
-  const MAX_MACRO_CLUSTERS = 10;
-  const rawCounts = new Int32Array(curN);
-  for (let i = 0; i < nodeCount; i++) {
-    if (i === rootIndex) continue;
-    rawCounts[nodeToCur[i]]++;
-  }
-  const minMajorSize = Math.max(4, Math.min(14, Math.floor(nodeCount * 0.015)));
-  const majorCandidates: number[] = [];
-  for (let c = 0; c < curN; c++) {
-    if (rawCounts[c] >= minMajorSize) majorCandidates.push(c);
-  }
-  majorCandidates.sort((a, b) => rawCounts[b] - rawCounts[a] || a - b);
-  const isMajor = new Uint8Array(curN);
-  const keepCount = Math.min(MAX_MACRO_CLUSTERS, majorCandidates.length);
-  for (let k = 0; k < keepCount; k++) isMajor[majorCandidates[k]] = 1;
-
-  const mergeTarget = new Int32Array(curN);
-  for (let c = 0; c < curN; c++) mergeTarget[c] = c;
-
-  // Two passes allow 2-hop minor communities to flow cleanly into their strongest macro cluster.
-  if (keepCount > 0) {
-    for (let pass = 0; pass < 2; pass++) {
-      const coupling = new Map<number, Map<number, number>>();
-      for (let i = 0; i < nodeCount; i++) {
-        if (i === rootIndex) continue;
-        const ci = mergeTarget[nodeToCur[i]];
-        if (isMajor[ci]) continue;
-        const s = start[i];
-        const end = start[i + 1];
-        for (let p = s; p < end; p++) {
-          const cj = mergeTarget[nodeToCur[nbr[p]]];
-          if (cj === ci || !isMajor[cj]) continue;
-          let m = coupling.get(ci);
-          if (!m) {
-            m = new Map();
-            coupling.set(ci, m);
-          }
-          m.set(cj, (m.get(cj) ?? 0) + wArr[p]);
-        }
-      }
-      if (coupling.size === 0) break;
-      const updates = new Map<number, number>();
-      for (const [minorC, targets] of coupling) {
-        let bestC = minorC;
-        let bestW = 0;
-        for (const [cand, w] of targets) {
-          if (w > bestW || (w === bestW && rawCounts[cand] > rawCounts[bestC])) {
-            bestW = w;
-            bestC = cand;
-          }
-        }
-        updates.set(minorC, bestC);
-      }
-      for (let c = 0; c < curN; c++) {
-        const mapped = updates.get(mergeTarget[c]);
-        if (mapped !== undefined) mergeTarget[c] = mapped;
-      }
-    }
-  }
-
-  // Final rank by member count descending
+  // Rank all detected Louvain communities by member count descending without forced merging.
+  // Direct leaves connected *only* to root (rawDeg === 0 && hasRootEdge === 1) inherit root's
+  // resolved community afterward so they don't spawn artificial 1-node communities.
   const counts = new Map<number, number>();
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
-    const c = mergeTarget[nodeToCur[i]];
+    if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
+    const c = nodeToCur[i];
     counts.set(c, (counts.get(c) ?? 0) + 1);
   }
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
@@ -264,37 +284,41 @@ export function detectCommunities(
   const clusterSizes = new Uint32Array(clusterCount);
   for (let i = 0; i < nodeCount; i++) {
     if (i === rootIndex) continue;
-    const rawC = finalRemap.get(mergeTarget[nodeToCur[i]]) ?? 0;
+    if (rawDeg[i] === 0 && hasRootEdge[i] === 1) continue;
+    const rawC = finalRemap.get(nodeToCur[i]) ?? 0;
     const finalC = rawC < MAX_CLUSTER_SLOTS ? rawC : tailBucket;
     clusterIds[i] = finalC;
     clusterSizes[finalC]++;
   }
 
-  // Place root in the cluster with the most direct neighbors (or cluster 0)
+  // Place root (and any root-only leaf neighbors) in the cluster with the most weighted direct
+  // neighbor votes, while preserving root's full community breakdown for visualization.
+  const rootBreakdown = computeRootClusterShares(
+    edges,
+    edgeFlags,
+    rootIndex,
+    clusterIds,
+    nodeCount,
+    rawDeg
+  );
+  const bestRootC = rootBreakdown.primaryCluster < clusterCount ? rootBreakdown.primaryCluster : 0;
   if (rootIndex >= 0 && rootIndex < nodeCount) {
-    const rootVotes = new Map<number, number>();
-    for (let e = 0; e < E; e++) {
-      const u = edges[e * 2];
-      const v = edges[e * 2 + 1];
-      let other = -1;
-      if (u === rootIndex) other = v;
-      else if (v === rootIndex) other = u;
-      if (other >= 0 && other !== rootIndex && other < nodeCount) {
-        const c = clusterIds[other];
-        rootVotes.set(c, (rootVotes.get(c) ?? 0) + ((edgeFlags[e] & 1) ? 2 : 1));
-      }
-    }
-    let bestRootC = 0;
-    let bestVotes = -1;
-    for (const [c, votes] of rootVotes) {
-      if (votes > bestVotes) {
-        bestVotes = votes;
-        bestRootC = c;
-      }
-    }
     clusterIds[rootIndex] = bestRootC;
     clusterSizes[bestRootC]++;
   }
+  for (let i = 0; i < nodeCount; i++) {
+    if (i === rootIndex) continue;
+    if (rawDeg[i] === 0 && hasRootEdge[i] === 1) {
+      clusterIds[i] = bestRootC;
+      clusterSizes[bestRootC]++;
+    }
+  }
 
-  return { clusterIds, clusterCount, clusterSizes };
+  return {
+    clusterIds,
+    clusterCount,
+    clusterSizes,
+    rootClusterIds: rootBreakdown.rootClusterIds,
+    rootClusterShares: rootBreakdown.rootClusterShares,
+  };
 }

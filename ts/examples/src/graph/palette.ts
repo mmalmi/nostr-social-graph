@@ -60,18 +60,75 @@ export const EDGE_OUTGOING_CSS = "#38c7f7";
 export const EDGE_INCOMING_RGB: [number, number, number] = [0.99, 0.75, 0.22];
 export const EDGE_INCOMING_CSS = "#fbbf24";
 
+const GOLDEN_ANGLE_DEG = 137.50776405003785;
+const generatedClusterRgb: ([number, number, number] | undefined)[] = [];
+const generatedClusterCss: (string | undefined)[] = [];
+
+function hslToRgbTuple(hDeg: number, s: number, l: number): [number, number, number] {
+  const h = (((hDeg % 360) + 360) % 360) / 360;
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hue2rgb = (t: number): number => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  return [hue2rgb(h + 1 / 3), hue2rgb(h), hue2rgb(h - 1 / 3)];
+}
+
+function generateProceduralClusterRgb(clusterId: number): [number, number, number] {
+  const k = clusterId - CLUSTER_PALETTE_RGB.length;
+  const hue = (k * GOLDEN_ANGLE_DEG + 24) % 360;
+  // Modulate saturation & lightness in small bands so adjacent golden-angle hues stay distinct
+  const tier = k % 3;
+  const baseSat = k < 40 ? 0.78 : 0.68;
+  const sat = Math.min(0.88, Math.max(0.56, baseSat + (tier === 0 ? 0.04 : tier === 1 ? -0.05 : 0)));
+  let light = tier === 0 ? 0.62 : tier === 1 ? 0.68 : 0.57;
+  // Perceptual balance on dark background: lift deep blues/indigos and calm bright yellows
+  if (hue >= 210 && hue <= 280) {
+    light += 0.06;
+  } else if (hue >= 45 && hue <= 100) {
+    light -= 0.03;
+  }
+  return hslToRgbTuple(hue, sat, Math.min(0.76, Math.max(0.50, light)));
+}
+
 export function colorForClusterRgb(clusterId: number): [number, number, number] {
-  if (clusterId >= 0 && clusterId < CLUSTER_PALETTE_RGB.length) {
+  if (clusterId < 0) return CLUSTER_OTHER_RGB;
+  if (clusterId < CLUSTER_PALETTE_RGB.length) {
     return CLUSTER_PALETTE_RGB[clusterId];
   }
-  return CLUSTER_OTHER_RGB;
+  const idx = clusterId - CLUSTER_PALETTE_RGB.length;
+  if (idx < 4096) {
+    let cached = generatedClusterRgb[idx];
+    if (!cached) {
+      cached = generateProceduralClusterRgb(clusterId);
+      generatedClusterRgb[idx] = cached;
+    }
+    return cached;
+  }
+  return generateProceduralClusterRgb(clusterId);
 }
 
 export function colorForClusterCss(clusterId: number): string {
-  if (clusterId >= 0 && clusterId < CLUSTER_PALETTE_CSS.length) {
+  if (clusterId < 0) return CLUSTER_OTHER_CSS;
+  if (clusterId < CLUSTER_PALETTE_CSS.length) {
     return CLUSTER_PALETTE_CSS[clusterId];
   }
-  return CLUSTER_OTHER_CSS;
+  const idx = clusterId - CLUSTER_PALETTE_CSS.length;
+  if (idx < 4096) {
+    let cached = generatedClusterCss[idx];
+    if (!cached) {
+      cached = rgbTupleToCss(colorForClusterRgb(clusterId));
+      generatedClusterCss[idx] = cached;
+    }
+    return cached;
+  }
+  return rgbTupleToCss(colorForClusterRgb(clusterId));
 }
 
 export function rgbTupleToCss(rgb: [number, number, number]): string {

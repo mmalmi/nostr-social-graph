@@ -312,7 +312,13 @@
       const msg = event.data;
       if (msg.runId !== runId) return;
       if (msg.type === "clusters") {
-        r.setClusters(msg.clusterIds, msg.clusterCount, msg.clusterSizes);
+        r.setClusters(
+          msg.clusterIds,
+          msg.clusterCount,
+          msg.clusterSizes,
+          msg.rootClusterIds,
+          msg.rootClusterShares
+        );
       } else if (msg.type === "positions") {
         r.updatePositions(msg.positions);
         extracting = false;
@@ -374,7 +380,6 @@
   // Sync external active-user selection (Search / Explore / URL / Close card) into graph.
   $effect(() => {
     const cur = selectedPubKey;
-    const root = rootPubKey;
     const prev = prevSyncedPubKey;
     prevSyncedPubKey = cur;
     if (cur === prev) return;
@@ -387,11 +392,7 @@
       lastGraphClickPubKey = null;
       return;
     }
-    if (cur === root) {
-      renderer?.clearSpotlight();
-    } else {
-      renderer?.setSelectedPubKey(cur, true);
-    }
+    renderer?.setSelectedPubKey(cur, true);
   });
 
   // Smoothly center the camera on a user selected from Search if present in the rendered graph.
@@ -989,7 +990,7 @@
         renderer?.clearLiveEffects();
         renderer?.setGraph(payload);
         const curSel = untrack(() => selectedPubKey);
-        if (curSel && curSel !== root) {
+        if (curSel) {
           renderer?.setSelectedPubKey(curSel, false);
         }
 

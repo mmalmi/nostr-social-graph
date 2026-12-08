@@ -130,6 +130,23 @@ describe("CompactSocialGraph CSR engine", () => {
     expect(comm.clusterSizes[0]).toBeLessThan(sub.nodeCount * 0.45);
     // Multiple substantial communities should emerge
     expect(comm.clusterSizes[3]).toBeGreaterThanOrEqual(20);
+    // Root breakdown is normalized, sorted descending, and agrees with root's assigned cluster
+    expect(comm.rootClusterIds.length).toBeGreaterThanOrEqual(1);
+    expect(comm.rootClusterIds.length).toBe(comm.rootClusterShares.length);
+    expect(comm.clusterIds[sub.rootIndex]).toBe(comm.rootClusterIds[0]);
+    let shareSum = 0;
+    for (let i = 0; i < comm.rootClusterShares.length; i++) {
+      shareSum += comm.rootClusterShares[i];
+      if (i > 0) expect(comm.rootClusterShares[i]).toBeLessThanOrEqual(comm.rootClusterShares[i - 1] + 1e-6);
+    }
+    expect(shareSum).toBeCloseTo(1, 4);
+
+    // Larger subgraphs preserve >10 genuine Louvain communities without forced 10-cluster consolidation
+    const sub5k = g.extractVisualSubgraph({ maxDistance: 3, nodeLimit: 5000 });
+    const comm5k = detectCommunities(sub5k.nodeCount, sub5k.edges, sub5k.edgeFlags, sub5k.rootIndex);
+    const largeCommunities = Array.from(comm5k.clusterSizes).filter((sz) => sz >= 20).length;
+    expect(largeCommunities).toBeGreaterThan(10);
+    expect(comm5k.clusterIds[sub5k.rootIndex]).toBe(comm5k.rootClusterIds[0]);
   });
 
   it("extracts unlimited visual subgraphs without 120k clamping and clamps huge community counts safely", () => {
