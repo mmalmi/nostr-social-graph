@@ -1168,21 +1168,23 @@ mod tests {
     }
 
     #[test]
-    fn get_follow_distance_exposes_longer_distances_by_default_and_supports_opt_in_ppr_admission() {
+    fn get_follow_distance_enforces_ppr_by_default_without_distance_cap() {
         let root = pk(1);
         let d1 = pk(2);
         let d2_legit = pk(3);
         let d3_legit = pk(4);
         let d4_legit = pk(5);
-        let d2_mass = pk(6);
-        let d3_entry = pk(7);
+        let d5_legit = pk(6);
+        let d6_legit = pk(7);
+        let d2_mass = pk(8);
+        let d3_entry = pk(9);
 
         let mut graph = SocialGraph::new(&root);
-        assert_eq!(graph.get_ppr_min_rank_ratio(), 0.0);
+        assert_eq!(graph.get_ppr_min_rank_ratio(), DEFAULT_PPR_MIN_RANK_RATIO);
 
         graph.handle_event(&follow_event(&root, std::slice::from_ref(&d1), 100), true, 1.0);
         let mut d1_follows = vec![d2_legit.clone(), d2_mass.clone()];
-        for i in 100..180 {
+        for i in 100..300 {
             d1_follows.push(pk(i));
         }
         graph.handle_event(&follow_event(&d1, &d1_follows, 101), true, 1.0);
@@ -1196,40 +1198,49 @@ mod tests {
             true,
             1.0,
         );
-        let mut d2_mass_follows = vec![d3_entry.clone()];
-        for i in 1_000..1_250 {
-            d2_mass_follows.push(pk(i));
-        }
-        graph.handle_event(&follow_event(&d2_mass, &d2_mass_follows, 104), true, 1.0);
-        let d4_bots: Vec<String> = (2_000..2_300).map(pk).collect();
-        graph.handle_event(&follow_event(&d3_entry, &d4_bots, 105), true, 1.0);
-
-        // By default, get_follow_distance exposes exact BFS distances at all depths
-        assert_eq!(graph.get_follow_distance(&d4_legit), 4);
-        assert_eq!(graph.get_follow_distance(&d4_bots[0]), 4);
-        assert!(graph.get_users_by_follow_distance(4).contains(&d4_bots[0]));
-
-        // Opting into PPR admission gates low-PPR d4 bots while preserving legit d3/d4
-        graph.set_ppr_min_rank_ratio(1e-5);
-        assert_eq!(graph.get_follow_distance(&d2_mass), 2);
-        assert_eq!(graph.get_follow_distance(&d4_legit), 4);
-        assert_eq!(graph.get_follow_distance(&d4_bots[0]), 1000);
-        assert_eq!(graph.get_raw_follow_distance(&d4_bots[0]), 4);
-        let d4_users = graph.get_users_by_follow_distance(4);
-        assert!(d4_users.contains(&d4_legit));
-        assert!(!d4_users.contains(&d4_bots[0]));
-
-        // Mutating graph to connect d2_legit -> d4_bots[0] invalidates cache and admits it
         graph.handle_event(
-            &follow_event(&d2_legit, &[d3_legit.clone(), d4_bots[0].clone()], 106),
+            &follow_event(&d4_legit, std::slice::from_ref(&d5_legit), 104),
             true,
             1.0,
         );
-        assert_eq!(graph.get_follow_distance(&d4_bots[0]), 3);
+        graph.handle_event(
+            &follow_event(&d5_legit, std::slice::from_ref(&d6_legit), 105),
+            true,
+            1.0,
+        );
+        // 2-hop Sybil tree (like tree842 -> cinder636 -> airdrop bots): 500 x 500 x 500 fanout
+        let mut d2_mass_follows = vec![d3_entry.clone()];
+        for i in 1_000..1_500 {
+            d2_mass_follows.push(pk(i));
+        }
+        graph.handle_event(&follow_event(&d2_mass, &d2_mass_follows, 106), true, 1.0);
+        let d4_bots: Vec<String> = (10_000..10_500).map(pk).collect();
+        graph.handle_event(&follow_event(&d3_entry, &d4_bots, 107), true, 1.0);
+        let d5_bots: Vec<String> = (20_000..20_500).map(pk).collect();
+        graph.handle_event(&follow_event(&d4_bots[0], &d5_bots, 108), true, 1.0);
 
-        // Disabling PPR admission restores raw BFS distances for remaining d4 bots
+        // By default (1e-9 PPR, no distance cap): deep organic hops stay visible, diluted Sybil bots are gated
+        assert_eq!(graph.get_follow_distance(&d2_mass), 2);
+        assert_eq!(graph.get_follow_distance(&d4_legit), 4);
+        assert_eq!(graph.get_follow_distance(&d5_legit), 5);
+        assert_eq!(graph.get_follow_distance(&d6_legit), 6);
+        assert_eq!(graph.get_follow_distance(&d5_bots[0]), 1000);
+        assert_eq!(graph.get_raw_follow_distance(&d5_bots[0]), 5);
+        let d5_users = graph.get_users_by_follow_distance(5);
+        assert!(d5_users.contains(&d5_legit));
+        assert!(!d5_users.contains(&d5_bots[0]));
+
+        // Mutating graph to connect d2_legit -> d5_bots[0] invalidates cache and admits it
+        graph.handle_event(
+            &follow_event(&d2_legit, &[d3_legit.clone(), d5_bots[0].clone()], 109),
+            true,
+            1.0,
+        );
+        assert_eq!(graph.get_follow_distance(&d5_bots[0]), 3);
+
+        // Disabling PPR admission restores raw BFS distances for remaining d5 bots
         graph.set_ppr_min_rank_ratio(0.0);
-        assert_eq!(graph.get_follow_distance(&d4_bots[1]), 4);
+        assert_eq!(graph.get_follow_distance(&d5_bots[1]), 5);
     }
 
     #[test]

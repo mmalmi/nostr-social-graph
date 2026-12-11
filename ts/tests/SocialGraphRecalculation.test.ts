@@ -18,6 +18,8 @@ describe('batched follow-distance recalculation', () => {
     await Promise.resolve();
     expect(vi.getTimerCount()).toBe(0);
     await pending;
+    expect(graph.getRawFollowDistance(key(99))).toBe(99);
+    graph.setPprMinRankRatio(0);
     expect(graph.getFollowDistance(key(99))).toBe(99);
   });
 
@@ -51,7 +53,8 @@ describe('batched follow-distance recalculation', () => {
     await vi.runAllTimersAsync();
     await Promise.all([first, ...pending]);
     expect(logs.filter(message => message.includes(': start'))).toHaveLength(2);
-    expect(graph.getFollowDistance(key(29))).toBe(29);
+    expect(graph.getFollowDistance(key(20))).toBe(20);
+    expect(graph.getRawFollowDistance(key(29))).toBe(29);
   });
 
   it('all overlapping root changes await the final root and graph updates', async () => {

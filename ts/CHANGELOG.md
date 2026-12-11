@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.2 - 2026-12-11
+
+- Keep root-degree-fair Personalized PageRank (`DEFAULT_PPR_MIN_RANK_RATIO = 1e-9`) enabled by default across `SocialGraph` (`getFollowDistance` / `getUsersByFollowDistance` in Rust `0.2.9` and TypeScript) and `nostr-social-graph-server` crawling (`GRAPH_CRAWL_BUILDER=ppr`, pruning non-admitted low-PPR deep Sybil/airdrop follows) while removing the server's hardcoded `crawl_distance = 4` cap (`crawl_distance = None` by default, letting PPR mass naturally bound depth without arbitrary hop cutoffs).
+
 ## 4.4.1 - 2026-12-11
 
 - Keep exact BFS follow distances by default in `SocialGraph` (`pprMinRankRatio` / `ppr_min_rank_ratio` defaults to `0`, preserving longer distances; PPR admission remains opt-in via `setPprMinRankRatio` / `set_ppr_min_rank_ratio`) in Rust (`nostr-social-graph` 0.2.8) and TypeScript.

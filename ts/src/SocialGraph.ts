@@ -5,6 +5,7 @@ import { SocialGraphUtils, type PropagationPolicy } from './SocialGraphUtils.js'
 import {
   computePprAdmittedMask,
   DEFAULT_PPR_BFS_WARMUP_DISTANCE,
+  DEFAULT_PPR_MIN_RANK_RATIO,
   type PprAdmittedMask,
 } from './ranking.js';
 
@@ -239,7 +240,7 @@ export class SocialGraph {
   private ids = new UniqueIds();
   private recalculationRequested = false;
   private edgeVersion = 0;
-  private pprMinRankRatio = 0;
+  private pprMinRankRatio = DEFAULT_PPR_MIN_RANK_RATIO;
   private pprCache: {
     edgeVersion: number;
     root: number;
@@ -271,10 +272,10 @@ export class SocialGraph {
   }
 
   /**
-   * Optional minimum Personalized PageRank score ratio required for
-   * `getFollowDistance` / `getUsersByFollowDistance` admission at distance >= 3.
-   * Defaults to `0` (disabled, exposing exact BFS distances at all depths).
-   * Pass e.g. `DEFAULT_PPR_MIN_RANK_RATIO` via `setPprMinRankRatio` to opt in.
+   * Minimum Personalized PageRank score ratio (normalized against the warmup
+   * neighborhood) required for `getFollowDistance` / `getUsersByFollowDistance`
+   * admission at distance >= 3 with no hard distance cap.
+   * Defaults to `DEFAULT_PPR_MIN_RANK_RATIO` (`1e-9`); set to `0` to expose raw BFS distances.
    */
   getPprMinRankRatio(): number {
     return this.pprMinRankRatio;
@@ -873,10 +874,12 @@ export class SocialGraph {
   }
 
   /**
-   * Follow distance from root. Exposes exact BFS distances at all depths by default
-   * (`pprMinRankRatio === 0`). When a positive `pprMinRankRatio` is configured via
-   * `setPprMinRankRatio`, hops >= 3 lazily enforce cached Personalized PageRank
-   * admission while hops 0–2 keep the O(1) BFS fast path.
+   * Follow distance from root, enforcing lazy Personalized PageRank admission
+   * (`pprMinRankRatio`, default `1e-9` normalized against the warmup neighborhood)
+   * for hops >= 3 without imposing a hard distance cap, so organic deep paths stay
+   * visible while diluted Sybil/airdrop swarms are rejected. Hops 0–2 always use the
+   * O(1) BFS fast path. Call `setPprMinRankRatio(0)` or `getRawFollowDistance` to
+   * read raw BFS distances.
    */
   getFollowDistance(user: string): number {
     const id = this.known(user);

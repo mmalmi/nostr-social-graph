@@ -18,7 +18,7 @@ notifications, search, and crawls using follow distances, mutes, reports, and Pe
 Naive breadth-first crawling (`bfs`) explodes at hops 3–5: a few compromised or spam-friendly accounts following thousands of keys can inject massive unmuted botnets. To keep crawls, allowlists, and subgraphs clean without central moderators, graph building combines propagation filtering with Personalized PageRank:
 
 - **Propagation policy (always on):** Excludes overmuted users, root mutes, and active `kind 1984` reports (unless followed or deleted via `kind 5`). Outgoing follows never propagate through overmuted accounts, bad-neighborhood bridges (`>= 10` overmuted follows and `>= 10%` ratio), or server-detected high-churn `kind 3` bots.
-- **Personalized PageRank (`ppr`, default for allowlists/ranking):** Admits clean hops `0–2` via policy-filtered BFS warmup, then gates hops `3+` by PageRank mass (`damping = 0.5`, default ratio `1e-9` normalized against the warmup neighborhood so low-follow roots are not over-penalized). `SocialGraph.getFollowDistance` and `getUsersByFollowDistance` return exact BFS distances at all depths by default (opt into lazy PPR gating with `setPprMinRankRatio(DEFAULT_PPR_MIN_RANK_RATIO)`). Server crawling defaults to policy-filtered `bfs` (`GRAPH_CRAWL_BUILDER=bfs`) so longer distances stay intact while overmutes, bad-neighborhood bridges, and high-churn bots remain blocked.
+- **Personalized PageRank (`ppr`, default everywhere):** Admits clean hops `0–2` via policy-filtered BFS warmup, then gates hops `3+` purely by PageRank mass (`damping = 0.5`, default ratio `1e-9` normalized against the warmup neighborhood so low-follow roots are not over-penalized) with **no hard distance cap**. `SocialGraph.getFollowDistance`, `getUsersByFollowDistance`, `/allowlist`, and `nostr-social-graph-server` crawling (`crawl_distance = None`, `GRAPH_CRAWL_BUILDER = ppr`) all enforce this by default (disable via `setPprMinRankRatio(0)` / `GRAPH_BUILDER=bfs` or inspect raw distances with `getRawFollowDistance`). Because each account's influence splits across all its follows and walks restart at the root, Sybil/airdrop swarms collapse below `1e-9` while organic deep paths remain visible and crawlable.
 - **Optional `bfs` & progress callbacks:** Policy-filtered `bfs` stays available as an opt-in mode (`GRAPH_BUILDER=bfs`, `/allowlist?builder=bfs`, or `mode: "bfs"` in Rust/TS), and builders emit stage progress callbacks for UIs.
 
 ## Quickstart
@@ -26,7 +26,7 @@ Naive breadth-first crawling (`bfs`) explodes at hops 3–5: a few compromised o
 Install a pinned release archive from [GitHub Releases](https://github.com/mmalmi/nostr-social-graph/releases):
 
 ```sh
-npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.4.1/nostr-social-graph-4.4.1.tgz
+npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.4.2/nostr-social-graph-4.4.2.tgz
 ```
 
 ```ts

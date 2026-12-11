@@ -186,15 +186,8 @@ describe('optional ranking', () => {
     expect(frontier1).toContain(friends[0]);
     expect(frontier1).not.toContain(friends[1]); // bad-neighborhood bridge not expanded
 
-    // Default getFollowDistance exposes exact BFS distances at all depths (no hidden PPR cutoff)
-    expect(g.getPprMinRankRatio()).toBe(0);
-    expect(g.getFollowDistance(organicH3)).toBe(3);
-    expect(g.getFollowDistance(organicH4)).toBe(4);
-    expect(g.getFollowDistance(sybilBots[0])).toBe(4);
-    expect(g.getUsersByFollowDistance(4).has(sybilBots[0])).toBe(true);
-
-    // Opt-in lazy PPR admission on getFollowDistance & getUsersByFollowDistance
-    g.setPprMinRankRatio(DEFAULT_PPR_MIN_RANK_RATIO);
+    // Default getFollowDistance enforces gentle 1e-9 PPR admission without a hard distance cap
+    expect(g.getPprMinRankRatio()).toBe(DEFAULT_PPR_MIN_RANK_RATIO);
     expect(g.getFollowDistance(organicH3)).toBe(3);
     expect(g.getFollowDistance(organicH4)).toBe(4);
     expect(g.getFollowDistance(sybilBots[0])).toBe(1000);
@@ -212,7 +205,7 @@ describe('optional ranking', () => {
     expect(g.getFollowDistance(sybilBots[1])).toBe(4);
   });
 
-  it('does not over-penalize low-follow roots for deeper organic hops in buildGraphUsers', () => {
+  it('does not over-penalize low-follow roots for deeper organic hops in buildGraphUsers and getFollowDistance', () => {
     const g = new SocialGraph(key(1));
     const hub = key(2);
     g.handleEvent({kind: 3, pubkey: key(1), created_at: 100, content: '', sig: '', tags: [['p', hub]]}, true);
@@ -227,5 +220,6 @@ describe('optional ranking', () => {
 
     const ppr = buildGraphUsers(g, {mode: 'ppr'});
     expect(ppr.users).toContain(d5Organic);
+    expect(g.getFollowDistance(d5Organic)).toBe(5);
   });
 });
