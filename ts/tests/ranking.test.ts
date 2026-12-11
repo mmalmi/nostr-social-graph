@@ -184,5 +184,22 @@ describe('optional ranking', () => {
     const frontier1 = crawlFrontierAtDistance(g, 1, {mode: 'ppr'});
     expect(frontier1).toContain(friends[0]);
     expect(frontier1).not.toContain(friends[1]); // bad-neighborhood bridge not expanded
+
+    // Default lazy PPR admission on getFollowDistance & getUsersByFollowDistance
+    expect(g.getFollowDistance(organicH3)).toBe(3);
+    expect(g.getFollowDistance(organicH4)).toBe(4);
+    expect(g.getFollowDistance(sybilBots[0])).toBe(1000);
+    expect(g.getRawFollowDistance(sybilBots[0])).toBe(4);
+    const d4 = g.getUsersByFollowDistance(4);
+    expect(d4.has(organicH4)).toBe(true);
+    expect(d4.has(sybilBots[0])).toBe(false);
+
+    // Mutating graph to follow sybilBots[0] directly invalidates cache and admits it
+    g.handleEvent({kind: 3, pubkey: hop2[0], created_at: 200, content: '', sig: '', tags: [['p', organicH3], ['p', sybilBots[0]]]}, true);
+    expect(g.getFollowDistance(sybilBots[0])).toBe(3);
+
+    // Disabling PPR admission exposes raw BFS distances
+    g.setPprMinRankRatio(0);
+    expect(g.getFollowDistance(sybilBots[1])).toBe(4);
   });
 });

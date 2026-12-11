@@ -2,6 +2,12 @@ import { UniqueIds, canonicalNodeId } from './UniqueIds.js';
 import { canonicalPubKey, NostrEvent } from './utils.js';
 import * as Binary from './SocialGraphBinary.js';
 import { SocialGraphUtils, type PropagationPolicy } from './SocialGraphUtils.js';
+import {
+  computePprAdmittedMask,
+  DEFAULT_PPR_BFS_WARMUP_DISTANCE,
+  DEFAULT_PPR_MIN_RANK_RATIO,
+  type PprAdmittedMask,
+} from './ranking.js';
 
 export interface ListRevision { id: string; created_at: number; complete: boolean }
 export interface GraphListRevision extends ListRevision { pubkey: string; kind: 3 | 10000 }
@@ -234,6 +240,13 @@ export class SocialGraph {
   private ids = new UniqueIds();
   private recalculationRequested = false;
   private edgeVersion = 0;
+  private pprMinRankRatio = DEFAULT_PPR_MIN_RANK_RATIO;
+  private pprCache: {
+    edgeVersion: number;
+    root: number;
+    ratio: number;
+    mask: PprAdmittedMask | null;
+  } | null = null;
 
   constructor(root: string) {
     this.root = this.id(root);
@@ -256,6 +269,59 @@ export class SocialGraph {
 
   getRoot() {
     return this.str(this.root);
+  }
+
+  /**
+   * Minimum Personalized PageRank score relative to `directSeed` required for
+   * `getFollowDistance` / `getUsersByFollowDistance` admission at distance >= 3.
+   * Set to `0` to disable PPR admission and expose raw BFS distances.
+   */
+  getPprMinRankRatio(): number {
+    return this.pprMinRankRatio;
+  }
+
+  setPprMinRankRatio(ratio: number): void {
+    const normalized = Number.isFinite(ratio) && ratio > 0 ? ratio : 0;
+    if (this.pprMinRankRatio !== normalized) {
+      this.pprMinRankRatio = normalized;
+      this.pprCache = null;
+    }
+  }
+
+  private getPprAdmittedMask(): PprAdmittedMask | null {
+    if (this.pprMinRankRatio <= 0) return null;
+    const cached = this.pprCache;
+    if (
+      cached &&
+      cached.edgeVersion === this.edgeVersion &&
+      cached.root === this.root &&
+      cached.ratio === this.pprMinRankRatio
+    ) {
+      return cached.mask;
+    }
+    let hasDeep = false;
+    for (const [d, users] of this.usersByFollowDistance) {
+      if (d > DEFAULT_PPR_BFS_WARMUP_DISTANCE && users.size > 0) {
+        hasDeep = true;
+        break;
+      }
+    }
+    const mask = hasDeep ? computePprAdmittedMask(this, this.pprMinRankRatio) : null;
+    this.pprCache = {
+      edgeVersion: this.edgeVersion,
+      root: this.root,
+      ratio: this.pprMinRankRatio,
+      mask,
+    };
+    return mask;
+  }
+
+  private isIdPprAdmitted(id: number, mask: PprAdmittedMask | null): boolean {
+    if (mask === null) return true;
+    if (mask.denseBits !== null) {
+      return id >= 0 && id < mask.denseLen && ((mask.denseBits[id >>> 5] >>> (id & 31)) & 1) === 1;
+    }
+    return mask.sparseSet !== null && mask.sparseSet.has(id);
   }
 
   private materializeFollowers(): Map<number, Set<number>> {
@@ -799,10 +865,26 @@ export class SocialGraph {
     );
   }
 
-  getFollowDistance(user: string): number {
+  /** Raw breadth-first follow distance without Personalized PageRank admission gating. */
+  getRawFollowDistance(user: string): number {
     const id = this.known(user);
     const distance = id === undefined ? undefined : this.followDistanceByUser.get(id);
     return distance === undefined ? 1000 : distance;
+  }
+
+  /**
+   * Follow distance from root, enforcing lazy Personalized PageRank admission
+   * (`pprMinRankRatio`, default `3e-8`) for hops >= 3 so deep Sybil/airdrop
+   * swarms are rejected by default. Hops 0–2 always use the O(1) BFS fast path.
+   */
+  getFollowDistance(user: string): number {
+    const id = this.known(user);
+    const distance = id === undefined ? undefined : this.followDistanceByUser.get(id);
+    if (distance === undefined) return 1000;
+    if (distance <= DEFAULT_PPR_BFS_WARMUP_DISTANCE || this.pprMinRankRatio <= 0) {
+      return distance;
+    }
+    return this.isIdPprAdmitted(id!, this.getPprAdmittedMask()) ? distance : 1000;
   }
 
   /** Keeps the distance map and its per-distance buckets in step. */
@@ -1054,8 +1136,14 @@ export class SocialGraph {
   getUsersByFollowDistance(distance: number): Set<string> {
     const result = new Set<string>();
     const users = this.usersByFollowDistance.get(distance);
-    if (users) {
+    if (!users || users.size === 0) return result;
+    if (distance <= DEFAULT_PPR_BFS_WARMUP_DISTANCE || this.pprMinRankRatio <= 0) {
       for (const user of users) result.add(this.str(user));
+      return result;
+    }
+    const mask = this.getPprAdmittedMask();
+    for (const user of users) {
+      if (this.isIdPprAdmitted(user, mask)) result.add(this.str(user));
     }
     return result;
   }
@@ -1680,6 +1768,9 @@ export class SocialGraph {
     );
 
     if (!followEdgesChanged) {
+      if (other.mutedByUser.size > 0 || other.muteListCreatedAt.size > 0) {
+        this.edgeVersion++;
+      }
       if (this.recalculatingPromise) await this.recalculatingPromise;
       else if (this.followDistanceByUser.get(this.root) !== 0) {
         await this.recalculateFollowDistances(MERGE_RECALC_BATCH_SIZE);
@@ -1713,11 +1804,19 @@ export class SocialGraph {
 
   *userIterator(upToDistance?: number): Generator<string> {
     const distances = Array.from(this.usersByFollowDistance.keys()).sort((a, b) => a - b);
+    let mask: PprAdmittedMask | null | undefined;
     for (const distance of distances) {
       if (upToDistance !== undefined && distance > upToDistance) break;
       const users = this.usersByFollowDistance.get(distance);
-      if (!users) continue;
-      for (const user of users) yield this.str(user);
+      if (!users || users.size === 0) continue;
+      if (distance <= DEFAULT_PPR_BFS_WARMUP_DISTANCE || this.pprMinRankRatio <= 0) {
+        for (const user of users) yield this.str(user);
+      } else {
+        if (mask === undefined) mask = this.getPprAdmittedMask();
+        for (const user of users) {
+          if (this.isIdPprAdmitted(user, mask)) yield this.str(user);
+        }
+      }
     }
   }
 

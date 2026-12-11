@@ -67,7 +67,7 @@ export interface RankingResult {
 }
 
 export const DEFAULT_PPR_DAMPING = 0.5;
-export const DEFAULT_PPR_MIN_RANK_RATIO = 1e-8;
+export const DEFAULT_PPR_MIN_RANK_RATIO = 3e-8;
 export const DEFAULT_PPR_BFS_WARMUP_DISTANCE = 2;
 export const DEFAULT_PPR_TOLERANCE = 1e-8;
 export const DEFAULT_PPR_MAX_ITERATIONS = 64;
@@ -472,7 +472,15 @@ function runPageRankLoop(
         const contribution = v * scale;
         const start = offsets[i];
         const end = offsets[i + 1];
-        for (let j = start; j < end; j++) {
+        let j = start;
+        const end4 = end - 3;
+        for (; j < end4; j += 4) {
+          next[targets[j]] += contribution;
+          next[targets[j + 1]] += contribution;
+          next[targets[j + 2]] += contribution;
+          next[targets[j + 3]] += contribution;
+        }
+        for (; j < end; j++) {
           next[targets[j]] += contribution;
         }
       }
@@ -956,4 +964,57 @@ export function crawlFrontierAtDistance(
     total: frontier.length,
   });
   return frontier;
+}
+
+export interface PprAdmittedMask {
+  denseBits: Uint32Array | null;
+  denseLen: number;
+  sparseSet: Set<number> | null;
+}
+
+/**
+ * Compute a compact bitset of numeric user IDs admitted by Personalized PageRank
+ * under the default propagation policy (no pubkey string allocations).
+ */
+export function computePprAdmittedMask(
+  graph: RankingGraph,
+  minRankRatio = DEFAULT_PPR_MIN_RANK_RATIO,
+): PprAdmittedMask {
+  const warmupDistance = DEFAULT_PPR_BFS_WARMUP_DISTANCE;
+  const pass = runCleanGraphPass(graph, {
+    mode: 'ppr',
+    pprMinRankRatio: minRankRatio,
+    pprBfsWarmupDistance: warmupDistance,
+  });
+  const idsAny = graph.getInternalData().ids as { isDense?: boolean; denseLength?: number };
+  const denseLen = idsAny.isDense && typeof idsAny.denseLength === 'number' ? idsAny.denseLength : 0;
+  if (denseLen > 0) {
+    const denseBits = new Uint32Array((denseLen + 31) >>> 5);
+    const order = pass.order;
+    const dists = pass.distances;
+    const scores = pass.scores;
+    const minScore = pass.minScore;
+    const ranPpr = pass.ranPpr;
+    for (let i = 0; i < order.length; i++) {
+      if (!ranPpr || dists[i] <= warmupDistance || scores![i] >= minScore) {
+        const id = order[i];
+        if (id >= 0 && id < denseLen) {
+          denseBits[id >>> 5] |= 1 << (id & 31);
+        }
+      }
+    }
+    return { denseBits, denseLen, sparseSet: null };
+  }
+  const sparseSet = new Set<number>();
+  const order = pass.order;
+  const dists = pass.distances;
+  const scores = pass.scores;
+  const minScore = pass.minScore;
+  const ranPpr = pass.ranPpr;
+  for (let i = 0; i < order.length; i++) {
+    if (!ranPpr || dists[i] <= warmupDistance || scores![i] >= minScore) {
+      sparseSet.add(order[i]);
+    }
+  }
+  return { denseBits: null, denseLen: 0, sparseSet };
 }

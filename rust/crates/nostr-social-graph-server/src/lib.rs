@@ -1048,6 +1048,19 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     );
 
     let initial_build_options = config.graph_build_options(None);
+    let prune =
+        graph.prune_non_admitted_deep_follows(&initial_build_options, &initial_churn_bridges);
+    if prune.cleared_follow_lists > 0 || prune.cleared_mute_lists > 0 || prune.removed_users > 0 {
+        let muted_removed = graph.remove_muted_not_followed_users();
+        info!(
+            "startup PPR prune: cleared {} follow lists, {} mute lists, removed {} deep users and {} unfollowed muted users (remaining {} users)",
+            prune.cleared_follow_lists,
+            prune.cleared_mute_lists,
+            prune.removed_users,
+            muted_removed,
+            graph.size().users
+        );
+    }
     forwarding::refresh_allowlist(&graph, &initial_build_options, &initial_churn_bridges)?;
     trim_allocator();
     let graph = Arc::new(RwLock::new(graph));
@@ -1829,7 +1842,23 @@ async fn sync_loop(
             .await;
         }
         {
+            let churn_bridges = churn
+                .read()
+                .expect("churn lock poisoned")
+                .high_churn_pubkeys(unix_timestamp());
             let mut graph_guard = graph.write().expect("graph lock poisoned");
+            let prune =
+                graph_guard.prune_non_admitted_deep_follows(&allowlist_options, &churn_bridges);
+            if prune.cleared_follow_lists > 0
+                || prune.cleared_mute_lists > 0
+                || prune.removed_users > 0
+            {
+                info!(
+                    "PPR prune: cleared {} follow lists, {} mute lists, removed {} deep users",
+                    prune.cleared_follow_lists, prune.cleared_mute_lists, prune.removed_users
+                );
+                trim_allocator();
+            }
             let removed = graph_guard.remove_muted_not_followed_users();
             if removed > 0 {
                 info!("removed {removed} muted users without followers");

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::str;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use indexmap::{IndexMap, IndexSet};
@@ -27,8 +28,8 @@ pub use rating::*;
 pub mod graph_builder;
 pub use graph_builder::{
     DEFAULT_PPR_BFS_WARMUP_DISTANCE, DEFAULT_PPR_DAMPING, DEFAULT_PPR_MAX_ITERATIONS,
-    DEFAULT_PPR_MIN_RANK_RATIO, DEFAULT_PPR_TOLERANCE, GraphBuildOptions, GraphBuildProgress,
-    GraphBuildResult, GraphBuildStage, GraphBuilderMode,
+    DEFAULT_PPR_MIN_RANK_RATIO, DEFAULT_PPR_TOLERANCE, DeepPruneStats, GraphBuildOptions,
+    GraphBuildProgress, GraphBuildResult, GraphBuildStage, GraphBuilderMode,
 };
 
 pub mod ranking;
@@ -353,7 +354,7 @@ impl ReportTargets {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SocialGraph {
     list_revisions: IndexMap<(u32, u32), CompactRevision>,
     root: u32,
@@ -372,6 +373,34 @@ pub struct SocialGraph {
     duplicate_report_counts: HashMap<(u32, u32), u32>,
     deleted_report_events: HashSet<(u32, [u8; 32])>,
     ids: UniqueIds,
+    ppr_min_rank_ratio: f64,
+    ppr_admitted_cache: OnceLock<Option<IdSet>>,
+}
+
+impl Default for SocialGraph {
+    fn default() -> Self {
+        Self {
+            list_revisions: IndexMap::new(),
+            root: 0,
+            root_str: String::new(),
+            follow_distance_by_user: DistanceMap::default(),
+            users_by_follow_distance: IndexMap::new(),
+            followed_by_user: IndexMap::new(),
+            followers_by_user: IndexMap::new(),
+            follow_list_created_at: IndexMap::new(),
+            muted_by_user: IndexMap::new(),
+            user_muted_by: IndexMap::new(),
+            mute_list_created_at: IndexMap::new(),
+            reported_by_user: IndexMap::new(),
+            user_reported_by: IndexMap::new(),
+            report_events: HashMap::new(),
+            duplicate_report_counts: HashMap::new(),
+            deleted_report_events: HashSet::new(),
+            ids: UniqueIds::default(),
+            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_admitted_cache: OnceLock::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -412,6 +441,32 @@ impl SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
+            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_admitted_cache: OnceLock::new(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_ppr_cache(&mut self) {
+        self.ppr_admitted_cache.take();
+    }
+
+    /// Minimum Personalized PageRank score relative to `direct_seed` required for
+    /// `get_follow_distance` / `get_users_by_follow_distance` admission at distance >= 3.
+    /// Set to `0.0` to disable PPR admission and expose raw BFS distances.
+    pub fn get_ppr_min_rank_ratio(&self) -> f64 {
+        self.ppr_min_rank_ratio
+    }
+
+    pub fn set_ppr_min_rank_ratio(&mut self, ratio: f64) {
+        let normalized = if ratio.is_finite() && ratio > 0.0 {
+            ratio
+        } else {
+            0.0
+        };
+        if (self.ppr_min_rank_ratio - normalized).abs() > 0.0 {
+            self.ppr_min_rank_ratio = normalized;
+            self.invalidate_ppr_cache();
         }
     }
 
@@ -538,6 +593,9 @@ impl SocialGraph {
             .get(&rater_id)
             .is_some_and(|targets| targets.contains(target_id));
         self.private_add_follower(target_id, rater_id);
+        if !already_present {
+            self.invalidate_ppr_cache();
+        }
         self.follow_list_created_at
             .entry(rater_id)
             .and_modify(|existing| *existing = (*existing).max(created_at))
@@ -565,6 +623,7 @@ impl SocialGraph {
                 .entry(target_id)
                 .or_default()
                 .insert(rater_id);
+            self.invalidate_ppr_cache();
         }
         self.mute_list_created_at
             .entry(rater_id)
@@ -574,6 +633,7 @@ impl SocialGraph {
     }
 
     pub fn recalculate_follow_distances(&mut self) {
+        self.invalidate_ppr_cache();
         let dense_hint = dense_hint_for(&self.ids);
         self.follow_distance_by_user
             .clear_with_dense_hint(dense_hint);
@@ -607,13 +667,37 @@ impl SocialGraph {
         }
     }
 
-    pub fn get_follow_distance(&self, user: &str) -> u32 {
+    /// Raw breadth-first follow distance without Personalized PageRank admission gating.
+    pub fn get_raw_follow_distance(&self, user: &str) -> u32 {
         let Some(user_id) = self.ids.existing_id(user) else {
             return UNKNOWN_FOLLOW_DISTANCE;
         };
         self.follow_distance_by_user
             .get(user_id)
             .unwrap_or(UNKNOWN_FOLLOW_DISTANCE)
+    }
+
+    /// Follow distance from `root`, enforcing lazy Personalized PageRank admission
+    /// (`ppr_min_rank_ratio`, default `3e-8`) for hops >= 3 so deep Sybil/airdrop
+    /// swarms are rejected by default. Hops 0–2 always use the O(1) BFS fast path.
+    pub fn get_follow_distance(&self, user: &str) -> u32 {
+        let Some(user_id) = self.ids.existing_id(user) else {
+            return UNKNOWN_FOLLOW_DISTANCE;
+        };
+        let Some(distance) = self.follow_distance_by_user.get(user_id) else {
+            return UNKNOWN_FOLLOW_DISTANCE;
+        };
+        if distance <= DEFAULT_PPR_BFS_WARMUP_DISTANCE || self.ppr_min_rank_ratio <= 0.0 {
+            return distance;
+        }
+        let admitted = self
+            .ppr_admitted_cache
+            .get_or_init(|| self.compute_ppr_admitted_set());
+        match admitted {
+            None => distance,
+            Some(set) if set.contains(user_id) => distance,
+            Some(_) => UNKNOWN_FOLLOW_DISTANCE,
+        }
     }
 
     pub fn is_following(&self, follower: &str, followed_user: &str) -> bool {
@@ -858,12 +942,29 @@ impl SocialGraph {
     }
 
     pub fn get_users_by_follow_distance(&self, distance: u32) -> Vec<String> {
-        self.users_by_follow_distance
-            .get(&distance)
-            .into_iter()
-            .flat_map(|users| users.iter())
-            .filter_map(|id| self.ids.str_owned(*id).ok())
-            .collect()
+        let Some(users) = self.users_by_follow_distance.get(&distance) else {
+            return Vec::new();
+        };
+        if distance <= DEFAULT_PPR_BFS_WARMUP_DISTANCE || self.ppr_min_rank_ratio <= 0.0 {
+            return users
+                .iter()
+                .filter_map(|id| self.ids.str_owned(*id).ok())
+                .collect();
+        }
+        let admitted = self
+            .ppr_admitted_cache
+            .get_or_init(|| self.compute_ppr_admitted_set());
+        match admitted {
+            None => users
+                .iter()
+                .filter_map(|id| self.ids.str_owned(*id).ok())
+                .collect(),
+            Some(set) => users
+                .iter()
+                .filter(|id| set.contains(**id))
+                .filter_map(|id| self.ids.str_owned(*id).ok())
+                .collect(),
+        }
     }
 
     pub fn users_in_distance_order(&self, up_to_distance: Option<u32>) -> Vec<String> {
@@ -1117,9 +1218,14 @@ impl SocialGraph {
                 users_to_remove.insert(*user);
             }
         }
+        self.remove_users_by_id(&users_to_remove)
+    }
+
+    pub(crate) fn remove_users_by_id(&mut self, users_to_remove: &HashSet<u32>) -> usize {
         if users_to_remove.is_empty() {
             return 0;
         }
+        self.invalidate_ppr_cache();
 
         // Stable bulk retention visits each entry/edge once. Repeated shift_remove
         // would compact these indexed collections once for every removed user.
@@ -1314,6 +1420,8 @@ impl SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
+            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_admitted_cache: OnceLock::new(),
         };
 
         if aliases_repaired {
@@ -2070,6 +2178,8 @@ impl SocialGraph {
                 duplicate_report_counts: HashMap::new(),
                 deleted_report_events: HashSet::new(),
                 ids,
+                ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+                ppr_admitted_cache: OnceLock::new(),
             };
             graph.recalculate_follow_distances();
             return Ok(graph);
@@ -2218,6 +2328,8 @@ impl SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
+            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_admitted_cache: OnceLock::new(),
         };
         graph.recalculate_follow_distances();
         Ok(graph)
@@ -2408,6 +2520,7 @@ impl SocialGraph {
             added: added.len(),
             removed: removed.len(),
         };
+        self.invalidate_ppr_cache();
         update_reverse_edges(&mut self.followers_by_user, author, &removed, &added);
 
         // Batch distance updates for all edges changed by this event so each
@@ -2447,6 +2560,7 @@ impl SocialGraph {
             return;
         };
         update_reverse_edges(&mut self.user_muted_by, author, &removed, &added);
+        self.invalidate_ppr_cache();
     }
 
     fn handle_report(&mut self, author: u32, id: &str, tags: &[Vec<String>]) {
@@ -2468,6 +2582,7 @@ impl SocialGraph {
             self.report_events
                 .insert(eid, (author, ReportTargets::from_slice(&targets)));
         }
+        let mut mutated = false;
         for target in targets {
             let inserted = self
                 .reported_by_user
@@ -2479,6 +2594,7 @@ impl SocialGraph {
                     .entry(target)
                     .or_default()
                     .insert(author);
+                mutated = true;
             } else if event_id.is_some() {
                 let count = self
                     .duplicate_report_counts
@@ -2486,6 +2602,9 @@ impl SocialGraph {
                     .or_insert(1);
                 *count = count.saturating_add(1);
             }
+        }
+        if mutated {
+            self.invalidate_ppr_cache();
         }
     }
 
@@ -2522,6 +2641,7 @@ impl SocialGraph {
                     .remove(&eid)
                     .expect("verified stored report");
                 self.deleted_report_events.insert((author, eid));
+                let mut mutated = false;
                 for &target in targets.as_slice() {
                     if let Some(count) = self.duplicate_report_counts.get_mut(&(author, target)) {
                         if *count > 2 {
@@ -2532,7 +2652,9 @@ impl SocialGraph {
                         continue;
                     }
                     if let Some(reported) = self.reported_by_user.get_mut(&author) {
-                        reported.remove(target);
+                        if reported.remove(target) {
+                            mutated = true;
+                        }
                         if reported.is_empty() {
                             self.reported_by_user.shift_remove(&author);
                         }
@@ -2543,6 +2665,9 @@ impl SocialGraph {
                             self.user_reported_by.shift_remove(&target);
                         }
                     }
+                }
+                if mutated {
+                    self.invalidate_ppr_cache();
                 }
             } else if has_k_1984 {
                 self.deleted_report_events.insert((author, eid));

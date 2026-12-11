@@ -177,6 +177,8 @@ impl SocialGraph {
             duplicate_report_counts: std::collections::HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
+            ppr_min_rank_ratio: crate::DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_admitted_cache: std::sync::OnceLock::new(),
         };
         graph.recalculate_follow_distances();
 

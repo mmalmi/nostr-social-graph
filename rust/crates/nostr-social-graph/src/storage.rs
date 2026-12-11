@@ -804,6 +804,7 @@ pub(crate) fn accepts_compact_revision(
 
 /// Compact bitset for dense numeric node IDs (57 KiB at 460k nodes), falling
 /// back to a `HashSet<u32>` for sparse legacy ID spaces.
+#[derive(Debug, Clone)]
 pub(crate) enum IdSet {
     Dense { words: Vec<u64>, limit: usize },
     Sparse(HashSet<u32>),

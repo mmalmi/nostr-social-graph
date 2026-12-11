@@ -12,7 +12,7 @@
 //! computed directly over dense internal `u32` IDs without allocating or
 //! hashing pubkey strings for intermediate nodes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -22,7 +22,7 @@ use crate::storage::IdSet;
 use crate::{PropagationPolicy, SocialGraph, dense_hint_for};
 
 pub const DEFAULT_PPR_DAMPING: f64 = 0.5;
-pub const DEFAULT_PPR_MIN_RANK_RATIO: f64 = 1e-8;
+pub const DEFAULT_PPR_MIN_RANK_RATIO: f64 = 3e-8;
 pub const DEFAULT_PPR_BFS_WARMUP_DISTANCE: u32 = 2;
 pub const DEFAULT_PPR_TOLERANCE: f64 = 1e-8;
 pub const DEFAULT_PPR_MAX_ITERATIONS: usize = 64;
@@ -171,6 +171,13 @@ pub struct GraphBuildResult {
     pub ppr_converged: bool,
     pub candidate_nodes: usize,
     pub filtered_out_by_ppr: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeepPruneStats {
+    pub cleared_follow_lists: usize,
+    pub cleared_mute_lists: usize,
+    pub removed_users: usize,
 }
 
 struct CleanGraphPass {
@@ -325,6 +332,159 @@ impl SocialGraph {
             total: frontier.len(),
         });
         frontier
+    }
+
+    /// Prune outgoing follow/mute lists of non-admitted deep (`> ppr_bfs_warmup_distance`)
+    /// or unreachable users under `options`, then remove any non-root users left without
+    /// incoming followers, mutes, or reports.
+    ///
+    /// Preserves all warmup (`<= ppr_bfs_warmup_distance`) users' lists so bad-neighborhood
+    /// bridge and overmute detection remain exact, and preserves every admitted user's
+    /// outgoing follow list so out-degrees, PPR scores, and `complete` revisions stay intact.
+    pub fn prune_non_admitted_deep_follows(
+        &mut self,
+        options: &GraphBuildOptions,
+        extra_non_propagating: &[String],
+    ) -> DeepPruneStats {
+        if options.mode != GraphBuilderMode::Ppr || options.sanitized_min_rank_ratio() <= 0.0 {
+            return DeepPruneStats::default();
+        }
+        let pass = self.run_clean_graph_pass(options, extra_non_propagating, &mut |_| {});
+        if !pass.ran_ppr {
+            return DeepPruneStats::default();
+        }
+
+        let dense_hint = dense_hint_for(&self.ids);
+        let mut keep_lists = IdSet::with_dense_hint(dense_hint);
+        keep_lists.insert(self.root);
+        for (&distance, users) in &self.users_by_follow_distance {
+            if distance <= options.ppr_bfs_warmup_distance {
+                for &id in users {
+                    keep_lists.insert(id);
+                }
+            }
+        }
+        for (idx, &id) in pass.order.iter().enumerate() {
+            if pass.distances[idx] <= options.ppr_bfs_warmup_distance
+                || pass.scores[idx] >= pass.min_score
+            {
+                keep_lists.insert(id);
+            }
+        }
+
+        let mut cleared_follow_lists = 0usize;
+        let mut cleared_mute_lists = 0usize;
+        let mut cleared_follow_owners = IdSet::with_dense_hint(dense_hint);
+        let mut cleared_mute_owners = IdSet::with_dense_hint(dense_hint);
+
+        self.followed_by_user.retain(|&owner, _| {
+            if keep_lists.contains(owner) {
+                true
+            } else {
+                cleared_follow_lists += 1;
+                cleared_follow_owners.insert(owner);
+                false
+            }
+        });
+        if cleared_follow_lists > 0 {
+            self.follow_list_created_at
+                .retain(|&owner, _| !cleared_follow_owners.contains(owner));
+            self.list_revisions
+                .retain(|&(owner, kind), _| kind != 3 || !cleared_follow_owners.contains(owner));
+            for followers in self.followers_by_user.values_mut() {
+                followers.retain(|user| !cleared_follow_owners.contains(*user));
+            }
+            self.followers_by_user.retain(|_, set| !set.is_empty());
+        }
+
+        self.muted_by_user.retain(|&owner, _| {
+            if keep_lists.contains(owner) {
+                true
+            } else {
+                cleared_mute_lists += 1;
+                cleared_mute_owners.insert(owner);
+                false
+            }
+        });
+        if cleared_mute_lists > 0 {
+            self.mute_list_created_at
+                .retain(|&owner, _| !cleared_mute_owners.contains(owner));
+            self.list_revisions.retain(|&(owner, kind), _| {
+                kind != 10_000 || !cleared_mute_owners.contains(owner)
+            });
+            for muters in self.user_muted_by.values_mut() {
+                muters.retain(|user| !cleared_mute_owners.contains(*user));
+            }
+            self.user_muted_by.retain(|_, set| !set.is_empty());
+        }
+
+        let mut users_to_remove = HashSet::new();
+        for (id, _) in self.ids.iter() {
+            if id == self.root || keep_lists.contains(id) {
+                continue;
+            }
+            if self
+                .followers_by_user
+                .get(&id)
+                .is_some_and(|set| !set.is_empty())
+            {
+                continue;
+            }
+            if self
+                .user_muted_by
+                .get(&id)
+                .is_some_and(|set| !set.is_empty())
+                || self
+                    .user_reported_by
+                    .get(&id)
+                    .is_some_and(|set| !set.is_empty())
+            {
+                continue;
+            }
+            users_to_remove.insert(id);
+        }
+
+        let removed_users = self.remove_users_by_id(&users_to_remove);
+        if cleared_follow_lists > 0 || cleared_mute_lists > 0 || removed_users > 0 {
+            self.invalidate_ppr_cache();
+        }
+        if cleared_follow_lists > 0 || removed_users > 0 {
+            self.recalculate_follow_distances();
+        }
+
+        DeepPruneStats {
+            cleared_follow_lists,
+            cleared_mute_lists,
+            removed_users,
+        }
+    }
+
+    pub(crate) fn compute_ppr_admitted_set(&self) -> Option<IdSet> {
+        if !self.ppr_min_rank_ratio.is_finite() || self.ppr_min_rank_ratio <= 0.0 {
+            return None;
+        }
+        let has_deep = self
+            .users_by_follow_distance
+            .iter()
+            .any(|(&d, users)| d > DEFAULT_PPR_BFS_WARMUP_DISTANCE && !users.is_empty());
+        if !has_deep {
+            return None;
+        }
+        let options = GraphBuildOptions {
+            ppr_min_rank_ratio: self.ppr_min_rank_ratio,
+            ..GraphBuildOptions::ppr()
+        };
+        let pass = self.run_clean_graph_pass(&options, &[], &mut |_| {});
+        let mut admitted = IdSet::with_dense_hint(dense_hint_for(&self.ids));
+        for (idx, &id) in pass.order.iter().enumerate() {
+            if !pass.ran_ppr
+                || pass.distances[idx] <= options.ppr_bfs_warmup_distance
+                || pass.scores[idx] >= pass.min_score
+            {
+                admitted.insert(id);
+            }
+        }
+        Some(admitted)
     }
 
     fn run_clean_graph_pass<F>(
@@ -893,5 +1053,163 @@ mod tests {
                 pair[1]
             );
         }
+    }
+
+    #[test]
+    fn prune_non_admitted_deep_follows_removes_airdrop_swarm_and_preserves_admitted_outdegrees() {
+        let root = pk(1);
+        let d1_clean = pk(2);
+        let d2_legit = pk(3);
+        let d3_legit = pk(4);
+        let d4_legit = pk(5);
+        let d2_mass = pk(6);
+        let d3_airdrop_entry = pk(7);
+
+        let mut graph = SocialGraph::new(&root);
+        graph.handle_event(
+            &follow_event(&root, std::slice::from_ref(&d1_clean), 100),
+            true,
+            1.0,
+        );
+        // d1 -> d2_legit + d2_mass + 80 peers so d2_mass gets modest mass
+        let mut d1_follows = vec![d2_legit.clone(), d2_mass.clone()];
+        for i in 100..180 {
+            d1_follows.push(pk(i));
+        }
+        graph.handle_event(&follow_event(&d1_clean, &d1_follows, 101), true, 1.0);
+
+        // Legitimate small community d2_legit -> d3_legit -> d4_legit
+        graph.handle_event(
+            &follow_event(&d2_legit, std::slice::from_ref(&d3_legit), 102),
+            true,
+            1.0,
+        );
+        graph.handle_event(
+            &follow_event(&d3_legit, std::slice::from_ref(&d4_legit), 103),
+            true,
+            1.0,
+        );
+
+        // Mass follower at d2 follows 250 accounts including d3_airdrop_entry
+        let mut d2_mass_follows = vec![d3_airdrop_entry.clone()];
+        for i in 1_000..1_250 {
+            d2_mass_follows.push(pk(i));
+        }
+        graph.handle_event(&follow_event(&d2_mass, &d2_mass_follows, 104), true, 1.0);
+
+        // d3_airdrop_entry fans out to 300 d4 bots (well below 1e-6 threshold we'll use in test)
+        let d4_bots: Vec<String> = (2_000..2_300).map(pk).collect();
+        let mut entry_ev = follow_event(&d3_airdrop_entry, &d4_bots, 105);
+        entry_ev.id = pk(99_001);
+        graph.handle_event(&entry_ev, true, 1.0);
+
+        // First two d4 bots fan out into 100 d5 airdrop bots with mutual cycles among d5
+        let d5_bots: Vec<String> = (3_000..3_100).map(pk).collect();
+        graph.handle_event(&follow_event(&d4_bots[0], &d5_bots[..60], 106), true, 1.0);
+        graph.handle_event(&follow_event(&d4_bots[1], &d5_bots[40..], 107), true, 1.0);
+        graph.handle_event(
+            &follow_event(&d5_bots[0], std::slice::from_ref(&d5_bots[1]), 108),
+            true,
+            1.0,
+        );
+        graph.handle_event(
+            &follow_event(&d5_bots[1], std::slice::from_ref(&d5_bots[0]), 109),
+            true,
+            1.0,
+        );
+
+        let options = GraphBuildOptions {
+            ppr_min_rank_ratio: 1e-6,
+            ..GraphBuildOptions::ppr()
+        };
+        let built_before = graph.build_graph_users(&options, &[]);
+        assert!(built_before.users.contains(&d4_legit));
+        assert!(built_before.users.contains(&d3_airdrop_entry));
+        assert!(!built_before.users.contains(&d4_bots[0]));
+        assert!(!built_before.users.contains(&d5_bots[0]));
+
+        let stats = graph.prune_non_admitted_deep_follows(&options, &[]);
+        assert_eq!(stats.cleared_follow_lists, 4); // d4_bots[0], d4_bots[1], d5_bots[0], d5_bots[1]
+        assert_eq!(stats.removed_users, d5_bots.len());
+        // All 100 d5 bots (including cyclic ones) are gone
+        for bot in &d5_bots {
+            assert_eq!(graph.get_follow_distance(bot), 1000);
+        }
+        // d3_airdrop_entry keeps its exact out-degree (300) and complete revision
+        assert_eq!(graph.get_followed_by_user(&d3_airdrop_entry).len(), 300);
+        assert!(
+            graph
+                .get_list_revision(&d3_airdrop_entry, 3)
+                .expect("revision")
+                .complete
+        );
+        // d4_bots lost their outgoing follow lists
+        assert!(graph.get_followed_by_user(&d4_bots[0]).is_empty());
+        // Legitimate community stays intact with identical PPR admission
+        let built_after = graph.build_graph_users(&options, &[]);
+        assert_eq!(built_before.users, built_after.users);
+        // Second prune is idempotent
+        let second = graph.prune_non_admitted_deep_follows(&options, &[]);
+        assert_eq!(second, DeepPruneStats::default());
+    }
+
+    #[test]
+    fn get_follow_distance_enforces_lazy_ppr_admission_by_default_and_invalidates_on_mutation() {
+        let root = pk(1);
+        let d1 = pk(2);
+        let d2_legit = pk(3);
+        let d3_legit = pk(4);
+        let d4_legit = pk(5);
+        let d2_mass = pk(6);
+        let d3_entry = pk(7);
+
+        let mut graph = SocialGraph::new(&root);
+        assert_eq!(graph.get_ppr_min_rank_ratio(), DEFAULT_PPR_MIN_RANK_RATIO);
+        graph.set_ppr_min_rank_ratio(1e-6);
+
+        graph.handle_event(&follow_event(&root, std::slice::from_ref(&d1), 100), true, 1.0);
+        let mut d1_follows = vec![d2_legit.clone(), d2_mass.clone()];
+        for i in 100..180 {
+            d1_follows.push(pk(i));
+        }
+        graph.handle_event(&follow_event(&d1, &d1_follows, 101), true, 1.0);
+        graph.handle_event(
+            &follow_event(&d2_legit, std::slice::from_ref(&d3_legit), 102),
+            true,
+            1.0,
+        );
+        graph.handle_event(
+            &follow_event(&d3_legit, std::slice::from_ref(&d4_legit), 103),
+            true,
+            1.0,
+        );
+        let mut d2_mass_follows = vec![d3_entry.clone()];
+        for i in 1_000..1_250 {
+            d2_mass_follows.push(pk(i));
+        }
+        graph.handle_event(&follow_event(&d2_mass, &d2_mass_follows, 104), true, 1.0);
+        let d4_bots: Vec<String> = (2_000..2_300).map(pk).collect();
+        graph.handle_event(&follow_event(&d3_entry, &d4_bots, 105), true, 1.0);
+
+        // Hops 0-2 always admitted, legit d3/d4 admitted, low-PPR d4 bots rejected
+        assert_eq!(graph.get_follow_distance(&d2_mass), 2);
+        assert_eq!(graph.get_follow_distance(&d4_legit), 4);
+        assert_eq!(graph.get_follow_distance(&d4_bots[0]), 1000);
+        assert_eq!(graph.get_raw_follow_distance(&d4_bots[0]), 4);
+        let d4_users = graph.get_users_by_follow_distance(4);
+        assert!(d4_users.contains(&d4_legit));
+        assert!(!d4_users.contains(&d4_bots[0]));
+
+        // Mutating graph to connect d2_legit -> d4_bots[0] invalidates cache and admits it
+        graph.handle_event(
+            &follow_event(&d2_legit, &[d3_legit.clone(), d4_bots[0].clone()], 106),
+            true,
+            1.0,
+        );
+        assert_eq!(graph.get_follow_distance(&d4_bots[0]), 3);
+
+        // Disabling PPR admission exposes raw BFS distances for remaining d4 bots
+        graph.set_ppr_min_rank_ratio(0.0);
+        assert_eq!(graph.get_follow_distance(&d4_bots[1]), 4);
     }
 }
