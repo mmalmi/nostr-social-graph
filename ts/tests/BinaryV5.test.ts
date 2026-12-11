@@ -63,8 +63,7 @@ describe('binary v5 codec and compact internal storage', () => {
     expect(restored.isFollowing(uuid, utf8)).toBe(true);
     expect(restored.getFollowDistance(bob)).toBe(1);
     expect(restored.getFollowDistance(uuid)).toBe(2);
-    expect(restored.getRawFollowDistance(utf8)).toBe(3);
-    expect(restored.getFollowDistance(utf8)).toBe(1000);
+    expect(restored.getFollowDistance(utf8)).toBe(3);
     expect(restored.getFollowListCreatedAt(bob)).toBe(1100);
     expect(restored.getMuteListCreatedAt(bob)).toBe(1300);
     expect(restored.isMuting(root, carol)).toBe(true);

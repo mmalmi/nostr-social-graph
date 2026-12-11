@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4.1 - 2026-12-11
+
+- Keep exact BFS follow distances by default in `SocialGraph` (`pprMinRankRatio` / `ppr_min_rank_ratio` defaults to `0`, preserving longer distances; PPR admission remains opt-in via `setPprMinRankRatio` / `set_ppr_min_rank_ratio`) in Rust (`nostr-social-graph` 0.2.8) and TypeScript.
+- Make Personalized PageRank (`ppr`) threshold gentler (`DEFAULT_PPR_MIN_RANK_RATIO = 1e-9`) and root-degree-fair (normalizing threshold seed against `max(directCount, min(warmupCount, 200))` so low-follow roots are not over-penalized at deeper organic hops while still filtering diluted Sybil swarms).
+- Remove PPR crawl gating and destructive deep-follow pruning from `nostr-social-graph-server`: graph and profile crawling now default to policy-filtered BFS (`GRAPH_CRAWL_BUILDER=bfs`, keeping overmute, bad-neighborhood bridge, and high-churn filters), while `/allowlist` and `allowlist.txt` continue using PPR (`GRAPH_BUILDER=ppr`).
+
 ## 4.4.0 - 2026-12-08
 
 - Default Personalized PageRank (`ppr`) graph builder (`mode: 'ppr'` default, `'bfs'` optional) in Rust (`nostr-social-graph` 0.2.7), TypeScript (`nostr-social-graph/ranking`: `buildGraphUsers`, `crawlFrontierAtDistance`), and `nostr-social-graph-server` (`GRAPH_BUILDER=ppr|bfs`, `/allowlist?builder=ppr|bfs`), preserving full `PropagationPolicy` rules (overmuted exclusion, root mutes, active NIP-56 reports, bad-neighborhood bridges, and high-churn `kind 3` bots) and stage `onProgress` reporting.

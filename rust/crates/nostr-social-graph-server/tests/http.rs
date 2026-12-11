@@ -587,12 +587,12 @@ async fn allowlist_defaults_to_ppr_and_allows_optional_bfs_builder() {
     );
 
     let sybil_feeder = pk(3_000);
-    let mut junk: Vec<String> = (3_000..4_000).map(pk).collect();
+    let mut junk: Vec<String> = (3_000..7_000).map(pk).collect();
     junk[0] = sybil_feeder.clone();
     let junk_refs: Vec<&str> = junk.iter().map(String::as_str).collect();
     graph.handle_event(&event(&hop2[199], 3, 1_040, junk_refs), true, 1.0);
 
-    let sybil_bots: Vec<String> = (5_000..6_000).map(pk).collect();
+    let sybil_bots: Vec<String> = (10_000..14_000).map(pk).collect();
     let bot_refs: Vec<&str> = sybil_bots.iter().map(String::as_str).collect();
     graph.handle_event(&event(&sybil_feeder, 3, 1_050, bot_refs), true, 1.0);
 

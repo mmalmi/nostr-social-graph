@@ -8,9 +8,10 @@
 //!
 //! In `Ppr` mode (default), hops `0..=ppr_bfs_warmup_distance` (default `2`)
 //! are admitted by policy-filtered BFS and deeper hops (`>= 3`) are gated by
-//! personalized PageRank mass (`score >= direct_seed * ppr_min_rank_ratio`),
-//! computed directly over dense internal `u32` IDs without allocating or
-//! hashing pubkey strings for intermediate nodes.
+//! personalized PageRank mass (`score >= threshold_seed * ppr_min_rank_ratio`,
+//! where `threshold_seed` caps small root out-degrees against the warmup neighborhood
+//! so low-follow roots are not over-penalized), computed directly over dense
+//! internal `u32` IDs without allocating or hashing pubkey strings for intermediate nodes.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -22,10 +23,11 @@ use crate::storage::IdSet;
 use crate::{PropagationPolicy, SocialGraph, dense_hint_for};
 
 pub const DEFAULT_PPR_DAMPING: f64 = 0.5;
-pub const DEFAULT_PPR_MIN_RANK_RATIO: f64 = 3e-8;
+pub const DEFAULT_PPR_MIN_RANK_RATIO: f64 = 1e-9;
 pub const DEFAULT_PPR_BFS_WARMUP_DISTANCE: u32 = 2;
 pub const DEFAULT_PPR_TOLERANCE: f64 = 1e-8;
 pub const DEFAULT_PPR_MAX_ITERATIONS: usize = 64;
+const PPR_THRESHOLD_REF_DIRECT_COUNT: usize = 200;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -756,7 +758,19 @@ impl SocialGraph {
             max_iterations,
             on_progress,
         );
-        let min_score = direct_seed * min_rank_ratio;
+        let direct_count = offsets.get(1).copied().unwrap_or(0) as usize;
+        let warmup_count = distances
+            .iter()
+            .filter(|&&d| d > 0 && d <= options.ppr_bfs_warmup_distance)
+            .count();
+        let effective_direct_count =
+            direct_count.max(warmup_count.min(PPR_THRESHOLD_REF_DIRECT_COUNT));
+        let threshold_seed = if effective_direct_count == 0 {
+            0.0
+        } else {
+            (1.0 - damping) * damping / effective_direct_count as f64
+        };
+        let min_score = threshold_seed * min_rank_ratio;
 
         CleanGraphPass {
             order,
@@ -924,14 +938,14 @@ mod tests {
             1.0,
         );
 
-        // Diluted sybil chain: hop2[199] follows 1,000 accounts including sybil_feeder,
-        // and sybil_feeder follows 1,000 sybil bots.
+        // Diluted sybil chain: hop2[199] follows 4,000 accounts including sybil_feeder,
+        // and sybil_feeder follows 4,000 sybil bots.
         let sybil_feeder = pk(3_000);
-        let mut h2_spam_follows: Vec<String> = (3_000..4_000).map(pk).collect();
+        let mut h2_spam_follows: Vec<String> = (3_000..7_000).map(pk).collect();
         h2_spam_follows[0] = sybil_feeder.clone();
         graph.handle_event(&follow_event(&hop2[199], &h2_spam_follows, 104), true, 1.0);
 
-        let sybil_bots: Vec<String> = (5_000..6_000).map(pk).collect();
+        let sybil_bots: Vec<String> = (10_000..14_000).map(pk).collect();
         graph.handle_event(&follow_event(&sybil_feeder, &sybil_bots, 105), true, 1.0);
 
         let bfs = graph.build_graph_users(&GraphBuildOptions::bfs(), &[]);
@@ -943,7 +957,7 @@ mod tests {
         assert!(ppr.users.contains(&organic_h3));
         assert!(ppr.users.contains(&organic_h4));
         assert!(!ppr.users.contains(&sybil_bots[0]));
-        assert!(ppr.filtered_out_by_ppr >= 1_000);
+        assert!(ppr.filtered_out_by_ppr >= 4_000);
 
         // Crawl frontier at distance 4 skips the diluted sybil swarm in PPR mode.
         let frontier_ppr = graph.crawl_frontier_at_distance(4, &GraphBuildOptions::ppr(), &[]);
@@ -1119,7 +1133,7 @@ mod tests {
         );
 
         let options = GraphBuildOptions {
-            ppr_min_rank_ratio: 1e-6,
+            ppr_min_rank_ratio: 1e-5,
             ..GraphBuildOptions::ppr()
         };
         let built_before = graph.build_graph_users(&options, &[]);
@@ -1154,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn get_follow_distance_enforces_lazy_ppr_admission_by_default_and_invalidates_on_mutation() {
+    fn get_follow_distance_exposes_longer_distances_by_default_and_supports_opt_in_ppr_admission() {
         let root = pk(1);
         let d1 = pk(2);
         let d2_legit = pk(3);
@@ -1164,8 +1178,7 @@ mod tests {
         let d3_entry = pk(7);
 
         let mut graph = SocialGraph::new(&root);
-        assert_eq!(graph.get_ppr_min_rank_ratio(), DEFAULT_PPR_MIN_RANK_RATIO);
-        graph.set_ppr_min_rank_ratio(1e-6);
+        assert_eq!(graph.get_ppr_min_rank_ratio(), 0.0);
 
         graph.handle_event(&follow_event(&root, std::slice::from_ref(&d1), 100), true, 1.0);
         let mut d1_follows = vec![d2_legit.clone(), d2_mass.clone()];
@@ -1191,7 +1204,13 @@ mod tests {
         let d4_bots: Vec<String> = (2_000..2_300).map(pk).collect();
         graph.handle_event(&follow_event(&d3_entry, &d4_bots, 105), true, 1.0);
 
-        // Hops 0-2 always admitted, legit d3/d4 admitted, low-PPR d4 bots rejected
+        // By default, get_follow_distance exposes exact BFS distances at all depths
+        assert_eq!(graph.get_follow_distance(&d4_legit), 4);
+        assert_eq!(graph.get_follow_distance(&d4_bots[0]), 4);
+        assert!(graph.get_users_by_follow_distance(4).contains(&d4_bots[0]));
+
+        // Opting into PPR admission gates low-PPR d4 bots while preserving legit d3/d4
+        graph.set_ppr_min_rank_ratio(1e-5);
         assert_eq!(graph.get_follow_distance(&d2_mass), 2);
         assert_eq!(graph.get_follow_distance(&d4_legit), 4);
         assert_eq!(graph.get_follow_distance(&d4_bots[0]), 1000);
@@ -1208,8 +1227,36 @@ mod tests {
         );
         assert_eq!(graph.get_follow_distance(&d4_bots[0]), 3);
 
-        // Disabling PPR admission exposes raw BFS distances for remaining d4 bots
+        // Disabling PPR admission restores raw BFS distances for remaining d4 bots
         graph.set_ppr_min_rank_ratio(0.0);
         assert_eq!(graph.get_follow_distance(&d4_bots[1]), 4);
+    }
+
+    #[test]
+    fn low_follow_root_is_not_over_penalized_for_deeper_organic_hops() {
+        let root = pk(1);
+        let hub = pk(2);
+        let mut graph = SocialGraph::new(&root);
+        // Root follows only 1 hub; hub follows 300 users; one of them follows 300 users;
+        // one of those follows 300 users; one of those follows a hop-5 organic user.
+        graph.handle_event(&follow_event(&root, std::slice::from_ref(&hub), 100), true, 1.0);
+        let d2: Vec<String> = (100..400).map(pk).collect();
+        graph.handle_event(&follow_event(&hub, &d2, 101), true, 1.0);
+        let d3: Vec<String> = (1_000..1_300).map(pk).collect();
+        graph.handle_event(&follow_event(&d2[0], &d3, 102), true, 1.0);
+        let d4: Vec<String> = (2_000..2_300).map(pk).collect();
+        graph.handle_event(&follow_event(&d3[0], &d4, 103), true, 1.0);
+        let d5_organic = pk(9_999);
+        graph.handle_event(
+            &follow_event(&d4[0], std::slice::from_ref(&d5_organic), 104),
+            true,
+            1.0,
+        );
+
+        let built = graph.build_graph_users(&GraphBuildOptions::ppr(), &[]);
+        assert!(
+            built.users.contains(&d5_organic),
+            "low-follow root should still admit organic hop-5 user through a normal hub"
+        );
     }
 }

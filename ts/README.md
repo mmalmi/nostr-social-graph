@@ -35,7 +35,7 @@ Notes:
 - Lower-level `IdentityGraph*` exports are the neutral fact-roster primitives used by `NostrIdentity`.
 - Unknown authors are ignored by default. Pass `true` when ingesting from a cold start.
 - `await graph.setRoot(pubkey)` before reading follow distances for a new root.
-- Follow distances and `getUsersByFollowDistance` stay exact as lists change and lazily enforce Personalized PageRank admission at hops `3+` by default (`3e-8`, O(1) fast path for hops `0–2`; use `getRawFollowDistance` or `setPprMinRankRatio(0)` for raw BFS):
+- Follow distances and `getUsersByFollowDistance` stay exact at all depths as lists change (opt into lazy Personalized PageRank admission at hops `3+` with `setPprMinRankRatio(DEFAULT_PPR_MIN_RANK_RATIO)`):
   `handleEvent`, `addFollower` and `removeFollower` update everyone reached
   through the changed edge. `recalculateFollowDistances()` is only needed after
   editing `getInternalData()` maps directly; `fromBinary`, `merge` and `setRoot`

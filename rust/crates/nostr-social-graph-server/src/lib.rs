@@ -716,6 +716,7 @@ pub struct ServerConfig {
     pub root: String,
     pub relay_urls: Vec<String>,
     pub graph_builder: GraphBuilderMode,
+    pub crawl_builder: GraphBuilderMode,
     pub ppr_damping: f64,
     pub ppr_min_rank_ratio: f64,
     pub ppr_bfs_warmup_distance: u32,
@@ -739,16 +740,16 @@ fn default_allowlist_build_options() -> GraphBuildOptions {
     }
 }
 
-fn parse_graph_builder_mode(raw: Option<String>) -> GraphBuilderMode {
+fn parse_graph_builder_mode(raw: Option<String>, default: GraphBuilderMode) -> GraphBuilderMode {
     match raw {
         Some(value) => match value.parse::<GraphBuilderMode>() {
             Ok(mode) => mode,
             Err(error) => {
-                warn!("invalid GRAPH_BUILDER value; falling back to ppr: {error}");
-                GraphBuilderMode::Ppr
+                warn!("invalid builder mode value; falling back to {default}: {error}");
+                default
             }
         },
-        None => GraphBuilderMode::Ppr,
+        None => default,
     }
 }
 
@@ -783,6 +784,13 @@ impl ServerConfig {
         }
     }
 
+    pub fn crawl_build_options(&self, max_distance: Option<u32>) -> GraphBuildOptions {
+        GraphBuildOptions {
+            mode: self.crawl_builder,
+            ..self.graph_build_options(max_distance)
+        }
+    }
+
     pub fn from_env() -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let data_dir = std::env::var_os("DATA_DIR")
@@ -814,6 +822,13 @@ impl ServerConfig {
                 std::env::var("GRAPH_BUILDER")
                     .ok()
                     .or_else(|| std::env::var("SOCIAL_GRAPH_BUILDER").ok()),
+                GraphBuilderMode::Ppr,
+            ),
+            crawl_builder: parse_graph_builder_mode(
+                std::env::var("GRAPH_CRAWL_BUILDER")
+                    .ok()
+                    .or_else(|| std::env::var("SOCIAL_GRAPH_CRAWL_BUILDER").ok()),
+                GraphBuilderMode::Bfs,
             ),
             ppr_damping: parse_env_f64("PPR_DAMPING", DEFAULT_PPR_DAMPING),
             ppr_min_rank_ratio: parse_env_f64("PPR_MIN_RANK_RATIO", DEFAULT_PPR_MIN_RANK_RATIO),
@@ -1039,28 +1054,16 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     profiles.write_profile_index(&config.profile_index_path)?;
 
     info!(
-        "loaded graph with {} users, {} reports, {} high-churn bridges and {} profiles (builder={})",
+        "loaded graph with {} users, {} reports, {} high-churn bridges and {} profiles (allowlist_builder={}, crawl_builder={})",
         graph.size().users,
         graph.report_count(),
         initial_churn_bridges.len(),
         profiles.profile_count(),
-        config.graph_builder
+        config.graph_builder,
+        config.crawl_builder
     );
 
     let initial_build_options = config.graph_build_options(None);
-    let prune =
-        graph.prune_non_admitted_deep_follows(&initial_build_options, &initial_churn_bridges);
-    if prune.cleared_follow_lists > 0 || prune.cleared_mute_lists > 0 || prune.removed_users > 0 {
-        let muted_removed = graph.remove_muted_not_followed_users();
-        info!(
-            "startup PPR prune: cleared {} follow lists, {} mute lists, removed {} deep users and {} unfollowed muted users (remaining {} users)",
-            prune.cleared_follow_lists,
-            prune.cleared_mute_lists,
-            prune.removed_users,
-            muted_removed,
-            graph.size().users
-        );
-    }
     forwarding::refresh_allowlist(&graph, &initial_build_options, &initial_churn_bridges)?;
     trim_allocator();
     let graph = Arc::new(RwLock::new(graph));
@@ -1842,23 +1845,7 @@ async fn sync_loop(
             .await;
         }
         {
-            let churn_bridges = churn
-                .read()
-                .expect("churn lock poisoned")
-                .high_churn_pubkeys(unix_timestamp());
             let mut graph_guard = graph.write().expect("graph lock poisoned");
-            let prune =
-                graph_guard.prune_non_admitted_deep_follows(&allowlist_options, &churn_bridges);
-            if prune.cleared_follow_lists > 0
-                || prune.cleared_mute_lists > 0
-                || prune.removed_users > 0
-            {
-                info!(
-                    "PPR prune: cleared {} follow lists, {} mute lists, removed {} deep users",
-                    prune.cleared_follow_lists, prune.cleared_mute_lists, prune.removed_users
-                );
-                trim_allocator();
-            }
             let removed = graph_guard.remove_muted_not_followed_users();
             if removed > 0 {
                 info!("removed {removed} muted users without followers");
@@ -2176,7 +2163,8 @@ async fn sync_graph_once(
     forwarder: Option<&Forwarder>,
 ) -> Result<()> {
     let mut current_distance = 0u32;
-    let build_options = config.graph_build_options(None);
+    let allowlist_options = config.graph_build_options(None);
+    let crawl_options = config.crawl_build_options(None);
 
     loop {
         if config
@@ -2192,8 +2180,8 @@ async fn sync_graph_once(
             .high_churn_pubkeys(unix_timestamp());
         let authors = {
             let guard = graph.read().expect("graph lock poisoned");
-            forwarding::refresh_allowlist(&guard, &build_options, &churn_bridges)?;
-            guard.crawl_frontier_at_distance(current_distance, &build_options, &churn_bridges)
+            forwarding::refresh_allowlist(&guard, &allowlist_options, &churn_bridges)?;
+            guard.crawl_frontier_at_distance(current_distance, &crawl_options, &churn_bridges)
         };
 
         if authors.is_empty() {
@@ -2216,7 +2204,7 @@ async fn sync_graph_once(
             "crawling {} authors at distance {} via {} builder",
             authors.len(),
             current_distance,
-            config.graph_builder
+            config.crawl_builder
         );
 
         graph_crawl::fetch_distance(
@@ -2581,7 +2569,7 @@ async fn sync_profiles_once(
         .read()
         .expect("churn lock poisoned")
         .high_churn_pubkeys(unix_timestamp());
-    let profile_options = config.graph_build_options(config.profile_distance);
+    let profile_options = config.crawl_build_options(config.profile_distance);
     let mut authors = graph
         .read()
         .expect("graph lock poisoned")
@@ -2833,6 +2821,29 @@ mod tests {
                 "wss://relay-b.example".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn crawl_defaults_to_bfs_while_allowlist_defaults_to_ppr() {
+        assert_eq!(
+            parse_graph_builder_mode(None, GraphBuilderMode::Bfs),
+            GraphBuilderMode::Bfs
+        );
+        assert_eq!(
+            parse_graph_builder_mode(None, GraphBuilderMode::Ppr),
+            GraphBuilderMode::Ppr
+        );
+        let mut config = ServerConfig::from_env();
+        config.graph_builder = GraphBuilderMode::Ppr;
+        config.crawl_builder = GraphBuilderMode::Bfs;
+        config.ppr_min_rank_ratio = DEFAULT_PPR_MIN_RANK_RATIO;
+
+        let allowlist = config.graph_build_options(Some(4));
+        let crawl = config.crawl_build_options(Some(4));
+        assert_eq!(allowlist.mode, GraphBuilderMode::Ppr);
+        assert_eq!(crawl.mode, GraphBuilderMode::Bfs);
+        assert_eq!(allowlist.ppr_min_rank_ratio, 1e-9);
+        assert_eq!(crawl.max_distance, Some(4));
     }
 }
 

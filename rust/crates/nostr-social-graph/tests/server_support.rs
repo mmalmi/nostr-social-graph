@@ -123,9 +123,8 @@ fn non_overmuted_users_in_distance_order_excludes_overmuted_and_unconnected_user
         0.0,
     );
     assert!(!graph.is_overmuted(&overmuted_child, 1.0));
-    assert_eq!(graph.get_raw_follow_distance(&overmuted_child), 3);
-    assert_eq!(graph.get_follow_distance(&overmuted_child), 1000);
-    assert!(!graph.users_in_distance_order(None).contains(&overmuted_child));
+    assert_eq!(graph.get_follow_distance(&overmuted_child), 3);
+    assert!(graph.users_in_distance_order(None).contains(&overmuted_child));
     let filtered = graph.non_overmuted_users_in_distance_order(None, 1.0);
     assert!(!filtered.contains(&overmuted_child));
     assert!(!filtered.contains(&overmuted_grandchild));

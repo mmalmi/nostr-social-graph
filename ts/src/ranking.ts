@@ -67,10 +67,11 @@ export interface RankingResult {
 }
 
 export const DEFAULT_PPR_DAMPING = 0.5;
-export const DEFAULT_PPR_MIN_RANK_RATIO = 3e-8;
+export const DEFAULT_PPR_MIN_RANK_RATIO = 1e-9;
 export const DEFAULT_PPR_BFS_WARMUP_DISTANCE = 2;
 export const DEFAULT_PPR_TOLERANCE = 1e-8;
 export const DEFAULT_PPR_MAX_ITERATIONS = 64;
+const PPR_THRESHOLD_REF_DIRECT_COUNT = 200;
 
 export type GraphBuilderMode = 'ppr' | 'bfs';
 export type GraphBuildStage = 'policy_masks' | 'frontier_bfs' | 'page_rank' | 'finalize';
@@ -855,6 +856,18 @@ function runCleanGraphPass(
         }
       : undefined,
   );
+  const directCount = offsets.length > 1 ? offsets[1] - offsets[0] : 0;
+  let warmupCount = 0;
+  for (let i = 0; i < distances.length; i++) {
+    const d = distances[i];
+    if (d > 0 && d <= warmupDistance) warmupCount++;
+  }
+  const effectiveDirectCount = Math.max(
+    directCount,
+    Math.min(warmupCount, PPR_THRESHOLD_REF_DIRECT_COUNT),
+  );
+  const thresholdSeed =
+    effectiveDirectCount > 0 ? ((1 - damping) * damping) / effectiveDirectCount : 0;
   return {
     order,
     distances,
@@ -862,7 +875,7 @@ function runCleanGraphPass(
     sparseNonProp,
     scores: pr.values,
     directSeed: pr.directSeed,
-    minScore: pr.directSeed * minRankRatio,
+    minScore: thresholdSeed * minRankRatio,
     pprIterations: pr.iterations,
     pprConverged: pr.residual <= tolerance,
     ranPpr: true,

@@ -397,7 +397,7 @@ impl Default for SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids: UniqueIds::default(),
-            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_min_rank_ratio: 0.0,
             ppr_admitted_cache: OnceLock::new(),
         }
     }
@@ -441,7 +441,7 @@ impl SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
-            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_min_rank_ratio: 0.0,
             ppr_admitted_cache: OnceLock::new(),
         }
     }
@@ -451,9 +451,10 @@ impl SocialGraph {
         self.ppr_admitted_cache.take();
     }
 
-    /// Minimum Personalized PageRank score relative to `direct_seed` required for
+    /// Optional minimum Personalized PageRank score ratio required for
     /// `get_follow_distance` / `get_users_by_follow_distance` admission at distance >= 3.
-    /// Set to `0.0` to disable PPR admission and expose raw BFS distances.
+    /// Defaults to `0.0` (disabled, exposing exact BFS distances at all depths).
+    /// Pass e.g. `DEFAULT_PPR_MIN_RANK_RATIO` via `set_ppr_min_rank_ratio` to opt in.
     pub fn get_ppr_min_rank_ratio(&self) -> f64 {
         self.ppr_min_rank_ratio
     }
@@ -677,9 +678,10 @@ impl SocialGraph {
             .unwrap_or(UNKNOWN_FOLLOW_DISTANCE)
     }
 
-    /// Follow distance from `root`, enforcing lazy Personalized PageRank admission
-    /// (`ppr_min_rank_ratio`, default `3e-8`) for hops >= 3 so deep Sybil/airdrop
-    /// swarms are rejected by default. Hops 0–2 always use the O(1) BFS fast path.
+    /// Follow distance from `root`. Exposes exact BFS distances at all depths by default
+    /// (`ppr_min_rank_ratio == 0.0`). When a positive `ppr_min_rank_ratio` is configured via
+    /// [`SocialGraph::set_ppr_min_rank_ratio`], hops >= 3 lazily enforce cached Personalized
+    /// PageRank admission while hops 0–2 keep the O(1) BFS fast path.
     pub fn get_follow_distance(&self, user: &str) -> u32 {
         let Some(user_id) = self.ids.existing_id(user) else {
             return UNKNOWN_FOLLOW_DISTANCE;
@@ -1420,7 +1422,7 @@ impl SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
-            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_min_rank_ratio: 0.0,
             ppr_admitted_cache: OnceLock::new(),
         };
 
@@ -2328,7 +2330,7 @@ impl SocialGraph {
             duplicate_report_counts: HashMap::new(),
             deleted_report_events: HashSet::new(),
             ids,
-            ppr_min_rank_ratio: DEFAULT_PPR_MIN_RANK_RATIO,
+            ppr_min_rank_ratio: 0.0,
             ppr_admitted_cache: OnceLock::new(),
         };
         graph.recalculate_follow_distances();

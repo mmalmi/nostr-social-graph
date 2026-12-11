@@ -5,7 +5,6 @@ import { SocialGraphUtils, type PropagationPolicy } from './SocialGraphUtils.js'
 import {
   computePprAdmittedMask,
   DEFAULT_PPR_BFS_WARMUP_DISTANCE,
-  DEFAULT_PPR_MIN_RANK_RATIO,
   type PprAdmittedMask,
 } from './ranking.js';
 
@@ -240,7 +239,7 @@ export class SocialGraph {
   private ids = new UniqueIds();
   private recalculationRequested = false;
   private edgeVersion = 0;
-  private pprMinRankRatio = DEFAULT_PPR_MIN_RANK_RATIO;
+  private pprMinRankRatio = 0;
   private pprCache: {
     edgeVersion: number;
     root: number;
@@ -272,9 +271,10 @@ export class SocialGraph {
   }
 
   /**
-   * Minimum Personalized PageRank score relative to `directSeed` required for
+   * Optional minimum Personalized PageRank score ratio required for
    * `getFollowDistance` / `getUsersByFollowDistance` admission at distance >= 3.
-   * Set to `0` to disable PPR admission and expose raw BFS distances.
+   * Defaults to `0` (disabled, exposing exact BFS distances at all depths).
+   * Pass e.g. `DEFAULT_PPR_MIN_RANK_RATIO` via `setPprMinRankRatio` to opt in.
    */
   getPprMinRankRatio(): number {
     return this.pprMinRankRatio;
@@ -873,9 +873,10 @@ export class SocialGraph {
   }
 
   /**
-   * Follow distance from root, enforcing lazy Personalized PageRank admission
-   * (`pprMinRankRatio`, default `3e-8`) for hops >= 3 so deep Sybil/airdrop
-   * swarms are rejected by default. Hops 0–2 always use the O(1) BFS fast path.
+   * Follow distance from root. Exposes exact BFS distances at all depths by default
+   * (`pprMinRankRatio === 0`). When a positive `pprMinRankRatio` is configured via
+   * `setPprMinRankRatio`, hops >= 3 lazily enforce cached Personalized PageRank
+   * admission while hops 0–2 keep the O(1) BFS fast path.
    */
   getFollowDistance(user: string): number {
     const id = this.known(user);
