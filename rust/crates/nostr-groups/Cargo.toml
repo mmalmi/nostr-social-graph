@@ -1,0 +1,27 @@
+[package]
+name = "nostr-groups"
+version = "0.1.0"
+description = "Signed multi-admin Nostr group rosters and optional private key distribution"
+exclude = ["tests/repository_interop.rs"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["sharing"]
+sharing = ["nostr/nip59", "dep:aes-gcm", "dep:sha2", "dep:zeroize", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+nostr = { version = "0.44.7", features = ["std"] }
+anyhow.workspace = true
+hex.workspace = true
+getrandom = "0.3"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
+sha2 = { workspace = true, optional = true }
+zeroize = { version = "1", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

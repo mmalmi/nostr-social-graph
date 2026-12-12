@@ -34,6 +34,7 @@ done
 
 CRATES=(
     "nostr-identity"
+    "nostr-groups"
     "nostr-social-graph"
     "nostr-social-graph-heed"
     "nostr-social-graph-hashtree"

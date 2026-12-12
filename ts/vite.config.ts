@@ -13,7 +13,7 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      external: (id) => id === "nostr-tools" || id.startsWith("nostr-tools/"),
+      external: (id) => id === "@noble/curves/secp256k1.js" || id === "nostr-tools" || id.startsWith("nostr-tools/"),
     },
     lib: {
       entry: {
@@ -21,6 +21,7 @@ export default defineConfig({
         mobileGraphSnapshot: path.resolve(__dirname, "src/mobileGraphSnapshot.ts"),
         hashtreeSnapshot: path.resolve(__dirname, "src/hashtreeSnapshot.ts"),
         publicGraphSync: path.resolve(__dirname, "src/publicGraphSync.ts"),
+        groups: path.resolve(__dirname, "src/groups.ts"),
         ranking: path.resolve(__dirname, "src/ranking.ts"),
         privateEvents: path.resolve(__dirname, "src/privateEvents.ts"),
         privateContactFacts: path.resolve(__dirname, "src/privateContactFacts.ts"),

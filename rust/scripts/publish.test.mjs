@@ -16,11 +16,14 @@ test('publish plan lists crates in dependency order', () => {
     .trim()
     .split('\n')
     .filter(Boolean)
-    .filter((line) => line.startsWith('nostr-social-'));
+    .filter((line) => line.startsWith('nostr-'));
 
   assert.deepEqual(crates, [
+    'nostr-identity',
+    'nostr-groups',
     'nostr-social-graph',
     'nostr-social-graph-heed',
+    'nostr-social-graph-hashtree',
     'nostr-social-memory',
   ]);
 });

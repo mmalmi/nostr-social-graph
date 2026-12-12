@@ -44,6 +44,8 @@ def inner(config):
                 ['cargo', 'test', '--manifest-path', 'rust/Cargo.toml', '--locked', '--offline',
                  '-j1', '-p', 'nostr-social-graph', '--test', 'ranking', '--test', 'ranking_interop'],
                 ['cargo', 'test', '--manifest-path', 'rust/Cargo.toml', '--locked', '--offline',
+                 '-j1', '-p', 'nostr-groups'],
+                ['cargo', 'test', '--manifest-path', 'rust/Cargo.toml', '--locked', '--offline',
                  '-j1', '-p', 'nostr-social-graph-hashtree', '-p', 'nostr-social-graph-server'],
             ]
         else:

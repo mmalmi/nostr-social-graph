@@ -53,6 +53,7 @@ Distance `0` is you, `1` is a direct follow, and `2` is a follow of a follow. Ap
 
 ## Documentation
 
+- [Multi-admin Nostr groups](./rust/crates/nostr-groups/README.md) with optional private key distribution in Rust and TypeScript.
 - [TypeScript](./ts/README.md) and [Rust](./rust/README.md) — setup, APIs, ranking/builders, and server ops.
 - [Web app (iris-graph)](https://github.com/mmalmi/iris-graph), [TS server](./ts/server/README.md), [bootstrap snapshot](./ts/README.md#published-bootstrap-snapshot), and [Hashtree snapshot publication](./rust/crates/nostr-social-graph-server/SNAPSHOT_PUBLICATION.md).
 - [Private contact memory](./guides/private-contact-memory.md), [Fact events](./nips/fact-events.md), and [Experiments](./docs/EXPERIMENTS.md).
