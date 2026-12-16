@@ -276,6 +276,11 @@ attributes across key changes. It specifies additional verification rules.
 For roster operations, `prev` can reference other authorized signers'
 operations in the same profile history.
 
+Identity operations record individual changes. The
+[continuity rules](./identity-continuity.md#roster-changes-and-snapshots)
+retain each approver's signature and link changes to the reviewed heads.
+A kind `37368` snapshot alone cannot establish enrollment or removal.
+
 Roster operations and facet acceptance events use kind `7368` and MUST have
 empty `content`; parsers MUST reject non-empty `content`. Link requests use kind
 `7368` with encrypted `content`.
@@ -387,6 +392,10 @@ the whole group until the next revision.
 
 Each revision is a signed [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)
 kind `7368` operation with empty `content` and the complete resulting roster.
+For keyed groups this binds the exact membership to its epoch. Apply device
+changes from a linked identity through an authorized group revision. A
+device change alone cannot alter the group's signed membership.
+
 The founding event (genesis) uses a fresh random 32-byte subject suffix.
 The group ID is the **genesis event ID**. A recipient MUST authenticate and
 pin this ID through a trusted invitation or other authenticated channel.

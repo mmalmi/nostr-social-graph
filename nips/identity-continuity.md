@@ -33,8 +33,9 @@ clients opting into this draft. Generic roster projection alone is insufficient.
 
 1. **Start.** The first device self-signs a parentless `add_key` for its
    own `app` key with `admin`. Pin its event ID as the founding operation.
-   At first contact authenticate the pair, for example by scanning a QR code
-   in person. Otherwise show it as unverified. Store verified heads privately.
+   At first contact verify the presenting enrollment and current roster
+   heads, for example by scanning a QR code in person. Until then show
+   the profile as unverified.
 2. **Pair.** Compare the joining key and profile reference over an authenticated
    channel. An authorized device signs `add_key` with that exact key, purposes,
    minimum capabilities and current roster parents. Enroll each device
@@ -50,113 +51,196 @@ clients opting into this draft. Generic roster projection alone is insufficient.
    Use `set_key_capabilities` only to narrow or preserve rights. For more
    rights use a new enrollment and acceptance. A device can acknowledge a
    sibling with a signed `device` claim below. No number of acknowledgments
-   grants authority. A separate recovery key acts only within the recovery
-   policy agreed before loss.
+   grants authority. If all ordinary admins are lost, only a previously
+   enrolled backup admin can restore roster authority.
 4. **Replace.** Enroll and independently verify a successor before retiring
    the last admin. Save the reviewed roster as a private checkpoint. A
    surviving admin can repeat this process after the founder retires.
 
-**Trust limit.** A single admin can still enroll a key it controls and
-give it `attest` or `admin`. The two signatures prove both keys participated.
-They do not prove that two independent people approved. Do not grant admin
-by default to each paired device. Show users which devices can add others
-and which can speak for them.
+### Who can change the roster?
+
+Tell people when pairing that **an admin can remove even the founding
+device**. An admin can enroll more keys under its control. Two signatures
+prove both keys participated. They cannot distinguish an honest upgrade
+from a thief controlling the old key and its replacement. Leave admin off
+by default. Show which devices can enroll others or speak for the profile.
+
+For v1, a backup with roster authority must be explicitly enrolled before
+loss as a separate `recovery` key with `admin` and an acceptance for that
+add. It has the same powers, risks and removal rules as any admin. Store
+it offline. A `recover` capability alone gives no roster authority in this
+profile. Recovering content keys requires separate provision. A social
+link or a friend's introduction grants neither power.
+
+### Roster changes and snapshots
+
+Publish signed changes (deltas) to the device roster. Each `add_key`
+identifies an approver. Each `tombstone_key` removes one enrollment.
+Repeating a full list without those signatures loses the evidence needed
+to trace approvals. Rotate secrets separately for the remaining recipients.
+
+Link only the reviewed heads with `prev`. On a single branch link just
+the preceding operation. At a merge link every reconciled head. Accept
+redundant ancestor links from earlier writers after verifying them.
+On sync, fetch missing operations and acceptances back to verified history.
+An optional [snapshot](./fact-events.md#snapshots) can help find heads.
+Reuse a private cached roster only at the exact heads already verified.
+Never replace missing proofs, forget a branch or advance trust from a
+newer snapshot alone.
+
+## Remove from identity
+
+Keep one action, **Remove from identity**, and one final status, **Removed**.
+Omit the public reason by default. Lost, compromised and retired are never
+authorization inputs. One action may produce several signed operations.
+
+There are three separate decisions. The roster records what keys signed.
+A contact decides which changes to trust. A resource uses its own signed
+grants. An observer can pause locally without revoking access for everyone.
+
+### Record the change
+
+Follow each roster operation's `prev` links to the pinned founder. Verify
+IDs, signatures, UUID, parents, the signer's exact enrollment, acceptance
+and authority at those parents. Reject cycles and unrelated roots. A
+missing parent or proof leaves a change pending. Keep listening. A relay
+timeout or older head cannot undo a verified change.
+
+For every `add_key`, retain the **enrollment ID of the approving signer**
+at its parents. This gives a tree of approvals within the roster history.
+A history parent alone says nothing about who approved a device. Resolve
+a `tombstone_key` target to the latest unambiguous add for `target_pubkey`
+at its parents, including an already retired add. Store that ID with the
+removal. Never transfer an old removal to a later enrollment.
+
+- **Old device available.** After verifying the replacement's add and
+  signed acceptance, the old device signs its own `tombstone_key` with
+  the reviewed roster heads as parents. Any live device can retire itself,
+  including a non-admin. This ends its own rights. Earlier enrollments
+  keep their existing status without gaining independent verification.
+  Contacts can follow the handover without meeting the replacement first.
+- **Another admin removes the device.** Trace all direct and indirect
+  approvals, including through retired keys. Show the administrator the
+  affected devices. Quarantine unconfirmed dependents immediately during
+  review. Default each to removal. Record explicit signed tombstones for
+  those keys and the target.
+  Put the descendant removals before the final target tombstone in one
+  parent-linked sequence. The final operation commits to the whole review.
+  Confirm the surviving admin independently before relying on it. If the
+  review cannot finish, stop local use immediately and withhold new grants.
+- **Compromise discovered after retirement.** An unaffected admin can
+  repeat the tombstone for the retired enrollment and perform the same
+  review. This can remove keys the retired device planted. If the pubkey
+  has since rejoined, review the old add's descendants by ID and tombstone
+  the affected live enrollments explicitly. Never guess which add was meant.
+
+Keep the exact add, acceptance and removal proofs. A raw list of currently
+active pubkeys loses this history. Self-retirement by non-admins and the
+effect of a repeated tombstone are proposed verification rules. Existing
+generic projectors alone do not enforce them.
+
+### When the replacement removes its approver
+
+At first contact verify the profile reference, presenting device's exact
+add and current heads over an authenticated channel. A private checkpoint
+records that evidence and only the other enrollments the person explicitly
+confirmed. Automatic sync, timestamps, votes and ordinary pairing cannot
+advance it.
+
+1. When another key signs the removal, trace approvals from the target. Stop a
+   path at an independently checked enrollment. If the removing signer
+   depends on the target without such a break, the signer cannot establish
+   its own independence by removing its approver. Mark the signer, target
+   and dependent grants **Contested**. Pause their rights locally. Do not
+   finalize the removal or follow changes based on it. Apply this same
+   test to a capability reduction that would strip the approver's rights.
+2. An unaffected checked admin can settle the conflict with signed removals
+   and fresh enrollments. Otherwise ask the person directly. Show the
+   disputed operation and verify the exact add ID and heads. Confirming
+   the signer permits the removal. Confirming the target rejects the
+   attempted removal and its dependents and quarantines the signer locally.
+   Neither side's signature alone settles the dispute.
+3. For an accepted removal, immediately stop trusting the removed enrollment.
+   Apply explicit signed removals on an uncontested branch. For sensitive
+   use after another admin removes a key, automatically hold unchecked
+   descendants locally back to the last safe checkpoint. With no checkpoint,
+   hold all dependents. Exempt a clean self-retirement. This private hold
+   cannot edit the roster or generate group removals. A direct check can
+   clear a local hold on a live enrollment. It cannot revive a removed ID
+   or a rejected fork grant.
 
 ### Conflicting histories
 
-For roster operations, `prev` names roster parents, including those signed by
-other authorized keys. Follow them back to the pinned founding operation.
-Reject unrelated roots, cycles and unauthorized operations. Check event IDs,
-signatures, subjects and required fields before using any history. A relay
-timeout, partial history or an older head cannot undo a verified change.
-Keep listening for missing evidence. These rules cannot detect a change
-withheld by every source.
+Check for stale operations **before** comparing heads. Use causal links,
+never claimed dates. Recompute when previously hidden evidence arrives.
 
-1. If neither head descends from the other, pause grants. Keep only the
-   same enrollments and capabilities that survive on **every** branch.
-   Apply all verified removals. Quarantine additions outside that common
-   history, including concurrent grants by a removed admin and their
-   descendants. Recheck previously seen grants when a fork arrives late.
-2. To merge, a surviving admin signs `set_key_capabilities` for itself with
-   its unchanged surviving capabilities and `prev` links to **all** divergent
-   heads. Require the same admin enrollment on every branch. A merge keeps
-   removals and never activates a quarantined grant. Keeping that device
-   requires a fresh `add_key` descending from the merge and a fresh acceptance.
-3. A recovery key cannot act after its own removal in an ancestor. If the
-   recovery key and last admin concurrently remove one another, honor both
-   removals and start a fresh profile. Never use timestamps to pick a winner.
-   If no authority survives, follow the total-loss procedure below.
+- If two admins concurrently remove each other and neither removal was
+  previously verified, contest both together. Never break the tie by
+  event ID or processing order. Preserve a previously verified removal
+  against a late counter-removal. Prior verification means a decision
+  saved before this review, never the first event in a batch. Observers
+  with different prior evidence may disagree and need a new direct check.
+- Once a removal is verified and accepted, discard operations signed by
+  that enrollment outside the ancestry of its removal, including attempts
+  to remove other keys. Quarantine additions on those invalid paths and
+  grants that depend on them. They cannot create a blocking fork. A new
+  branch from a removed founder cannot erase its replacement.
+- For remaining divergent heads, pause conflicting grants. Quarantine
+  unchecked branch-only additions pending a merge. Absence from one branch
+  cannot revoke an independently checked enrollment. Keep valid removals and
+  restrictions. Never accept a capability increase by merging.
+- An unaffected checked admin can merge if its exact add and admin grant
+  are verified and no branch removed or demoted it. It signs
+  `set_key_capabilities` for itself with unchanged surviving rights and
+  `prev` links to all verified heads. Recheck its authority against the
+  combined history. Merging never activates a quarantined add. Require a
+  fresh add after the merge and a fresh acceptance to retain that device.
 
-## What can be revoked?
+### Reapproval and withdrawal
 
-- **Enrollment.** An authorized roster `tombstone_key` removes the target
-  within this profile. Rejoining requires an authorized `add_key` descending
-  from the tombstone via `prev` and a fresh acceptance naming the new add.
-  Prefer a new key if the old one may be exposed.
-- **Social link.** Require the same two signatures for a `profile` key with
-  zero capabilities. A single profile admin can unlink it, optionally with
-  reason `compromised`. The social signer can also disown the link. Show
-  the warning only in the context of this trusted profile. A compromised
-  key may point elsewhere, so require fresh verification before inviting
-  a different profile.
-  No device count or report count invalidates an npub globally. An admin
-  able to enroll devices could manufacture a voting majority.
-- **Recovery.** Use a separate key. Unlinking never silently changes recovery
-  rights. If a compromised key had secret or recovery access, separately
-  revoke that authority, review its enrollments and rotate affected secrets.
-- **Access.** Use [Groups](./fact-events.md#groups) for membership and
-  key rotation. Applications following a pinned profile remove affected
-  device grants and rotate affected keys on verified loss. An unlink alone
-  leaves those grants intact. A group removal has no effect on a person's
-  other profiles or groups.
+A quarantined fork add is inactive and needs no prior tombstone. If a
+device is still live, have it retire itself before an unaffected admin
+issues a new add. Otherwise use the full removal review. A new add must
+descend from applicable roster removals and have a fresh matching
+acceptance. Prefer a new key after exposure. Reapproval only helps viewers
+who trust the approving admin. Others need a direct check. If no independent
+authority survives, use the previously enrolled backup or follow the
+[total-loss procedure](#total-loss).
 
-### Remove from identity
+Use an in-history `tombstone_key` for every admin or recovery retirement.
+An acceptance withdrawal outside the roster cannot order an admin's grants.
+If one arrives, immediately suspend that enrollment. Hold its additions
+and their descendants unless already in the ancestry of a verified head
+signed by an unaffected surviving admin. Require such an admin to anchor
+the removal with a roster tombstone. Never restore an addition merely
+because it claims an earlier date.
 
-Use one action, **Remove from identity**, and one resulting status,
-**Removed**. People cannot always tell whether someone used a missing
-device. Omit the public reason by default. Labels such as lost, compromised
-or retired never decide which keys remain trusted.
+### What changes in groups?
 
-Show the devices the key admitted, including indirect additions. Let the
-user confirm the last roster they independently checked. For a routine
-upgrade they can verify the current list, including the replacement key.
-When unsure, use the last known safe list or none. Never delay removal
-while waiting for a review.
+Each [group revision](./fact-events.md#signed-roster) still signs the
+complete resulting roster. This gives each rotation one exact recipient
+set. For profile-based grants, resource admins bind the profile reference,
+enrollment ID and pubkey in the signed access policy. Keep that mapping
+private with the corresponding revision.
+Members enforce the same signed grants. Never rebuild a shared list from
+each member's private checkpoints. A member concerned about a contested
+device may pause their own publishing.
 
-After verifying a roster removal against its parent state or a
-[self-withdrawal](#when-a-key-withdraws-consent), each viewer applies
-the following rule to its pinned profile, even on a single branch.
+On verified loss, resource admins remove affected grants and rotate exposed
+keys before further publication. Coalesce losses into one update. Preserve
+unrelated grants. Explicitly approve any return of a removed device.
+A profile change alone cannot reinstate it. Rotation cannot recall data
+already read.
 
-1. **Remove** the exact enrollment. For a tombstone resolve `target_pubkey`
-   to its active add in the parent state. Keep the signed evidence.
-2. **Trace approvals.** For every accepted `add_key`, record which exact
-   enrollment authorized its signer in the parent state. Follow those
-   approval links from the removed enrollment through every generation,
-   even through keys that have since retired. A `prev` link alone cannot
-   establish who approved a device.
-3. **Quarantine automatically.** Stop a path at an enrollment independently
-   verified in the viewer's last safe checkpoint. Quarantine every other
-   dependent enrollment on that path. Without a checkpoint, quarantine
-   all descendants. Recompute on late evidence. Missing authorization
-   evidence leaves a grant pending. A later checkpoint cannot clear a
-   recorded removal or quarantine, including a [fork](#conflicting-histories).
-4. **Enforce locally.** Contacts independently reject quarantined keys for
-   admin, recovery, attestation and access decisions. Resource admins stop
-   delivering secrets, remove affected grants and rotate exposed keys as
-   for a verified removal. Preserve unrelated grants. Neither action needs
-   the cooperation of the affected devices.
-5. **Restore deliberately.** Require a fresh add by an unaffected admin
-   and a matching new acceptance. The add must descend from the tombstone.
-   For self-withdrawal, apply the distinct-add rule below. Tombstone any
-   still-live enrollment before reusing its pubkey. A quarantined key
-   cannot approve itself or its descendants. If no independent authority
-   remains, use prearranged recovery or the [total-loss procedure](#total-loss).
+### Social links and recovery
 
-A checkpoint records the pinned history, reviewed heads and exact enrollment
-IDs accepted as safe. It is private to the verifier. Normal sync, a timestamp,
-a later roster supplied by the affected keys or a device vote cannot advance
-it. If an earlier compromise comes to light, move the boundary back and
-recheck. This can stop future access. It cannot recall data already read.
+A social `profile` key needs the same add and acceptance with zero
+capabilities. A profile admin can unlink it, optionally with reason
+`compromised`. The signer can also disown the link.
+Scope warnings to that profile. No device count or report count invalidates
+an npub globally. Verify a different profile before inviting it. Unlinking
+leaves existing grants and separate recovery authority intact. Revoke
+exposed recovery keys explicitly and rotate affected secrets.
 
 ### Dates and historical events
 
@@ -176,8 +260,8 @@ when the key signed or who controlled it. No timestamp service is required.
   show prior verification, keep a private record of the signed event and
   the roster evidence used at the time. This never restores current rights.
 - A newly received old-looking statement from a removed or quarantined key
-  gets no active trust. A late enrollment must pass the same ancestry and
-  checkpoint checks as every other enrollment. An early date grants no exception.
+  gets no active trust. A late enrollment must pass the same ancestry, removal
+  and fork checks as other enrollments, plus local verification policy.
   Keep valid withdrawals effective regardless of arrival order.
 
 ### When a key withdraws consent
@@ -193,10 +277,10 @@ retires the **entire** acceptance and its enrollment ID permanently, even
 for an older multi-purpose acceptance. A second acceptance for the same
 add cannot undo withdrawal.
 
-Self-withdrawal sits outside the roster's `prev` history. Require a distinct
-authorized add ID and a fresh matching acceptance to rejoin. Never infer
-causal order from `revoked_at`. Keep ambiguous legacy evidence pending
-for review. A key cannot withdraw someone else's acceptance.
+Require a distinct authorized add ID and a fresh acceptance to rejoin.
+Apply the [admin withdrawal rules](#reapproval-and-withdrawal) when the
+key could enroll devices. Never infer causal order from `revoked_at`.
+Keep ambiguous evidence pending. A key can withdraw only its own acceptance.
 
 ## People attest to attributes
 
@@ -359,11 +443,21 @@ walkthrough. Verify the event IDs and references independently of file order.
 3. `replacement` starts a new profile. `samePerson` is Bea's introduction.
    A viewer who already trusts Bea can review the match. No access moves.
 
-In the [signed removal example](../ts/tests/identityRemoval.test.ts), A
-enrolls R and the viewer verifies both. A then adds B and B adds C. R adds
-D and removes A. Quarantine B and C automatically. R was independently
-verified, so R and D keep their grants. Even if B backdates another
-enrollment to before the checkpoint, it gains no authority.
+The [signed removal cases](../ts/tests/identityRemoval.test.ts) start with
+A enrolling R. R enrolls D in the examples with two branches.
+
+- If A signs its own retirement, R stays active even for a contact who
+  checked only A. If R tries to eject A instead, that contact contests
+  the change. A direct check of R can settle it.
+- If A secretly adds B and B adds C on a branch outside the accepted
+  removal of A, quarantine B and C automatically. Even a branch starting
+  before R joined cannot displace R or D. Backdating makes no difference.
+- If B and C were visible when A retired, an unaffected R can explicitly
+  remove C, B and then the retired A. All observers accepting that review
+  see the same exclusions. No private device list travels with the removal.
+- If A and R remove each other concurrently, a fresh viewer contests
+  both in either arrival order. A viewer who previously verified a removal
+  keeps it against a late competing branch.
 
 Also test a repeated UUID with another founder, a replayed acceptance after
 re-enrollment and a revoked admin's concurrent grant followed by a merge.
