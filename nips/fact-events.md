@@ -127,7 +127,8 @@ Kind `7368` events MAY link other fact operations:
 ["e", "<event-id>", "", "dispute"]
 ```
 
-- `prev`: previous operation by the same author for the same subject
+- `prev`: previous operation by the same author for the same subject, unless
+  a profile defines shared history with authorized co-authors
 - `replace`: operation this author intends to supersede
 - `dispute`: operation this author disputes
 
@@ -268,6 +269,12 @@ not affect that policy. Haps versions before 0.1.6 do not enforce warnings.
 The `nostr-identity` implementation defines profile identity events on top of
 fact operations. Generic fact-event consumers do not need to implement this
 profile.
+
+The [identity continuity draft](./identity-continuity.md) describes how
+devices can sign each other's enrollments and how people can vouch for
+attributes across key changes. It specifies additional verification rules.
+For roster operations, `prev` can reference other authorized signers'
+operations in the same profile history.
 
 Roster operations and facet acceptance events use kind `7368` and MUST have
 empty `content`; parsers MUST reject non-empty `content`. Link requests use kind

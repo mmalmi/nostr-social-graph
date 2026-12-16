@@ -1,0 +1,255 @@
+{
+  "alicePhone": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000001,
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["p","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["actor_pubkey","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["client_nonce","r1700000001"],
+      ["created_at","1700000001"],
+      ["key_added_at","1700000001"],
+      ["key_capability","admin"],
+      ["key_pubkey","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["key_purpose","app"],
+      ["op","add_key"],
+      ["schema","1"],
+      ["type","nostr_identity_roster_op"]
+    ],
+    "pubkey": "480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919",
+    "id": "84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d",
+    "sig": "41f723557b30b480703035096d29b2e46b428acb8b853ee4bf08d052ad87ff61500a8b142aaaa69c3f7905863d68e8084c1af676bc02dba3fc021153018344c1"
+  },
+  "addLaptop": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000002,
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["e","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d","","prev"],
+      ["p","420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87"],
+      ["p","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["actor_pubkey","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["client_nonce","r1700000002"],
+      ["created_at","1700000002"],
+      ["key_added_at","1700000002"],
+      ["key_capability","admin"],
+      ["key_pubkey","420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87"],
+      ["key_purpose","app"],
+      ["op","add_key"],
+      ["schema","1"],
+      ["type","nostr_identity_roster_op"]
+    ],
+    "pubkey": "480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919",
+    "id": "6766890cef476adcd8356815e841e3bf4f01574187e815b2da1a6536287353e3",
+    "sig": "e5b2adf1890a81e6509e602d204fe07e98364583863ed33ebf6b661ff85eb4a56f95e6e4b327661981331f2264e8cbdd3f40908f1c4c93ecceb7a1134d2c8551"
+  },
+  "acceptLaptop": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000003,
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["p","420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87"],
+      ["p","6766890cef476adcd8356815e841e3bf4f01574187e815b2da1a6536287353e3"],
+      ["accepted_at","1700000003"],
+      ["client_nonce","a1700000003"],
+      ["key_pubkey","420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87"],
+      ["purpose","app"],
+      ["roster_op_id","6766890cef476adcd8356815e841e3bf4f01574187e815b2da1a6536287353e3"],
+      ["schema","1"],
+      ["type","nostr_identity_key_acceptance"]
+    ],
+    "pubkey": "420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87",
+    "id": "497a39cd65b7b5522b129ca15de5d4977ec0b9e528af4e4eac2bd9951cd7c8f3",
+    "sig": "498ff288ffff5cdc18ab53896d04bb1e4c5d9ce1ae1886c9d0a35d9dbf6b7e5962f9b0c563e79cd0a1e66f26315df6490c2b39e830060994283f17a635201032"
+  },
+  "checkPhone": {
+    "kind": 7368,
+    "content": "",
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["attribute","device","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["client_nonce","0452c5e92e7d5f99ddf8c0a783482c99"],
+      ["op","assert"],
+      ["schema","1"],
+      ["subject_genesis","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["type","identity_attestation"]
+    ],
+    "created_at": 1700000004,
+    "pubkey": "420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87",
+    "id": "700b02d6147895f39f0bea8ce38beb7b1db7c572e4e3df6247257a3bbaedad7b",
+    "sig": "30b8d672fd9cffed45ab5eb2c3bdccab3cdbbd04f3eadb66c8819093fb383e97b3a9c2e54edf3bd26038df23d4db3d8ec5fdd236c4d6834257b89ce7a0984ca5"
+  },
+  "retirePhone": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000005,
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["e","6766890cef476adcd8356815e841e3bf4f01574187e815b2da1a6536287353e3","","prev"],
+      ["p","420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87"],
+      ["p","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["actor_pubkey","420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87"],
+      ["client_nonce","r1700000005"],
+      ["created_at","1700000005"],
+      ["op","tombstone_key"],
+      ["schema","1"],
+      ["target_pubkey","480cef1e9915d84da70b3b62cc9ed3edfdced4b0e7153441b2297ed7deb9e919"],
+      ["type","nostr_identity_roster_op"]
+    ],
+    "pubkey": "420c6744c502e939080df766b6331fb5bba3c48e46dce965b04d233d3cc5ed87",
+    "id": "d3cd8d88d4ceeea132302fe30e0fbc737615f4e34761112724ed11cf94a95ac1",
+    "sig": "5e47f1c2be1ce694bc7d0cbe6968b7cc86154e3628e4dc681f6e3dd4572977eab959b682061e2349ba18e2118393470b5b3fb3c4efd6e07de59dba6e7941a775"
+  },
+  "bea": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000010,
+    "tags": [
+      ["i","9f3d3b6f-4f5e-4f8a-9d6e-7c2a7c6c9f11","subject"],
+      ["p","1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522"],
+      ["actor_pubkey","1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522"],
+      ["client_nonce","r1700000010"],
+      ["created_at","1700000010"],
+      ["key_added_at","1700000010"],
+      ["key_capability","admin"],
+      ["key_capability","attest"],
+      ["key_pubkey","1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522"],
+      ["key_purpose","app"],
+      ["op","add_key"],
+      ["schema","1"],
+      ["type","nostr_identity_roster_op"]
+    ],
+    "pubkey": "1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522",
+    "id": "1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9",
+    "sig": "8c9f214df2a0badea68283630e90c4e7edb6b63d7632fc68a09ad6b578659f47ebbfe22b521773cdc09e2732d9d93ea60261ed205983370be551783e0e584482"
+  },
+  "beaAccept": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000011,
+    "tags": [
+      ["i","9f3d3b6f-4f5e-4f8a-9d6e-7c2a7c6c9f11","subject"],
+      ["p","1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9"],
+      ["p","1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522"],
+      ["accepted_at","1700000011"],
+      ["client_nonce","a1700000011"],
+      ["key_pubkey","1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522"],
+      ["purpose","app"],
+      ["roster_op_id","1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9"],
+      ["schema","1"],
+      ["type","nostr_identity_key_acceptance"]
+    ],
+    "pubkey": "1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522",
+    "id": "7063d0356d330a6ee13847ce148d1639aaf56af0b7343aaacfd3ab4d8cac9c7c",
+    "sig": "728029abe4fc4c56e379bb8ac0f3cf525f469ccd0f08e271eb5fe7654fe71d713c955a1f2d5315c175a736af90bada83b8d7d616d131802882cd80e1a5e61add"
+  },
+  "name": {
+    "kind": 7368,
+    "content": "",
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["attribute","name","Alice"],
+      ["client_nonce","82b6d2665a1c955c91e1a59bcd67280c"],
+      ["issuer","9f3d3b6f-4f5e-4f8a-9d6e-7c2a7c6c9f11","1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9","1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9","7063d0356d330a6ee13847ce148d1639aaf56af0b7343aaacfd3ab4d8cac9c7c"],
+      ["op","assert"],
+      ["schema","1"],
+      ["subject_genesis","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["type","identity_attestation"]
+    ],
+    "created_at": 1700000012,
+    "pubkey": "1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522",
+    "id": "1fa737b58a0c8b15b120ee74b6f3d7137ce2d3085f93e1ecd41eac1b81faaa9e",
+    "sig": "9fb0274d09c4c8691b8827299096e8cc3f73f55cf62e4d28f2de75138f55800a967c3647a2bb37ccef627d04d64c2a19d784e5ca724b7d1713ec1201d401151b"
+  },
+  "dispute": {
+    "kind": 7368,
+    "content": "",
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["e","1fa737b58a0c8b15b120ee74b6f3d7137ce2d3085f93e1ecd41eac1b81faaa9e","","dispute"],
+      ["op","dispute"],
+      ["schema","1"],
+      ["subject_genesis","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["type","identity_attestation"]
+    ],
+    "created_at": 1700000013,
+    "pubkey": "dbe4bf3357fcb7ab16c60036da59657d3c4a7ecf5bdbc516a2b0876dad8a8011",
+    "id": "5f8977a151fafbd124e71c9821220e16681302dd9166bf8be7497fe42a600373",
+    "sig": "73461ee30c9c45086cc1a3acfbacd1ab69be36430934c5ebe0e560189da1902cb1643b3dae7673d86e4ba83ab3940836441f9d76c141515f3bdcf2087b6dbbe4"
+  },
+  "invalidWithdrawal": {
+    "kind": 7368,
+    "content": "",
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["e","1fa737b58a0c8b15b120ee74b6f3d7137ce2d3085f93e1ecd41eac1b81faaa9e","","replace"],
+      ["op","withdraw"],
+      ["schema","1"],
+      ["subject_genesis","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["type","identity_attestation"]
+    ],
+    "created_at": 1700000014,
+    "pubkey": "dbe4bf3357fcb7ab16c60036da59657d3c4a7ecf5bdbc516a2b0876dad8a8011",
+    "id": "7bd5bc90d2a2ae8281f5e1e8132a965bb47b4d5703cba914fd02a4417d5f6865",
+    "sig": "54167f14023266b86fd87026c6fff698578d8dc32766e5d20c13d2379fd1dd074aeec2757c097d8f0153e336b5621e8df75145744830e9e390cae8e76a9c1a09"
+  },
+  "withdrawal": {
+    "kind": 7368,
+    "content": "",
+    "tags": [
+      ["i","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","subject"],
+      ["e","1fa737b58a0c8b15b120ee74b6f3d7137ce2d3085f93e1ecd41eac1b81faaa9e","","replace"],
+      ["op","withdraw"],
+      ["schema","1"],
+      ["subject_genesis","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["type","identity_attestation"]
+    ],
+    "created_at": 1700000015,
+    "pubkey": "1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522",
+    "id": "3031fb873a8e54f9cc4701d10fc8c77eb35b76b4b2cd13c6acb5a739319d584e",
+    "sig": "487c9b7c0231352574453ffaed745d47665c1a127a8ea6d7d7cf2b36b1a6d78a815347bb939c64814295527db688894c423da7cee83d6af4d860927ce531f0b1"
+  },
+  "replacement": {
+    "kind": 7368,
+    "content": "",
+    "created_at": 1700000016,
+    "tags": [
+      ["i","1448333b-b375-47a2-873a-3ca7fcf40296","subject"],
+      ["p","acb6615652588b87b5e2631fd8b503e21ca974babcdca89e6d416db64e1f8105"],
+      ["actor_pubkey","acb6615652588b87b5e2631fd8b503e21ca974babcdca89e6d416db64e1f8105"],
+      ["client_nonce","r1700000016"],
+      ["created_at","1700000016"],
+      ["key_added_at","1700000016"],
+      ["key_capability","admin"],
+      ["key_pubkey","acb6615652588b87b5e2631fd8b503e21ca974babcdca89e6d416db64e1f8105"],
+      ["key_purpose","app"],
+      ["op","add_key"],
+      ["schema","1"],
+      ["type","nostr_identity_roster_op"]
+    ],
+    "pubkey": "acb6615652588b87b5e2631fd8b503e21ca974babcdca89e6d416db64e1f8105",
+    "id": "589e5a866ea4fdd8aae699535f5e695136ed197b374a741de3a9b6ef95f5c656",
+    "sig": "461a3335e97484093320d51a4ccaf10c816b58fb966883d670211e0b424413c9118182757c17df6396de2067229c3eb9fb10d015f70922b51062b5681bbe4a5f"
+  },
+  "samePerson": {
+    "kind": 7368,
+    "content": "",
+    "tags": [
+      ["i","1448333b-b375-47a2-873a-3ca7fcf40296","subject"],
+      ["attribute","same_person","6b7f5df4-1d2d-43a7-9b87-873e41a2d99a","84c564a5e35b735387d1554cdd8ef4bcea3a4170204cbd739088bb7d8d0d160d"],
+      ["client_nonce","07510a375c17b653ae6534f5b3572e0d"],
+      ["issuer","9f3d3b6f-4f5e-4f8a-9d6e-7c2a7c6c9f11","1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9","1775931f0c45cbde0bcfca3628b95f5e9922bf0ee98812d85905944ed5fd87b9","7063d0356d330a6ee13847ce148d1639aaf56af0b7343aaacfd3ab4d8cac9c7c"],
+      ["op","assert"],
+      ["schema","1"],
+      ["subject_genesis","589e5a866ea4fdd8aae699535f5e695136ed197b374a741de3a9b6ef95f5c656"],
+      ["type","identity_attestation"]
+    ],
+    "created_at": 1700000017,
+    "pubkey": "1d8751dbb55bc09ac69a47b3053793ab2b206975eb309e44536a59c6804af522",
+    "id": "82668fd273cdd30ca460e277d4e7055d11ba5c643ddd97c4bb95bd59564ca0a2",
+    "sig": "e72b8b5e6b0450628a2794271c8ae15f94b3853769d5fbdb7ae944c4191c5dc315acdddf87ead296e49bcfa0b9d5bd91b63edc9580646ed1331eabc54ec47e0c"
+  }
+}
