@@ -77,6 +77,23 @@ The extra `i` and `p` tags only help find them.
 }
 ```
 
+### Finding public facts
+
+[NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md#tags)
+relays are expected to index the first value of single-letter tags.
+Use `{"kinds":[7368,37368],"#i":["<id>"]}` to find facts about an ID.
+This also finds mentions. Check the `subject` marker locally.
+
+Use `#p` for mentioned pubkeys, `#e` for links to an event and `#d` with
+the author and kind for a snapshot. Fetch a known event by `ids`.
+Check link markers, `type`, predicates and permissions locally. An index
+can be missing or misleading. It proves nothing about the claim.
+
+Add indexes only for public lookups the profile needs. For example, a
+public key acceptance SHOULD index `key_pubkey` with `p`. Never use `p`
+for `roster_op_id` or other event IDs, even though both look like keys.
+Keep private facts and their indexes inside the encrypted payload.
+
 ## Operation Links
 
 Kind `7368` operations MUST NOT use `d`. They MAY link to other operations.

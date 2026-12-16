@@ -515,6 +515,48 @@ fn fact_snapshot_tags(
     raw_to_tags(raw)
 }
 
+// IDs and pubkeys have the same shape. Keep legacy inference outside
+// profiles that specify which fields contain public keys.
+fn collect_fact_indexes(
+    subject: &str,
+    facts: &[Fact],
+    uuid_indexes: &mut BTreeSet<Uuid>,
+    pubkey_indexes: &mut BTreeSet<String>,
+) {
+    let profile = facts
+        .iter()
+        .find(|f| f.predicate == "type")
+        .and_then(|f| f.values.first())
+        .map(String::as_str);
+    for fact in facts {
+        for (index, value) in fact.values.iter().enumerate() {
+            if let Ok(uuid) = parse_uuid(value) {
+                if uuid.to_string() != subject {
+                    uuid_indexes.insert(uuid);
+                }
+            } else if let Some(pubkey) = normalize_pubkey(value) {
+                let is_key = match profile {
+                    Some("identity_attestation" | "haps_release_attestation") => false,
+                    Some("nostr_identity_key_acceptance" | "nostr_identity_key_revocation") => {
+                        index == 0 && fact.predicate == "key_pubkey"
+                    }
+                    Some("nostr_identity_roster_op") => {
+                        index == 0
+                            && matches!(
+                                fact.predicate.as_str(),
+                                "actor_pubkey" | "key_pubkey" | "target_pubkey" | "wrapped_secret"
+                            )
+                    }
+                    _ => true,
+                };
+                if is_key {
+                    pubkey_indexes.insert(pubkey);
+                }
+            }
+        }
+    }
+}
+
 fn index_tags(
     subject: &str,
     facts: &[Fact],
@@ -522,17 +564,7 @@ fn index_tags(
 ) -> Vec<Vec<String>> {
     let mut uuid_indexes = BTreeSet::new();
     let mut pubkey_indexes = BTreeSet::new();
-    for fact in facts {
-        for value in &fact.values {
-            if let Ok(uuid) = parse_uuid(value) {
-                if uuid.to_string() != subject {
-                    uuid_indexes.insert(uuid);
-                }
-            } else if let Some(pubkey) = normalize_pubkey(value) {
-                pubkey_indexes.insert(pubkey);
-            }
-        }
-    }
+    collect_fact_indexes(subject, facts, &mut uuid_indexes, &mut pubkey_indexes);
     for identifier in external_identifiers {
         if let Ok(uuid) = parse_uuid(identifier)
             && uuid.to_string() != subject
@@ -794,17 +826,7 @@ fn parse_common_event(event: &Event, snapshot: bool) -> Result<ParsedFactEvent> 
     }
 
     let subject = subject.ok_or_else(|| anyhow!("fact event is missing subject i tag"))?;
-    for fact in &facts {
-        for value in &fact.values {
-            if let Ok(uuid) = parse_uuid(value) {
-                if uuid.to_string() != subject {
-                    mentioned_subjects.insert(uuid);
-                }
-            } else if let Some(pubkey) = normalize_pubkey(value) {
-                pubkeys.insert(pubkey);
-            }
-        }
-    }
+    collect_fact_indexes(&subject, &facts, &mut mentioned_subjects, &mut pubkeys);
     let facts = normalize_facts(facts)?;
     prev.sort();
     prev.dedup();
@@ -910,6 +932,62 @@ mod tests {
         for subject in ["", "   ", "release\nother"] {
             assert!(build_fact_op_event(&keys, subject, [], [], 123).is_err());
         }
+    }
+
+    #[test]
+    fn indexes_identity_keys_but_not_enrollment_or_proof_ids() {
+        let keys = Keys::generate();
+        let acceptance = build_fact_op_event(
+            &keys,
+            subject(),
+            [
+                fact("type", &["nostr_identity_key_acceptance"]),
+                fact("key_pubkey", &[PUBKEY]),
+                fact("roster_op_id", &[&fake_event_id(1)]),
+            ],
+            [],
+            1,
+        )
+        .unwrap();
+        let parsed = parse_fact_op_event(&acceptance).unwrap();
+        assert_eq!(parsed.pubkeys, BTreeSet::from([PUBKEY.to_owned()]));
+        assert_eq!(
+            acceptance
+                .tags
+                .iter()
+                .filter(|t| t.as_slice()[0] == "p")
+                .count(),
+            1
+        );
+        let assertion = build_fact_op_event(
+            &keys,
+            subject(),
+            [
+                fact("type", &["identity_attestation"]),
+                fact("subject_genesis", &[&fake_event_id(1)]),
+                fact(
+                    "issuer",
+                    &[
+                        OTHER,
+                        &fake_event_id(2),
+                        &fake_event_id(3),
+                        &fake_event_id(4),
+                    ],
+                ),
+                fact("attribute", &["device", &fake_event_id(5)]),
+            ],
+            [],
+            1,
+        )
+        .unwrap();
+        assert!(assertion.tags.iter().all(|t| t.as_slice()[0] != "p"));
+        let parsed = parse_fact_op_event(&assertion).unwrap();
+        assert!(parsed.pubkeys.is_empty());
+        assert!(
+            parsed
+                .mentioned_subjects
+                .contains(&Uuid::parse_str(OTHER).unwrap())
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { getEventHash, verifyEvent } from 'nostr-tools';
+import { getEventHash, matchFilter, verifyEvent } from 'nostr-tools';
 import { describe, expect, it } from 'vitest';
 import {
   FACT_OP_KIND,
@@ -88,6 +88,38 @@ describe('fact events', () => {
     expect(op.externalIdentifiers.has('nip05:alice@example.com')).toBe(true);
     expect(op.mentionedSubjects.has(other)).toBe(true);
     expect(op.facts).toContainEqual(fact('name', ['Alice']));
+  });
+
+  it('indexes identity keys without turning enrollment and proof IDs into pubkeys', () => {
+    const acceptance = buildFactOpDraft(subject, [
+      fact('type', ['nostr_identity_key_acceptance']),
+      fact('key_pubkey', [pubkey]), fact('roster_op_id', [eventId('1')]),
+    ]);
+    expect(acceptance.tags.filter(t => t[0] === 'p')).toEqual([['p', pubkey]]);
+    expect([...parseFactOpEvent(eventFromDraft(acceptance, eventId('2'))).pubkeys]).toEqual([pubkey]);
+
+    const assertion = buildFactOpDraft(subject, [
+      fact('type', ['identity_attestation']), fact('subject_genesis', [eventId('1')]),
+      fact('issuer', [other, eventId('2'), eventId('3'), eventId('4')]),
+      fact('attribute', ['device', eventId('5')]),
+    ]);
+    expect(assertion.tags).toContainEqual(['i', other]);
+    expect(assertion.tags.filter(t => t[0] === 'p')).toEqual([]);
+    expect(parseFactOpEvent(eventFromDraft(assertion, eventId('6'))).pubkeys.size).toBe(0);
+  });
+
+  it('finds subjects, mentions, keys, links and snapshots with NIP-01 filters', () => {
+    const op = eventFromDraft(buildFactOpDraft(subject, [
+      fact('controls', [pubkey]), fact('same_as', [other]),
+    ], { prev: [eventId('1')] }), eventId('2'));
+    expect(matchFilter({ kinds: [7368], '#i': [subject] }, op)).toBe(true);
+    expect(matchFilter({ kinds: [7368], '#i': [other] }, op)).toBe(true);
+    expect(parseFactOpEvent(op).subject).toBe(subject);
+    expect(matchFilter({ '#p': [pubkey], '#e': [eventId('1')] }, op)).toBe(true);
+    expect(matchFilter({ '#e': ['prev'] }, op)).toBe(false);
+    const snapshot = eventFromDraft(buildFactSnapshotDraft(subject, [], [op.id]), eventId('3'));
+    expect(matchFilter({ kinds: [37368], authors: [pubkey], '#d': [subject] }, snapshot)).toBe(true);
+    expect(matchFilter({ '#i': [subject], '#e': [op.id] }, snapshot)).toBe(true);
   });
 
   it('builds canonical bare-uuid snapshot tags', () => {

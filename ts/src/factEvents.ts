@@ -400,15 +400,7 @@ function parseCommonTags(event: Pick<FactEventDraft, 'content' | 'tags'>, snapsh
       throw new Error(`fact snapshot d tag ${dSubject} does not match subject ${subject}`);
     }
   }
-  for (const fact of facts) {
-    for (const value of fact.values) {
-      if (isUuid(value)) {
-        if (value !== subject) mentionedSubjects.add(value);
-      } else if (isPubkey(value)) {
-        pubkeys.add(value);
-      }
-    }
-  }
+  collectFactIndexes(subject, facts, mentionedSubjects, pubkeys);
 
   return {
     subject,
@@ -537,15 +529,34 @@ function validateSnapshotCreatedAtMs(createdAtMs: number | undefined, createdAt:
   }
 }
 
+// An event ID and a public key have the same shape. Use the profile's
+// key fields when known. Preserve the existing inference for other profiles.
+function collectFactIndexes(subject: string, facts: Fact[], uuids: Set<string>, pubkeys: Set<string>) {
+  const type = facts.find(f => f.predicate === 'type')?.values[0];
+  for (const fact of facts) {
+    for (const [index, value] of fact.values.entries()) {
+      if (isUuid(value) && value !== subject) uuids.add(value);
+      if (!isPubkey(value)) continue;
+      switch (type) {
+        case 'identity_attestation':
+        case 'haps_release_attestation':
+          continue;
+        case 'nostr_identity_key_acceptance':
+        case 'nostr_identity_key_revocation':
+          if (index !== 0 || fact.predicate !== 'key_pubkey') continue;
+          break;
+        case 'nostr_identity_roster_op':
+          if (index !== 0 || !['actor_pubkey', 'key_pubkey', 'target_pubkey', 'wrapped_secret'].includes(fact.predicate)) continue;
+      }
+      pubkeys.add(value);
+    }
+  }
+}
+
 function indexTags(subject: string, facts: Fact[], externalIdentifiers: Set<string>): string[][] {
   const uuids = new Set<string>();
   const pubkeys = new Set<string>();
-  for (const fact of facts) {
-    for (const value of fact.values) {
-      if (isUuid(value) && value !== subject) uuids.add(value);
-      else if (isPubkey(value)) pubkeys.add(value);
-    }
-  }
+  collectFactIndexes(subject, facts, uuids, pubkeys);
   for (const identifier of externalIdentifiers) {
     if (isUuid(identifier) && identifier !== subject) uuids.add(identifier);
   }
