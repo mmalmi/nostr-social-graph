@@ -74,10 +74,15 @@ link or a friend's introduction grants neither power.
 
 ### Roster changes and snapshots
 
-Publish signed changes (deltas) to the device roster. Each `add_key`
-identifies an approver. Each `tombstone_key` removes one enrollment.
-Repeating a full list without those signatures loses the evidence needed
-to trace approvals. Rotate secrets separately for the remaining recipients.
+Both identity and group clients need the full set of eligible recipients
+before rotating secrets. They can reconstruct it from signed changes or
+read it from a verified full revision.
+
+Use signed changes (deltas) for devices. Each `add_key` identifies an
+approver and gives the joining device an exact operation to countersign.
+Each `tombstone_key` removes one enrollment. This keeps individual updates
+small. A new client has to replay history, so retain the signed evidence
+and cache the verified result for subsequent syncs.
 
 Link only the reviewed heads with `prev`. On a single branch link just
 the preceding operation. At a merge link every reconciled head. Accept
@@ -217,9 +222,12 @@ because it claims an earlier date.
 
 ### What changes in groups?
 
-Each [group revision](./fact-events.md#signed-roster) still signs the
-complete resulting roster. This gives each rotation one exact recipient
-set. For profile-based grants, resource admins bind the profile reference,
+Each [group revision](./fact-events.md#signed-roster) signs the complete
+resulting roster. This costs more bytes per edit but lets each admin inspect
+the proposed membership directly. Parent links preserve concurrent edits.
+An authorized merge resolves them before the next grant.
+
+For profile-based grants, resource admins bind the profile reference,
 enrollment ID and pubkey in the signed access policy. Keep that mapping
 private with the corresponding revision.
 Members enforce the same signed grants. Never rebuild a shared list from

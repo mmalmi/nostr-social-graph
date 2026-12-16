@@ -452,7 +452,14 @@ members, one admin and a permanent owner. Angle brackets denote placeholders.
    complete reconciled roster naming all heads as parents. If no such admin
    remains, establish a new group and obtain fresh approval for its ID.
 
-For example, if one branch removes Bob as admin and another adds Carol, Bob
+The [signed example](../fixtures/groups.json) starts with A, B and C. One
+admin removes C while another adds D. Each signs a complete list against
+the same parent. Keep both revisions in either arrival order. Comparing
+each with the common parent reveals both edits. The signed merge names
+both parents and keeps A, B and D. Taking the union would restore C.
+Taking either revision alone would lose an edit.
+
+If one branch removes Bob as admin and another adds Carol, Bob
 cannot sign the merge. A common admin must explicitly decide whether Carol
 belongs in the resulting roster. Even a former admin can cause a conflict
 by signing from a point at which they were authorized.
