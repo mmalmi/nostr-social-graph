@@ -26,7 +26,7 @@ Naive breadth-first crawling (`bfs`) explodes at hops 3–5: a few compromised o
 Install a pinned release archive from [GitHub Releases](https://github.com/mmalmi/nostr-social-graph/releases):
 
 ```sh
-npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.4.2/nostr-social-graph-4.4.2.tgz
+npm install --save-exact --ignore-scripts https://github.com/mmalmi/nostr-social-graph/releases/download/v4.5.0/nostr-social-graph-4.5.0.tgz
 ```
 
 ```ts
@@ -53,7 +53,7 @@ Distance `0` is you, `1` is a direct follow, and `2` is a follow of a follow. Ap
 
 ## Documentation
 
-- [Identity across devices and key changes](./nips/identity-continuity.md) — a draft for pairing devices, vouching for identity attributes and recognizing a contact after key loss.
+- [Identity across devices and key changes](./nips/identity-continuity.md) — a draft for pairing devices and recognizing a contact after key loss. Verify signed claims with [TypeScript](./ts/src/identityAttestations.ts) or [Rust](./rust/crates/nostr-identity/src/attestations.rs).
 - [Posting and following across Nostr clients](./guides/nostr-compatibility.md) — a proposal for signing once and syncing follow changes.
 - [Keeping an attested identity graph in memory](./guides/attested-identity-graph.md) — a proposed companion to the existing key-based web of trust.
 - [Multi-admin Nostr groups](./rust/crates/nostr-groups/README.md) with optional private key distribution in Rust and TypeScript.

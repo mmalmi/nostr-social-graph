@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Build and verify signed identity claims, disputes and withdrawals against a pinned profile. Retain early links and check issuer permissions separately.
+
 ## 0.5.0 - 2026-10-06
 
 - Fact operation and snapshot subjects are opaque, case-sensitive strings, including release hashes. Identity profiles continue to require canonical UUIDs.

@@ -22,6 +22,7 @@ export * from './contactMemory.js';
 export * from './privateContactSync.js';
 export * from './privateContactSyncController.js';
 export * from './identityGraph.js';
+export * from './identityAttestations.js';
 export { normalizeHexPubkey } from './identityGraph.js';
 export * from './nostrIdentity.js';
 export * from './nostrIdentityDeviceLink.js';

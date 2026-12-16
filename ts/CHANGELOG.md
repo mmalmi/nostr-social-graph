@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.5.0 - 2026-12-16
+
+- Build and verify signed identity claims, disputes and withdrawals against a pinned profile. Retain early links and check issuer permissions separately.
+- Export signed rosters and encrypted group delivery through `nostr-social-graph/groups`. Keep proof IDs out of pubkey indexes.
+
 ## 4.4.2 - 2026-12-11
 
 - Keep root-degree-fair Personalized PageRank (`DEFAULT_PPR_MIN_RANK_RATIO = 1e-9`) enabled by default across `SocialGraph` (`getFollowDistance` / `getUsersByFollowDistance` in Rust `0.2.9` and TypeScript) and `nostr-social-graph-server` crawling (`GRAPH_CRAWL_BUILDER=ppr`, pruning non-admitted low-PPR deep Sybil/airdrop follows) while removing the server's hardcoded `crawl_distance = 4` cap (`crawl_distance = None` by default, letting PPR mass naturally bound depth without arbitrary hop cutoffs).

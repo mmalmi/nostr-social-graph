@@ -309,3 +309,57 @@ mod private_contact_fact_conformance {
         }
     }
 }
+
+#[test]
+fn continuity_claims_are_bound_to_the_pinned_profile_and_original_signer() {
+    let events: std::collections::BTreeMap<String, Event> = serde_json::from_str(include_str!(
+        "../../../../testdata/identity-continuity-v1.json"
+    ))
+    .unwrap();
+    let alice = IdentitySubject {
+        id: subject(),
+        genesis: events["alicePhone"].id,
+    };
+    let bea = &events["bea"];
+    let name = &events["name"];
+    let wrong = &events["invalidWithdrawal"];
+    let dispute = &events["dispute"];
+    let withdrawal = &events["withdrawal"];
+    let pending = project_identity_attestations(alice, [withdrawal, dispute]).unwrap();
+    assert_eq!(pending.pending.len(), 2);
+    let initial = project_identity_attestations(alice, [wrong, name]).unwrap();
+    assert!(!initial.claims[&name.id].withdrawn);
+    assert_eq!(initial.invalid_links, [wrong]);
+    let result = project_identity_attestations(
+        alice,
+        pending
+            .pending
+            .into_iter()
+            .chain([&events["checkPhone"], name, dispute, name]),
+    )
+    .unwrap();
+    assert_eq!(result.claims.len(), 2);
+    let claim = &result.claims[&name.id];
+    assert!(claim.withdrawn);
+    assert_eq!(claim.issuer.unwrap().profile.genesis, bea.id);
+    assert_eq!(claim.disputes, [(dispute, None)]);
+    let other = &events["samePerson"];
+    assert_eq!(
+        parse_identity_attestation(other)
+            .unwrap()
+            .unwrap()
+            .statement,
+        IdentityStatement::Assert(IdentityAttribute::SamePerson(alice))
+    );
+    assert!(project_identity_attestations(alice, [other]).is_err());
+    assert!(
+        project_identity_attestations(
+            IdentitySubject {
+                genesis: bea.id,
+                ..alice
+            },
+            [name]
+        )
+        .is_err()
+    );
+}

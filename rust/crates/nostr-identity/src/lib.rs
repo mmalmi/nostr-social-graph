@@ -3,6 +3,8 @@ use nostr_sdk::{Event, EventBuilder, Keys, Kind, Tag, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+mod attestations;
+pub use attestations::*;
 mod identity_graph;
 mod nostr_identity;
 mod private_contact_facts;
