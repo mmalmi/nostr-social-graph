@@ -58,6 +58,22 @@ test('genesis must be pinned and signed by the founder and the protected owner c
   expect(() => g.apply(sign(valid, 2))).toThrow(/permanent/);
 });
 
+test('a keyed group can rotate admins, while changing its owner needs a fresh invitation', () => {
+  const peers = group(new EpochKey());
+  const stepDown = peers.draft(peers.heads, { ...roster, admins: [b] }, 2, new EpochKey().id);
+  expect(peers.apply(sign(stepDown))).toBe(true);
+  expect(peers.current.admins).toEqual([b]);
+
+  const old = sign(genesisDraft({ ...roster, owner: a }, 1, new EpochKey().id));
+  const owned = new Group(old, old.id);
+  for (const next of [roster, { ...roster, owner: b }]) {
+    expect(() => owned.draft(owned.heads, next, 2, new EpochKey().id)).toThrow(/permanent/);
+    const replacement = sign(genesisDraft(next, 2, new EpochKey().id), 2);
+    expect(() => new Group(replacement, owned.id)).toThrow();
+    expect(new Group(replacement, replacement.id).id).toBe(replacement.id);
+  }
+});
+
 test('reject malformed roles, keys, ambiguous tags and changed events despite cached verification', () => {
   expect(() => genesisDraft({ ...roster, admins: [] }, 1)).toThrow();
   expect(() => genesisDraft({ ...roster, admins: [d] }, 1)).toThrow();

@@ -280,6 +280,10 @@ Identity operations record individual changes. The
 [continuity rules](./identity-continuity.md#roster-changes-and-snapshots)
 retain each approver's signature and link changes to the reviewed heads.
 A kind `37368` snapshot alone cannot establish enrollment or removal.
+Clients opting into that profile MUST also apply its rules for exact-add
+acceptance, non-admin self-retirement, repeated tombstones and
+[merging roster changes](./identity-continuity.md#conflicting-histories).
+Keep these rules separate from the generic projection below.
 
 Roster operations and facet acceptance events use kind `7368` and MUST have
 empty `content`; parsers MUST reject non-empty `content`. Link requests use kind
@@ -334,12 +338,17 @@ Facet self-acceptance events have:
 - `accepted_at`, which MUST equal event `created_at`
 
 Only events with valid event IDs and signatures participate in acceptance
-projection. For each key, consumers MUST order valid acceptances by
-`accepted_at`, then by lowercase hexadecimal event ID, both ascending. The last
-event in that order is the projected acceptance. A later acceptance whose
-purposes or `roster_op_id` do not satisfy a binding suppresses an older valid
-binding until a still-later valid acceptance renews it. An invalidly signed
-event MUST NOT suppress a valid acceptance.
+projection. For the generic projection, consumers MUST order each key's
+valid acceptances by `accepted_at`, then by lowercase hexadecimal event ID,
+both ascending. The last event in that order is the projected acceptance.
+A later acceptance whose purposes or `roster_op_id` do not satisfy a binding
+suppresses an older valid binding until a still-later valid acceptance
+renews it. An invalidly signed event MUST NOT suppress a valid acceptance.
+
+The optional continuity profile instead checks each exact enrollment
+against all matching acceptances and withdrawals. It MUST NOT use the
+latest acceptance per pubkey for that check. Existing transport bindings
+continue to use the generic projection.
 
 #### FIPS transport identity
 
@@ -464,6 +473,21 @@ cannot sign the merge. A common admin must explicitly decide whether Carol
 belongs in the resulting roster. Even a former admin can cause a conflict
 by signing from a point at which they were authorized.
 
+An owner is optional even for keyed groups. An owner stays an admin in
+every revision, which gives branches a common merge signer as long as
+that key is usable and trusted. An ordinary admin can step down if another
+admin remains. An owner cannot resign or transfer that role in place.
+Without an owner, a remaining admin can remove a lost founder like any
+other admin.
+
+Anyone can start a new group. This is the way to change owners, replace
+a lost or stolen owner key or move on when admins cannot resolve a fork.
+Review the members, generate fresh keys and send fresh invitations. Each
+recipient must independently confirm the new genesis. A resource owner
+must separately approve the new audience. Copying the old name or roster
+transfers no authority. The old group can continue to exist. See the
+[signed group tests](../ts/tests/groups.test.ts).
+
 #### Private delivery
 
 For a private group, clients MUST keep signed rosters and keys off public
@@ -494,6 +518,10 @@ for authenticated deliveries. Release a key only if the pinned ID matches,
 the enclosed event is the unique current head, the sender is its admin, the
 recipient is its member and the key hashes to its epoch. A valid grant for
 an older head MUST NOT roll back current state.
+If ancestry is missing, retain the authenticated delivery privately as
+pending within bounded storage. Fetch the missing revisions, then repeat
+all release checks against the current heads. Discard superseded keys.
+Request redelivery if a pending item was evicted.
 
 #### Encrypted resources
 

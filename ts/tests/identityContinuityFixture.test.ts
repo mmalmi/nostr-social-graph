@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { verifyEvent, type Event } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, verifyEvent, type Event } from 'nostr-tools';
 import { describe, expect, it } from 'vitest';
 import { fact, parseFactOpEvent } from '../src/factEvents';
+import { SocialGraph } from '../src/SocialGraph';
 import {
   parseIdentityKeyAcceptanceEvent,
   parseIdentityRosterOpEvent,
@@ -19,6 +20,22 @@ const aliceId = parseFactOpEvent(alicePhone).subject;
 const beaId = parseFactOpEvent(bea).subject;
 
 describe('identity continuity draft vectors', () => {
+  it('keeps a legacy follow on the original key across retirement and introduction', async () => {
+    const list = finalizeEvent({
+      kind: 3, created_at: 1, content: '', tags: [['p', alicePhone.pubkey]],
+    }, generateSecretKey());
+    const graph = new SocialGraph(list.pubkey);
+    graph.handleEvent(list);
+    const before = await graph.toBinary();
+    expect(graph.handleEvent(Object.values(events), true)).toBe(false);
+    expect(graph.getFollowedByUser(list.pubkey)).toEqual(new Set([alicePhone.pubkey]));
+    expect(graph.getFollowDistance(alicePhone.pubkey)).toBe(1);
+    for (const other of [acceptLaptop.pubkey, replacement.pubkey, aliceId]) {
+      expect(graph.getFollowDistance(other)).toBeGreaterThan(1);
+    }
+    expect(await graph.toBinary()).toEqual(before);
+  });
+
   it('verifies every signature, including the unauthorized withdrawal', () => {
     for (const [label, event] of Object.entries(events)) {
       expect(verifyEvent(event), label).toBe(true);

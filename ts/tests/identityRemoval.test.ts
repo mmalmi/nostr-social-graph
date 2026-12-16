@@ -6,6 +6,7 @@ import {
   identityKey,
   parseIdentityKeyAcceptanceEvent,
   parseIdentityRosterOpEvent,
+  projectIdentityKeyAcceptances,
   projectIdentityRoster,
 } from '../src/identityGraph';
 
@@ -96,17 +97,30 @@ function activeKeys(events: Event[]) {
   return new Set(Object.keys(roster.activeKeys));
 }
 
-// Neither arrival order nor created_at settles concurrent removals. A prior
-// decision here is a separate, verified local record from an earlier review.
-function mutual(events: Event[], prior?: string) {
-  const [first, second] = events;
-  for (const [event, other] of [[first, second], [second, first]]) {
+// Signed examples with a single add per signer. Recompute from the union of
+// the saved history and the incoming evidence, including late branches.
+function contestedKeys(events: Event[]) {
+  const edges = events.flatMap(event => {
     const { op } = parseIdentityRosterOpEvent(event).content;
-    if (op.op !== 'tombstone_key' || op.pubkey !== other.pubkey) throw new Error('not mutual');
-    const history = ancestors(event.id, [a.add, r.add, d.add, ...events]);
-    if (history.has(other.id)) throw new Error('not concurrent');
-  }
-  return events.find(event => event.id === prior)?.id ?? 'contested';
+    return op.op === 'tombstone_key' && event.pubkey !== op.pubkey
+      ? [{ id: event.id, from: event.pubkey, to: op.pubkey, past: ancestors(event.id, events) }] : [];
+  });
+  return new Set(edges.filter(edge => edges.some(other =>
+    edge.from === other.to && edge.to === other.from &&
+    !edge.past.has(other.id) && !other.past.has(edge.id),
+  )).map(edge => edge.from));
+}
+
+function approvalsBeforeRemoval(signer: string, events: Event[]) {
+  const removals = events.filter(event => {
+    const { op } = parseIdentityRosterOpEvent(event).content;
+    return op.op === 'tombstone_key' && op.pubkey === signer;
+  });
+  const external = removals.filter(event => event.pubkey !== signer);
+  const cuts = (external.length ? external : removals).map(event => ancestors(event.id, events));
+  return events.filter(event => event.pubkey === signer &&
+    parseIdentityRosterOpEvent(event).content.op.op === 'add_key' &&
+    cuts.every(past => past.has(event.id))).map(event => event.id);
 }
 
 describe('removal from an identity', () => {
@@ -175,12 +189,35 @@ describe('removal from an identity', () => {
     expect(kept).toContain(r.add.id);
   });
 
-  it('handles mutual removals in both arrival orders, including an old-looking counter-removal', () => {
+  it('contests both sides when a late counter-removal arrives after a saved removal', () => {
     const counter = remove('A', 'R', 15, d.add.id);
-    for (const events of [[removal, counter], [counter, removal]]) {
-      expect(mutual(events)).toBe('contested');
-      expect(mutual(events, removal.id)).toBe(removal.id);
-      expect(mutual(events, counter.id)).toBe(counter.id);
+    for (const [saved, late] of [[removal, counter], [counter, removal]]) {
+      const known = [a.add, r.add, d.add, saved];
+      expect(contestedKeys(known).size).toBe(0);
+      expect(contestedKeys([...known, late])).toEqual(new Set([removal.pubkey, counter.pubkey]));
+    }
+  });
+
+  it('cannot protect a planted branch by adding a self-retirement', () => {
+    const retire = remove('A', 'A', 14, c.add.id);
+    const signer = a.add.pubkey;
+    const prefix = [a.add, r.add, d.add, b.add, c.add, retire];
+    expect(approvalsBeforeRemoval(signer, prefix)).toContain(b.add.id);
+    for (const events of [[...prefix, removal], [removal, ...prefix.reverse()]]) {
+      expect(new Set(approvalsBeforeRemoval(signer, events))).toEqual(new Set([a.add.id, r.add.id]));
+    }
+  });
+
+  it('can check an exact add even when a future acceptance wins the generic projection', () => {
+    const other = enroll('A', 'R', 2_000_000_000, a.add.id);
+    for (const order of [[r, other], [other, r]]) {
+      const proofs = order.map(({ acceptance }) => parseIdentityKeyAcceptanceEvent(acceptance));
+      const key = r.acceptance.pubkey;
+      expect(projectIdentityKeyAcceptances(identity, proofs).acceptedKeys[key].rosterOpId).toBe(other.add.id);
+      const matches = proofs.filter(({ signerPubkey, content }) =>
+        signerPubkey === key && content.keyPubkey === key && content.identity === identity &&
+        content.rosterOpId === r.add.id && content.purposes.length === 1 && content.purposes[0] === 'app');
+      expect(matches.map(proof => proof.acceptanceId)).toEqual([r.acceptance.id]);
     }
   });
 });
