@@ -170,7 +170,11 @@ to trust the snapshot author and facts.
 
 ## Projection
 
-To materialize a subject from operations, consumers SHOULD:
+Profiles can specify their own projection rules. For [Groups](#groups), clients
+MUST validate signed ancestry before deciding who has authority. Sorting by
+time or accepting a snapshot cannot establish group membership.
+
+For the default projection, consumers SHOULD follow these steps.
 
 1. Keep only operations for the target subject.
 2. Sort operations by `created_at`, then event id.
@@ -358,3 +362,151 @@ The encrypted JSON contains `identity`, `admin_pubkey`, `invite_pubkey`,
 `joining_pubkey`, `client_nonce`, `requested_at`, and optional `label`.
 `requested_at` MUST equal event `created_at`; `joining_pubkey` MUST equal the
 event signer; `invite_pubkey` MUST match the public `p` tag.
+
+### Groups
+
+A group is a set of member keys managed by one or more admins. A resource
+owner can grant the group access to a folder, repository or feed. Granting
+access to a changing group delegates future reader selection to its admins.
+The application decides who can write, which resources are shared, and how
+much history a new reader can see.
+
+A group can track membership alone or distribute a shared read key. In the
+second case, each roster revision starts a new **epoch**. Admins send the new
+key privately to each current member. A publisher can then encrypt once for
+the whole group until the next revision.
+
+#### Signed roster
+
+Each revision is a signed [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)
+kind `7368` operation with empty `content` and the complete resulting roster.
+The founding event (genesis) uses a fresh random 32-byte subject suffix.
+The group ID is the **genesis event ID**. A recipient MUST authenticate and
+pin this ID through a trusted invitation or other authenticated channel.
+The invitation SHOULD also pin the latest known head so a new device can
+detect an incomplete history. Anyone can copy a subject or display name
+into a different genesis.
+
+The following tag sequence shows a keyed revision with one parent, two
+members, one admin and a permanent owner. Angle brackets denote placeholders.
+
+```json
+[
+  ["i", "group:<suffix>", "subject"],
+  ["type", "group_roster_v1"],
+  ["e", "<parent-id>", "", "replace"],
+  ["member", "<alice>"],
+  ["member", "<bob>"],
+  ["admin", "<alice>"],
+  ["owner", "<alice>"],
+  ["epoch", "<sha256-of-epoch-key>"]
+]
+```
+
+- IDs, suffixes, public keys and digests use 64 lowercase hex characters.
+  Member keys MUST be valid x-only secp256k1 public keys. Timestamps in this
+  profile are integer Unix seconds in the range 0 through 2⁵³ − 1.
+- Preserve the tag order and arity above. Repeat `e`, `member` and `admin`
+  within their respective blocks in strictly increasing lexical order of
+  their second fields. Reject unknown, duplicate or noncanonical tags.
+- There MUST be at least one admin. Every admin MUST be a member. The optional
+  single `owner` MUST be an admin. Genesis has no parents and MUST be signed
+  by an admin, specifically the owner if present. With no owner, admins can
+  remove the founder.
+- The optional single `epoch` is SHA-256 of the raw 32-byte read key. Use a
+  fresh cryptographically random key for every keyed revision, including a
+  merge. Never reuse keys between groups. Omit the tag for membership alone.
+
+#### Authority and conflicts
+
+1. Verify the event ID, signature and roster format before use. Start from the
+   pinned genesis. Replaying a verified event ID has no effect.
+2. Every later revision MUST have at least one parent. Obtain and validate all
+   parents privately, in ancestry order, back to that genesis. Keep incomplete
+   updates pending. A child's subject, optional owner and presence or absence
+   of an epoch MUST match every parent. Its signer MUST be an admin in
+   **every parent**. Reject any epoch digest repeated from an ancestor.
+3. A head is a verified revision with no verified child. Keep all branches,
+   including a late child of an older revision. Siblings with the same digest
+   still conflict. Only a single head defines current membership. Never break
+   ties by timestamp, branch length, arrival order or a kind `37368` snapshot.
+4. Sign updates against exactly the heads the admin reviewed. Recheck before
+   sending grants or publishing. During a conflict, pause current access
+   decisions, grants and publication. An admin common to all heads can sign a
+   complete reconciled roster naming all heads as parents. If no such admin
+   remains, establish a new group and obtain fresh approval for its ID.
+
+For example, if one branch removes Bob as admin and another adds Carol, Bob
+cannot sign the merge. A common admin must explicitly decide whether Carol
+belongs in the resulting roster. Even a former admin can cause a conflict
+by signing from a point at which they were authorized.
+
+#### Private delivery
+
+For a private group, clients MUST keep signed rosters and keys off public
+feeds. The optional delivery format uses one
+[NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) gift wrap
+per recipient, with [NIP-44 v2](https://github.com/nostr-protocol/nips/blob/master/44.md)
+encryption. A current admin sends to a current member. Only the outer wrap
+goes to relays.
+
+- The signed kind `1059` wrap has exactly one tag `["p","<recipient>"]`.
+  Inside it, the signed kind `13` seal has no tags.
+- Inside the seal, the unsigned kind `7368` rumor includes its computed ID.
+  Its author MUST equal the seal signer. Its exact tags in order are
+  `["i","<genesis-id>","subject"]`, `["type","group_delivery_v1"]` and
+  `["p","<recipient>"]`. This transport rumor is never projected as a fact.
+- The rumor's `content` is a JSON string encoding an object with `event`
+  (the complete signed roster event) and `key` (64 lowercase hex characters
+  encoding the raw epoch key, or JSON `null`). The sender may differ from
+  the roster signer. Send missing ancestors with `null`, never past keys.
+- Senders MUST limit the serialized rumor including its ID to 40,000 UTF-8
+  bytes. Reject wrap or seal content exceeding 100,000 bytes each. If a
+  roster is too large, use another authenticated private transport. Never
+  truncate membership.
+
+Verify both signed envelopes, the local recipient, the rumor ID and tags,
+and the enclosed event independently. Apply the roster rules above even
+for authenticated deliveries. Release a key only if the pinned ID matches,
+the enclosed event is the unique current head, the sender is its admin, the
+recipient is its member and the key hashes to its epoch. A valid grant for
+an older head MUST NOT roll back current state.
+
+#### Encrypted resources
+
+For a keyed group, encrypt bytes using AES-256-GCM under the epoch key.
+Use an independent random 12-byte nonce per encryption and a 16-byte tag.
+The wire bytes are `nonce || ciphertext || tag`. Additional authenticated
+data is the UTF-8 encoding of this compact JSON array, serialized using
+the same string escaping as a NIP-01 event ID preimage.
+
+```json
+["nostr-groups/v1","<genesis-id>","<head-id>","<resource>"]
+```
+
+The application MUST define a nonempty resource string of ASCII bytes
+`0x21` through `0x7e` that binds the application, publisher and object.
+Verify the expected context and authentication tag before using plaintext.
+Rotate well before 2³² encryptions **in aggregate across all writers and
+resources** under a key. Any reader can generate valid ciphertext. Verify
+the publisher's signature and write authorization separately.
+
+#### Synchronization and privacy
+
+Persist the pin, verified ancestry and all known heads. Restore them before
+authorizing work. Keep listening for updates and retry missing deliveries
+privately. A new device needs an authenticated pin and verified history
+before using a current grant. A relay can withhold a removal. Silence or a
+timeout cannot establish fresh membership. Defer sensitive writes when
+history is incomplete or conflicting.
+
+New members can learn historical membership from ancestry. An external signer
+may see plaintext, and relays can observe recipients, sizes and timing. Removed
+readers retain past data and keys. Protect future data with fresh keys after
+a removal. Rewrapping a known content key cannot revoke it. An offline writer
+that has yet to learn of a removal can still expose new data to old readers.
+
+The [interoperability fixture](../fixtures/groups.json) contains signed
+genesis, parallel revisions and a merge. Applying `left` and `right` in
+either order must block grants until `merge` is applied. The Rust and
+TypeScript wraps and encrypted resources then open at the merged head.
