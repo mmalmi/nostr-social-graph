@@ -304,6 +304,8 @@ privately to each member. Publishers then encrypt once for the group.
 Each revision is a signed [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)
 kind `7368` event with empty `content` and the full resulting roster.
 A device change takes effect only through an authorized group revision.
+A `member` tag shows that an admin listed the key. It says nothing about
+the key holder's consent.
 
 The first event (genesis) uses a fresh random 32-byte subject suffix.
 Its **event ID** identifies the group. Anyone can copy a name or subject.
@@ -372,8 +374,9 @@ cannot resign or transfer ownership in place.
 To change owners, replace a lost or stolen owner key or resolve a fork
 with no trusted common admin, [start a new group](../ts/tests/groups.test.ts).
 Anyone can do this. Review members, generate fresh keys and send new
-invitations. Each recipient must verify the new genesis. Resource owners
-must approve the new audience separately. The old group may still exist.
+invitations. Each recipient must independently verify the new genesis.
+An invitation from the old group or an old admin alone is insufficient.
+Resource owners must approve the new audience. The old group may still exist.
 
 #### Private delivery
 

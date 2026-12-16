@@ -11,7 +11,8 @@ can coexist. Replacing a phone should never rewrite Bea's public follows.
 
 Keep the existing web of trust (WoT) unchanged. Key-only clients need
 no extra storage, subscriptions or migration. A new key gains public
-followers only when they sign updated follow lists.
+followers only when they sign updated follow lists. Never publish a
+[profile follow](./nostr-compatibility.md) as a list of device keys.
 
 Load signed evidence on demand into three maps.
 
@@ -25,7 +26,7 @@ Check each UUID against its founding event. Save who approved each
 enrollment, its permissions and acceptance IDs separately from the
 history links. Index a key only after it accepts or signs its own
 founding event. Anyone can mention a key. One key can join several
-profiles without merging them.
+profiles. Never merge them or infer links through shared keys.
 
 Join the maps to the WoT by full pubkey at read time. Never insert keys
 just to look them up. [Rust](../rust/crates/nostr-social-graph/src/storage.rs)
@@ -47,7 +48,8 @@ tell a relay whom you track.
   links, mutes and reports against the original key.
 - **Who can speak for this profile?** Check the pinned history, current
   rights and local holds. A successor with `attest` can sign profile
-  claims. Keep ordinary notes attributed to their actual signers.
+  claims. Storage, recovery and social links grant no such right.
+  Keep ordinary notes attributed to their actual signers.
   Profile mutes survive rotation. Key mutes apply even in profile results.
 - **Who supports this name?** Show the viewer's label first, then trusted
   witnesses, self-descriptions and history. Include conflicting values,

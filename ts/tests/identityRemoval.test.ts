@@ -111,6 +111,20 @@ function contestedKeys(events: Event[]) {
   )).map(edge => edge.from));
 }
 
+// Local evidence only. In this example each key enrolled once. Check
+// the original enrollment and deduplicate by its ID, even across forks.
+function objectors(history: Event[], checked: typeof a[], target: Device) {
+  const known = new Map(checked.map(device => [device.acceptance.pubkey, device.add.id]));
+  const result = new Set<string>();
+  for (const event of history) {
+    const { op } = parseIdentityRosterOpEvent(event).content;
+    if (op.op !== 'tombstone_key' || op.pubkey !== getPublicKey(keys[target])) continue;
+    const id = known.get(event.pubkey);
+    if (id && ancestors(event.id, history).has(id)) result.add(id);
+  }
+  return result;
+}
+
 function approvalsBeforeRemoval(signer: string, events: Event[]) {
   const removals = events.filter(event => {
     const { op } = parseIdentityRosterOpEvent(event).content;
@@ -196,6 +210,37 @@ describe('removal from an identity', () => {
       expect(contestedKeys(known).size).toBe(0);
       expect(contestedKeys([...known, late])).toEqual(new Set([removal.pubkey, counter.pubkey]));
     }
+  });
+
+  it('distinguishes two independent objections from several keys added by a stolen admin', () => {
+    // At the last checkpoint A, R and D were checked individually. A later
+    // enrolled B, which enrolled C. Neither new key was checked.
+    const checked = [a, r, d];
+    const againstR = remove('A', 'R', 40, c.add.id);
+    const againstD = remove('A', 'D', 41, againstR.id);
+    const events = [
+      a.add, r.add, d.add, b.add, c.add, againstR, againstD,
+      remove('B', 'R', 45, c.add.id), remove('C', 'R', 46, c.add.id),
+      removal, remove('D', 'A', 50, d.add.id), removal, // replay
+    ];
+    for (const history of [events, [...events].reverse()]) {
+      expect(objectors(history, checked, 'R')).toEqual(new Set([a.add.id]));
+      expect(objectors(history, checked, 'A')).toEqual(new Set([r.add.id, d.add.id]));
+      expect(objectors(history, [a], 'A')).toEqual(new Set());
+      expect(contestedKeys(history)).toEqual(new Set([a, r, d].map(x => x.acceptance.pubkey)));
+    }
+  });
+
+  it('can have two different two-of-three majorities at the same checkpoint', () => {
+    const checked = [a, r, d];
+    const history = [
+      a.add, r.add, d.add,
+      remove('A', 'R', 40, d.add.id), remove('D', 'R', 41, d.add.id),
+      remove('A', 'D', 42, d.add.id), remove('R', 'D', 43, d.add.id),
+    ];
+    expect(objectors(history, checked, 'R')).toEqual(new Set([a.add.id, d.add.id]));
+    expect(objectors(history, checked, 'D')).toEqual(new Set([a.add.id, r.add.id]));
+    expect(contestedKeys(history)).toEqual(new Set([r.acceptance.pubkey, d.acceptance.pubkey]));
   });
 
   it('cannot protect a planted branch by adding a self-retirement', () => {

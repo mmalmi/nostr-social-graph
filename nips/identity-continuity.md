@@ -24,7 +24,8 @@ an npub would expose the link even after unlinking.
 
 Keep unrelated profiles separate. Confirm the pair before following a
 profile. A name or [linked npub](#social-links-and-recovery) never converts
-a key follow. See the [in-memory graph design](../guides/attested-identity-graph.md).
+a key follow. See [posting and following](../guides/nostr-compatibility.md)
+and the [in-memory graph design](../guides/attested-identity-graph.md).
 
 ## Devices attest to each other
 
@@ -59,10 +60,10 @@ dates and votes cannot advance it.
 
 ### Who can change the roster?
 
-Only an active admin can grant `admin`. Leave it off by default. Show
-which keys can enroll devices or speak for the profile. An admin can
-remove the founder or add a device it controls. A thief who controls
-both devices can produce both signatures.
+Only an active admin can grant `admin`. Leave it off by default. At pairing
+show which keys can enroll devices or speak for the profile. Warn that an
+admin can remove the founder or add a device it controls. A thief who
+controls both devices can produce both signatures.
 
 Never overwrite a live enrollment. Use `set_key_capabilities` only to
 keep or reduce rights. More rights require a new enrollment and acceptance.
@@ -73,10 +74,10 @@ its own acceptance before loss. Any other admin can remove it.
 
 ### Must all admins sign for each device?
 
-No. Pairing takes two signatures. Other admins can check the new device
-independently and sign a [`device` claim](#people-attest-to-attributes)
-for that exact enrollment. Show who checked it. This helps a contact
-assess a disputed change without giving anyone extra rights.
+No. Pairing takes two signatures. Other admins can independently check
+the enrollment and sign a [`device` claim](#people-attest-to-attributes)
+with their own keys. This needs no `issuer` or `attest` right. Show who
+checked it. The claim grants no rights.
 
 ### Roster changes and snapshots
 
@@ -116,7 +117,9 @@ add ID, acceptance and removal proof. Never apply it to a later enrollment.
 **Retiring a device.** Any active device can sign its own tombstone,
 including a non-admin. Check the replacement's enrollment and acceptance
 first. Link the reviewed heads. This ends only the retiring device's rights.
-Contacts can follow a clean handover without another check.
+Contacts can follow a clean handover without another check. A retired
+key can still sign conflicting history. Before erasing it, check that
+you can recover your data and no other account depends on it.
 
 **Removing another device.** Independently verify the surviving admin.
 Show every device the target approved directly or indirectly, even through
@@ -137,25 +140,27 @@ and their dependent grants locally. Trace approvals through retired keys.
 On forced removal, hold all unchecked descendants up to each independent
 check. Without a checkpoint, hold them all.
 
-Ask the person to confirm the exact enrollment and heads. This can clear
-a local hold on a live key. It cannot restore a removed key, settle a
-fork or change a group's grants.
+For a direct check, show the dispute and verify the exact enrollments
+and heads the person confirms. Save that choice privately. Follow the
+confirmed history locally. Replaying a rejected branch cannot undo this
+check. It cannot revive a key removed on the confirmed branch or change
+the shared roster or grants.
 
 ### Can two admins outvote a third?
 
-Suppose you independently checked three admins. A stolen phone tries to
-remove the other two. Both sign removals of the phone. You can see two
-independent objections, even if the phone adds ten devices that side
-with it.
+Suppose you independently checked admins A, B and C. Someone steals A
+and removes B and C. B and C can each sign a removal of A from the last
+heads where they held admin rights. Both must target the same enrollment.
 
-Use your checkpoint from before the dispute. Count each independently
-checked admin once. Devices it added supply no extra votes, even if they
-vouch for each other. If you checked only the phone, you cannot infer
-three independent admins from the roster alone.
+Show the two objections together. Count only admins independently checked
+before the dispute, once per target, whoever enrolled them. Exclude retired
+and withdrawn keys. Unchecked devices and endorsements add no votes.
 
-These signatures help you decide whom to check directly. They cannot
-automatically settle the roster. If all three are contested, recovery
-needs an unaffected backup admin or a [new profile](#total-loss).
+[Two majorities can conflict](../ts/tests/identityRemoval.test.ts).
+A and B can sign to remove C while A and C sign to remove B. Use the
+count to guide a direct check. Never let it decide the shared roster.
+If all three are contested, recovery needs an unaffected backup admin.
+If A also removed or contested the backup, start a [new profile](#total-loss).
 
 ### Conflicting histories
 
@@ -312,8 +317,8 @@ even after losing authority. Withdrawal needs no current enrollment,
 
 ### Who actually vouched?
 
-A key speaks for itself. To attribute an assertion or dispute to a profile,
-include exactly one `issuer` tag.
+A key speaks for itself. Only `assert` and `dispute` may include an
+`issuer` tag. Use exactly one to speak for a profile.
 
 ```json
 ["issuer", "<uuid>", "<founding-id>", "<add-id>", "<acceptance-id>"]
@@ -326,6 +331,8 @@ enrollment. Even the founder must sign an acceptance. No role implies
 as a trusted key claim.
 
 When the enrollment or `attest` ends, its claims become historical.
+Exclude them from current trust decisions, including device checks,
+memberships and introductions.
 Reissue any needed claims from a surviving `attest` key before retirement.
 A sibling can dispute a compromised key's claims. Withdrawals still stand.
 
@@ -340,7 +347,8 @@ Separate self-descriptions from trusted independent witnesses for that
 attribute. Agreement among strangers and graph distance grant no authority.
 
 If Alice changes her name, Bea can withdraw her old assertion and sign a
-new one. Show conflicting names, sources and status. Preserve the viewer's
+new one. A second device can dispute the old name and assert the new one.
+Show conflicting names, sources and status. Preserve the viewer's
 chosen name. Dates cannot settle the disagreement. The change leaves
 Alice's profile, followers and permissions intact.
 
