@@ -411,8 +411,12 @@ Count one voice per recognized person per claim, across devices and aliases.
 Separate self-descriptions from trusted independent witnesses for that
 attribute. Agreement among strangers and graph distance grant no authority.
 
-If Alice changes her name, Bea can withdraw her old assertion and sign a
-new one. A second device can dispute the old name and assert the new one.
+[Accepting a new name](../guides/nostr-compatibility.md#remember-who-you-followed)
+changes only Bea's private record. If she also chooses to vouch for
+Alice publicly, sign a `name` assertion with the new name alone.
+This says Bea knows Alice by that name. It does not reserve a username
+or prove a rename. Bea can separately withdraw her earlier assertion.
+Copies of the old name can survive withdrawal.
 Show conflicting names, sources and status. Preserve the viewer's
 chosen name. Dates cannot settle the disagreement. The change leaves
 Alice's profile, followers and permissions intact.

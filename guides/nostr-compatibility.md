@@ -67,7 +67,9 @@ key and drops Carol's key. Everyone else stays.
   ["client_nonce", "<16 random bytes in lowercase hex>"],
   ["e", "<previous-change-id>", "", "prev"],
   ["add", "profile", "<alice-uuid>", "<alice-founding-id>"],
+  ["seen_name", "profile", "<alice-uuid>", "<alice-founding-id>", "display_name", "Alice Chen"],
   ["add", "key", "<bob-pubkey>"],
+  ["seen_name", "key", "<bob-pubkey>", "name", "bob"],
   ["remove", "key", "<carol-pubkey>"]
 ]
 ```
@@ -96,6 +98,34 @@ a client requests together.
    A [kind 37368 snapshot](../nips/fact-events.md#snapshots) can point
    to the head. Verify the state from history or a trusted checkpoint.
    Never infer removal from omission.
+
+## Remember who you followed
+
+A private `add` can include a separate `seen_name` tag for each public
+field shown at the time (`name` or `display_name`). Repeat the exact
+target, then the field and the text the viewer saw. Omit blank fields,
+generated labels and private nicknames. Read the original signed text
+before any identifier normalization. Ignore unmatched or ambiguous hints.
+Clients that ignore these tags still get the same follows.
+
+Keep [contact memory](./private-contact-memory.md) per viewer, target
+and field. An observation can fill an empty record. A repeat follow,
+a new device or a profile update cannot overwrite an accepted name.
+If observations conflict, show both for review. Keep the accepted name
+visible alongside the proposed change and the stable key or profile.
+Recheck the exact name before accepting. Keep the history private.
+A matching name proves no one's identity.
+
+- **Accept privately** updates contact memory. Offer only this action
+  for private follows, favorites and contacts of uncertain visibility.
+- For an already public follow of a known profile, also offer
+  **Accept and vouch publicly**. Preview the signing account, profile
+  and exact [name claim](../nips/identity-continuity.md#people-attest-to-attributes).
+  Check the same account still follows that target publicly before
+  signing. Never infer a profile from a key alone.
+
+Never publish the follow event, previous name, favorite status or private
+label. A public follow never authorizes automatic name endorsements.
 
 ## Who can edit after a phone is lost?
 

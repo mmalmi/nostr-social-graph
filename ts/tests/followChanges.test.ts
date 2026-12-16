@@ -5,6 +5,9 @@ import { buildFactOpDraft, fact, parseFactOpEvent, type FactOp } from '../src/fa
 import {
   buildIdentityKeyAcceptanceDraft, buildIdentityRosterOpDraft, identityKey,
 } from '../src/identityGraph';
+import {
+  approveContactName, emptyContactMemory, observeContactName, pendingContactName,
+} from '../src/contactMemory';
 import { genesisDraft, Group } from '../src/groups';
 
 it('allows a private roster to include its own editor without a shared read key', () => {
@@ -150,6 +153,49 @@ function follows(events: FactOp[], target: string[], cache?: Snapshot) {
 const initial = edit(phone, [], ['add', alice], ['add', bob]);
 const drop = edit(phone, [initial], ['remove', alice]);
 const other = edit(laptop, [initial], ['add', carol]);
+
+// Only use a verified, admitted add. Generic fact normalization can
+// lowercase a name that happens to look like a public key.
+function observedName(event: Event, target: string[], field: 'name' | 'display_name') {
+  const op = readEdit(event);
+  if (!op.facts.some(f => f.predicate === 'add' && JSON.stringify(f.values) === JSON.stringify(target))) return null;
+  const prefix = ['seen_name', ...target, field];
+  const hints = event.tags.filter(t => t.length === prefix.length + 1 &&
+    prefix.every((v, i) => t[i] === v));
+  const value = hints[0]?.[prefix.length];
+  return hints.length === 1 && value?.trim() ? value : null;
+}
+
+it('keeps names with the exact follow and field, without approving a later rename', () => {
+  const name = 'AB'.repeat(32);
+  const event = signEdit(phone, [initial], [
+    ['add', alice], ['seen_name', [...alice, 'display_name', 'Alice']],
+    ['add', bob], ['seen_name', [...bob, 'name', name]],
+    ['remove', carol], ['seen_name', [...carol, 'name', 'Mallory']],
+  ]);
+  const events = [initial, readEdit(event)];
+  expect([alice, bob, carol].map(t => follows(events, t))).toEqual([true, true, false]);
+  expect(observedName(event, bob, 'name')).toBe(name);
+  expect(observedName(event, alice, 'name')).toBeNull();
+  expect(observedName(event, [...alice.slice(0, 2), 'd'.repeat(64)], 'display_name')).toBeNull();
+  expect(observedName(event, carol, 'name')).toBeNull();
+  const memory = observeContactName(emptyContactMemory(), observedName(event, alice, 'display_name'));
+  expect(memory.accepted_name).toBe('Alice');
+  expect(observeContactName(memory, 'Alex')).toBe(memory);
+  expect(pendingContactName(memory, 'Alex')).toBe('Alex');
+  expect(approveContactName(memory, 'Alex', 'Sam', 10)).toBe(memory);
+  const approved = approveContactName(memory, 'Alex', 'Alex', 11);
+  expect(approved.accepted_name).toBe('Alex');
+  expect(approved.first_seen_name).toBe('Alice');
+});
+
+it('ignores conflicting name hints without dropping a signed follow', () => {
+  const event = signEdit(laptop, [drop], [
+    ['add', alice], ['seen_name', [...alice, 'name', 'Alice']], ['seen_name', [...alice, 'name', 'Eve']],
+  ]);
+  expect(observedName(event, alice, 'name')).toBeNull();
+  expect(follows([initial, drop, readEdit(event)], alice)).toBe(true);
+});
 
 it('preserves the rest of a batch when devices edit different targets offline', () => {
   for (const events of [[initial, drop, other], [other, drop, initial, initial]]) {
