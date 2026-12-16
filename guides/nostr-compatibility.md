@@ -23,7 +23,8 @@ the private key, it can still post.
 - **Follow key** stays with that pubkey. Old clients cannot follow a
   change of signing key automatically.
 - **Follow profile** pins the UUID and founding event ID. The follow
-  survives rotation. Let the viewer choose posting keys from active app
+  survives rotation and [accepted recovery](../nips/identity-continuity.md#total-loss).
+  Let the viewer choose posting keys from active app
   enrollments and [social links signed by both sides](../nips/identity-continuity.md#social-links-and-recovery).
   Ask before including a new key. A stolen admin could link a stranger.
   Stop including a key on removal or unlink. Show the actual signer,
@@ -98,19 +99,24 @@ a client requests together.
 
 ## Who can edit after a phone is lost?
 
-The owner pins the list ID, purpose, profile and first edit in a private
-signed policy. After a direct check, a current editor can approve a new
-device's exact app enrollment and give it a signed checkpoint.
-Verify `editor` against that approval. Being a profile admin or having
-`attest` gives no editing right here.
+The owner pins the list ID, purpose, continuity v1 profile and first
+edit in a private signed policy. Record each approved app enrollment
+and who checked it. Verify `editor` against that exact approval.
+Editing alone never permits adding editors. The owner must directly
+check each new device before giving it the list and a signed checkpoint.
+Profile roles and device claims cannot approve list editors.
 
 A stolen phone can backdate an edit that drops every follow. On removal,
-a surviving editor records the removed enrollment and last reviewed
-list heads in the policy. Keep its edits only in that history. Ignore
-its other additions and removals. Review earlier removals and dependent
-edits. Rotate the sync key. The phone retains what it read.
-Pause on disputed policy or history. If no editor survives or the owner
-changes profiles, start a new list from a snapshot the owner reviews.
+hold editors approved only through that phone, including indirect
+approvals. Two such editors cannot clear each other. On an independently
+confirmed device, record the affected enrollments and last reviewed
+list heads together. Keep their edits only in that history. Ignore
+their other additions and removals. Review dependent edits and
+recheck held devices directly. Rotate the sync key. The phone retains
+what it read.
+Pause on disputed policy or history. Social recovery keeps incoming
+profile follows but grants no access to the private list. If no editor
+survives, start a new list from a snapshot the owner reviews.
 
 ## Using an old client too
 

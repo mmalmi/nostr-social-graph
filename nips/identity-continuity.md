@@ -17,8 +17,10 @@ the phone's key still follows that key.
 
 A profile reference pairs a **random UUID** with the **founding roster
 event ID**. Use the UUID to find events and the founding ID to verify
-which history they belong to. Anyone can copy a UUID. Deriving it from
-an npub would expose the link even after unlinking.
+which profile they concern. Both stay fixed, even after [social recovery](#total-loss).
+The **roster root** starts at the founding event. Only an explicit
+recovery decision can change it. Anyone can copy a UUID. Deriving it
+from an npub would expose the link even after unlinking.
 
 ### Starting with one Nostr key
 
@@ -27,16 +29,23 @@ profile. A name or [linked npub](#social-links-and-recovery) never converts
 a key follow. See [posting and following](../guides/nostr-compatibility.md)
 and the [in-memory graph design](../guides/attested-identity-graph.md).
 
+Pin **continuity v1** with the pair and carry that choice in trusted
+invitations and backups. Older clients can interpret the same events
+by date. Never switch rules on missing evidence. If the version is
+unsupported, leave profile decisions pending. Ordinary key follows
+still work.
+
 ## Devices attest to each other
 
 Use [Nostr Identity](./fact-events.md#nostr-identity) kind `7368` events.
-An **enrollment ID** is the event ID of an `add_key`. A **head** is a
-verified operation with no verified child.
+An **enrollment ID** is the ID of an `add_key` or an explicitly accepted
+[recovery request](#total-loss). A **head** is a verified operation with
+no verified child.
 
 1. **Start.** The first device signs a parentless `add_key` for its own
    `app` key with `admin`. Save this event's ID as the founding ID.
 2. **Pair.** Check the profile reference and new key over an authenticated
-   channel. An authorized device signs `add_key` with that key, purpose
+   channel. An active admin signs `add_key` with that key, purpose
    `app`, minimum permissions and the reviewed heads as parents. The new
    device checks the terms and signs `nostr_identity_key_acceptance`.
 3. **Verify.** Match the acceptance's signer, UUID, purpose and
@@ -52,32 +61,58 @@ verified operation with no verified child.
 it as an invitation. Grant no rights and omit it from membership and
 profile lookups. An acceptance for another profile or add cannot be reused.
 
-At first contact, verify the reference, presenting device's enrollment
-and heads directly, for example by scanning a QR code in person. Until
+At first contact, verify the reference, current roster root, presenting
+device's enrollment and heads, for example by scanning a QR code. Until
 then show **Unverified**. Save these proofs and any other enrollments the
 person explicitly confirms as a private **checkpoint**. Pairing, syncing,
 dates and votes cannot advance it.
 
 ### Who can change the roster?
 
-Only an active admin can grant `admin`. Leave it off by default. At pairing
-show which keys can enroll devices or speak for the profile. Warn that an
-admin can remove the founder or add a device it controls. A thief who
-controls both devices can produce both signatures.
+After founding, check the signer's active enrollment at the parents.
 
-Never overwrite a live enrollment. Use `set_key_capabilities` only to
-keep or reduce rights. More rights require a new enrollment and acceptance.
+| Operation | Who can sign |
+| --- | --- |
+| `add_key` | An admin. Never overwrite a live enrollment. |
+| `tombstone_key` | An admin, or the active key retiring itself. |
+| `set_key_capabilities` | An admin. Keep or reduce rights only. A merge has [stricter rules](#conflicting-histories). |
+| `rotate_secret_epoch`, `repair_secret_wraps` | An admin with `decrypt_secret_epochs`. Wrap only for active keys with `receive_secret_wraps`. |
+
+More rights require a new enrollment and acceptance. Grant `admin`
+explicitly. A stolen admin can remove the founder or enroll a key the
+thief controls. The thief can produce both signatures. Neither `write`
+nor `attest` grants roster authority.
 
 For backup, enroll a separate offline `recovery` key with `admin` and
 its own acceptance before loss. Any other admin can remove it.
 `recover` alone cannot change the roster. Back up content keys separately.
 
-### Must all admins sign for each device?
+### Can another device vouch for mine?
 
-No. Pairing takes two signatures. Other admins can independently check
-the enrollment and sign a [`device` claim](#people-attest-to-attributes)
-with their own keys. This needs no `issuer` or `attest` right. Show who
-checked it. The claim grants no rights.
+Yes. The phone adds a laptop. On a tablet, offer **Verify laptop**.
+Show the requested rights and compare a code or scan the laptop's QR
+code directly. Sign only after the user confirms. Other devices can do
+the same when online. Pairing never waits for everyone.
+
+Use a [`device` claim](#people-attest-to-attributes) naming the laptop's
+exact add. Bind the tablet's own add and acceptance with [`issuer`](#who-actually-vouched)
+in the same profile. Any active `app` device can sign this check. It
+needs no admin rights. Keep checks private by default.
+
+First [resolve the phone's removal](#conflicting-histories) without the
+laptop's help. A directly confirmed tablet's check can then keep that
+exact laptop enrollment. Both must be active and undisputed. Use the
+viewer's checkpoint or the resource's signed policy for confirmations.
+
+The check covers only the laptop. Never chain checks or count one as a
+vote. Two keys added by a thief cannot clear each other. A stolen laptop
+cannot use an old check to justify removing the phone.
+
+Recheck both enrollments and the claim on every change. A late check
+can resolve a local hold. If the check was the only basis for keeping
+the laptop, losing it restores the hold. A check cannot override removal,
+withdrawal, a disputed enrollment or an excluded fork. Shared grants still require a signed
+resource decision.
 
 ### Roster changes and snapshots
 
@@ -87,7 +122,7 @@ complete recipient list before rotating secrets.
 
 - Link the preceding operation with `prev`. At a merge link every reviewed
   head. Accept older writers' extra ancestor links after verification.
-- Follow parents back to the pinned founder. Check each ID, signature,
+- Follow parents back to the accepted roster root. Check each ID, signature,
   UUID, parent and the signer's exact enrollment, acceptance and authority
   at those parents. Reject cycles and unrelated roots. The [generic
   projector](../ts/src/identityGraph.ts) uses UUID and claimed time alone
@@ -137,8 +172,9 @@ enrollments. Never guess which enrollment a tombstone targets.
 Suppose the laptop removes or demotes the phone that enrolled it. Unless
 you independently checked the laptop or an intervening device, pause both
 and their dependent grants locally. Trace approvals through retired keys.
-On forced removal, hold all unchecked descendants up to each independent
-check. Without a checkpoint, hold them all.
+On forced removal, hold unchecked descendants up to each direct
+confirmation. An [independent device check](#can-another-device-vouch-for-mine)
+can spare one eligible device from that hold.
 
 For a direct check, show the dispute and verify the exact enrollments
 and heads the person confirms. Save that choice privately. Follow the
@@ -159,12 +195,28 @@ and withdrawn keys. Unchecked devices and endorsements add no votes.
 [Two majorities can conflict](../ts/tests/identityRemoval.test.ts).
 A and B can sign to remove C while A and C sign to remove B. Use the
 count to guide a direct check. Never let it decide the shared roster.
-If all three are contested, recovery needs an unaffected backup admin.
-If A also removed or contested the backup, start a [new profile](#total-loss).
+If all three are contested, try an unaffected backup admin, then
+[social recovery](#total-loss).
 
 Requiring two signatures for every admin change would limit what one
 stolen key could do. With only a phone and laptop, losing either would
 also prevent the other from replacing it. This draft allows one admin to act.
+
+### What if two of my three devices are stolen?
+
+Use your remaining device. If it is still an undisputed admin, remove
+both stolen keys, review their approvals and rotate exposed secrets.
+Keep the profile. A late counter-removal can still trigger a dispute.
+
+Friends can report the stolen devices without knowing which one you
+kept. After checking with you, Bea signs a `not_device` claim for each
+lost enrollment. If she previously vouched for either, she can also
+withdraw her own claim. Withdrawal alone says nothing about theft.
+
+If no admin can act, ask to [continue the same profile](#total-loss)
+from the surviving device. Reports can help contacts recognize a
+device they already verified. They cannot establish an unknown key
+by elimination.
 
 ### Conflicting histories
 
@@ -263,6 +315,12 @@ also covers the signature. It could show the signed bytes existed by a
 block. Neither proves signing time, control of the key or roster order.
 Timestamps are optional.
 
+An app can privately save an immutable [Hashtree index](https://github.com/mmalmi/hashtree/tree/master/rust/crates/hashtree-nostr)
+root with its checkpoint. Verify the full signed event under `by-id`.
+An independently saved root can show what it contained before a
+compromise. A newly supplied index can contain backdated events.
+Absence proves nothing. No index is required for verification.
+
 Keep past events and their verification proofs privately as history.
 Backdating restores no trust to a removed or quarantined key. Check late
 enrollments normally and honor valid withdrawals in any arrival order.
@@ -305,7 +363,8 @@ founding ID together. Use `identity_attestation` and schema `1`.
 | Values after `attribute` | Meaning |
 | --- | --- |
 | `name`, nonblank text | I know this person by this name. |
-| `device`, add ID | I checked this exact active enrollment of the subject. |
+| `device`, enrollment ID | I checked this exact enrollment or recovery request with the person. |
+| `not_device`, enrollment ID | The person told me they no longer control this device. |
 | `member_of`, organization UUID, founding ID | I believe this person belongs to this organization. |
 | `same_person`, previous UUID, previous founding ID | I recognize this new profile as the person behind the previous one. |
 
@@ -322,19 +381,21 @@ even after losing authority. Withdrawal needs no current enrollment,
 ### Who actually vouched?
 
 A key speaks for itself. Only `assert` and `dispute` may include an
-`issuer` tag. Use exactly one to speak for a profile.
+`issuer` tag. Use exactly one to identify the signer's enrollment.
 
 ```json
 ["issuer", "<uuid>", "<founding-id>", "<add-id>", "<acceptance-id>"]
 ```
 
 Verify the issuer's history separately. The signer must be the active
-`app` key in that add and acceptance, with `attest` continuously since
-enrollment. Even the founder must sign an acceptance. No role implies
-`attest`. Keep missing proofs pending. Never treat a failed profile claim
-as a trusted key claim.
+`app` key in that add and acceptance. Even the founder must accept.
+Speaking for a profile requires `attest` continuously since enrollment.
+For a [`device` assertion within the same profile](#can-another-device-vouch-for-mine),
+`issuer` can identify the checking device alone. Without `attest` it
+speaks only for itself. Keep missing proofs pending. Never treat a
+failed profile claim as a trusted key claim.
 
-When the enrollment or `attest` ends, its claims become historical.
+When the enrollment or required permission ends, its claims become historical.
 Exclude them from current trust decisions, including device checks,
 memberships and introductions.
 Reissue any needed claims from a surviving `attest` key before retirement.
@@ -371,20 +432,45 @@ if forwarding would be unacceptable.
 
 ### Total loss
 
-If all authority is lost, start a new profile with a fresh UUID and founder.
-Friends who check the person independently can introduce the new profile
-with `same_person`. Reject self-links. Never chain introductions or use
-them to merge contacts or transfer authority.
+Keep the profile's UUID and founding ID. If the roster can no longer
+be repaired, the surviving device or a fresh key can sign a recovery
+request. Use kind `7368`, empty content and exactly these tags.
 
-Offer **Review new profile** only with at least one trusted witness
-independent of both profiles. Show the old contact, new reference,
-witnesses and conflicts. Check the new profile directly. On acceptance,
-archive the old profile locally and stop relying on it for new claims
-or grants. Keep the contact's name, notes, mute and history.
+```text
+["i", "<uuid>", "subject"]
+["type", "identity_recovery"]
+["schema", "1"]
+["subject_genesis", "<original founding ID>"]
+["previous_root", "<last accepted roster root ID>"]
+["client_nonce", "<16 fresh random bytes in lowercase hex>"]
+```
 
-Following, trust and access each require a fresh decision. Prompt admins
-to revoke old grants and rotate keys. Otherwise a stolen device may keep
-receiving data. An introduction cannot recover keys or decrypt old files.
+Verify the signature and match all three IDs to the saved profile.
+Require the signer's `app` acceptance naming the request ID.
+Anyone can request recovery. Each viewer decides which request to
+accept. Keep it private by default.
+
+1. Match each trusted friend's `not_device` report to its exact
+   enrollment. Flag those keys locally. A friend cannot withdraw
+   someone else's claim or change the roster.
+2. Show **Continue Alice's profile** with the signer, witnesses and
+   conflicts. A device independently confirmed before the dispute can
+   continue without friends naming it. For any other key, check directly
+   or rely on a friend already trusted to identify Alice who signed a
+   `device` claim for this request ID. Never count votes. Resolve
+   competing requests or a warning about the signer directly.
+3. Only on explicit acceptance, pin the request ID as the new roster
+   root and first enrollment. The signer starts as the sole `app`
+   admin. Verify later operations from this root. Archive earlier authority and reject
+   replays, including requests naming an older root.
+
+Keep the same profile follow, history, mutes and contact. Review new
+posting keys. Other viewers can disagree. A `same_person` claim only
+connects separate profiles. It never changes a roster root.
+
+Social recovery restores no file, group, signer or list permissions.
+Warn resource admins to suspend old grants and rotate exposed keys.
+The stolen devices may still have access until they do.
 
 ## Signed examples and expected results
 
@@ -397,8 +483,8 @@ and their links in any order.
 2. `bea` and `beaAccept` authorize Bea's `name` claim. `dispute` leaves it
    visible. Ignore `invalidWithdrawal` from the wrong signer. Only
    `withdrawal` retires it, even when received first.
-3. `replacement` starts a new profile. Bea's `samePerson` opens review
-   for viewers who trust her. No access moves.
+3. `replacement` and Bea's `samePerson` describe two profiles.
+   The introduction leaves both roster roots unchanged.
 
 In the [removal tests](../ts/tests/identityRemoval.test.ts), A enrolls R.
 

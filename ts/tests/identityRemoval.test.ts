@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type Event } from 'nostr-tools';
 import { describe, expect, it } from 'vitest';
 import {
@@ -19,12 +20,12 @@ const keys = {
 };
 type Device = keyof typeof keys;
 
-function enroll(from: Device, to: Device, createdAt: number, parent?: string, purpose = 'app') {
+function enroll(from: Device, to: Device, createdAt: number, parent?: string, purpose = 'app', capabilities = ['admin']) {
   const signerPubkey = getPublicKey(keys[from]);
   const pubkey = getPublicKey(keys[to]);
   const add = finalizeEvent(buildIdentityRosterOpDraft({
     identity, signerPubkey, createdAt, parents: parent ? [parent] : [],
-    op: { op: 'add_key', key: identityKey(pubkey, { addedAt: createdAt, purposes: [purpose], capabilities: ['admin'] }) },
+    op: { op: 'add_key', key: identityKey(pubkey, { addedAt: createdAt, purposes: [purpose], capabilities }) },
   }), keys[from]);
   const acceptance = finalizeEvent(buildIdentityKeyAcceptanceDraft({
     identity, signerPubkey: pubkey, acceptedAt: createdAt, purposes: [purpose], rosterOpId: add.id,
@@ -44,6 +45,35 @@ function remove(signer: Device, target: Device, createdAt: number, parent: strin
   }), keys[signer]);
   expect(verifyEvent(structuredClone(event))).toBe(true);
   return event;
+}
+
+// The user has compared the two devices. The signed proof binds both
+// enrollments even if a key later leaves and rejoins the same profile.
+function checkDevice(signer: Device, checker: ReturnType<typeof enroll>, target: ReturnType<typeof enroll>) {
+  return finalizeEvent({ kind: 7368, created_at: 52, content: '', tags: [
+    ['i', identity, 'subject'], ['type', 'identity_attestation'], ['schema', '1'],
+    ['op', 'assert'], ['subject_genesis', a.add.id],
+    ['issuer', identity, a.add.id, checker.add.id, checker.acceptance.id],
+    ['attribute', 'device', target.add.id], ['client_nonce', randomBytes(16).toString('hex')],
+  ] }, keys[signer]);
+}
+
+// Inputs are the eligible enrollments after resolving the roster, direct
+// confirmations in one checkpoint, and otherwise valid, unwithdrawn claims.
+function independentCheck(target: typeof a, eligible: typeof a[], confirmed: string[], claims: Event[]) {
+  if (!eligible.some(device => device.add.id === target.add.id)) return false;
+  return eligible.some(checker => {
+    if (!confirmed.includes(checker.add.id) || checker.add.id === target.add.id) return false;
+    const matches = (claim: Event, tag: string[]) => {
+      const found = claim.tags.filter(t => t[0] === tag[0]);
+      return found.length === 1 && JSON.stringify(found[0]) === JSON.stringify(tag);
+    };
+    return claims.some(claim => verifyEvent(structuredClone(claim)) &&
+      claim.pubkey === checker.acceptance.pubkey &&
+      matches(claim, ['i', identity, 'subject']) && matches(claim, ['subject_genesis', a.add.id]) &&
+      matches(claim, ['issuer', identity, a.add.id, checker.add.id, checker.acceptance.id]) &&
+      matches(claim, ['attribute', 'device', target.add.id]));
+  });
 }
 
 // Model history reachability only. The caller supplies verified operations
@@ -138,6 +168,126 @@ function approvalsBeforeRemoval(signer: string, events: Event[]) {
 }
 
 describe('removal from an identity', () => {
+  it('lets a friend flag two lost enrollments without choosing a successor', () => {
+    const friend = generateSecretKey();
+    const subject = [['i', identity, 'subject'], ['subject_genesis', a.add.id]];
+    const reports = [a, r].map(lost => finalizeEvent({
+      kind: 7368, created_at: 70, content: '', tags: [...subject, ['type', 'identity_attestation'],
+        ['schema', '1'], ['op', 'assert'], ['attribute', 'not_device', lost.add.id],
+        ['client_nonce', randomBytes(16).toString('hex')]],
+    }, friend));
+    const flags = new Set(reports.map(report => {
+      expect(verifyEvent(structuredClone(report))).toBe(true);
+      expect(report.tags.flat()).not.toContain(d.acceptance.pubkey);
+      return report.tags.find(t => t[0] === 'attribute')![2];
+    }));
+    expect(flags).toEqual(new Set([a.add.id, r.add.id]));
+
+    // The viewer already checked D before the dispute. These reports
+    // grant no authority to another key that also claims the same UUID.
+    const pinned = { uuid: identity, founder: a.add.id, root: a.add.id };
+    const request = (key: Uint8Array) => finalizeEvent({
+      kind: 7368, created_at: 71, content: '', tags: [subject[0], ['type', 'identity_recovery'],
+        ['schema', '1'], subject[1], ['previous_root', pinned.root],
+        ['client_nonce', randomBytes(16).toString('hex')]],
+    }, key);
+    const proposal = request(keys.D);
+    const ack = finalizeEvent(buildIdentityKeyAcceptanceDraft({
+      identity, signerPubkey: proposal.pubkey, purposes: ['app'], rosterOpId: proposal.id, acceptedAt: 72,
+    }), keys.D);
+    function reviewRequest(event: Event, current: typeof pinned, accepted: boolean) {
+      expect(verifyEvent(structuredClone(event))).toBe(true);
+      const field = (name: string) => event.tags.find(t => t[0] === name)?.[1];
+      if (field('i') !== current.uuid || field('subject_genesis') !== current.founder ||
+          field('previous_root') !== current.root) return 'unrelated';
+      if (event.pubkey !== d.acceptance.pubkey || flags.has(d.add.id)) return 'check signer';
+      if (!accepted) return 'review';
+      expect(verifyEvent(structuredClone(ack))).toBe(true);
+      expect(parseIdentityKeyAcceptanceEvent(ack).content).toMatchObject({
+        identity, keyPubkey: event.pubkey, rosterOpId: event.id, purposes: ['app'],
+      });
+      return { ...current, root: event.id };
+    }
+    expect(reviewRequest(request(generateSecretKey()), pinned, true)).toBe('check signer');
+    expect(reviewRequest(proposal, pinned, false)).toBe('review');
+    const continued = { ...pinned, root: proposal.id };
+    expect(reviewRequest(proposal, pinned, true)).toEqual(continued);
+    expect(reviewRequest(proposal, continued, true)).toBe('unrelated');
+    expect(reviewRequest(proposal, { ...pinned, founder: b.add.id }, true)).toBe('unrelated');
+  });
+
+  it('lets one directly checked admin remove two stolen admins until a counter-removal appears', () => {
+    const first = remove('D', 'R', 40, d.add.id);
+    const second = remove('D', 'A', 41, first.id);
+    const history = [a.add, r.add, d.add, first, second];
+    expect(review(first, [d.add.id])).toBe('independent');
+    expect(review(second, [d.add.id])).toBe('independent');
+    expect(contestedKeys(history).size).toBe(0);
+    expect(activeKeys(history)).toEqual(new Set([d.acceptance.pubkey]));
+    const counter = remove('R', 'D', 39, d.add.id);
+    for (const events of [[...history, counter], [counter, ...history]]) {
+      expect(contestedKeys(events)).toEqual(new Set([r.acceptance.pubkey, d.acceptance.pubkey]));
+    }
+  });
+
+  it('lets a directly confirmed app check a laptop without admin or attest rights', () => {
+    const tablet = enroll('A', 'C', 25, r.add.id, 'app', []);
+    const laptop = enroll('A', 'B', 30, tablet.add.id, 'app', []);
+    const claim = checkDevice('C', tablet, laptop);
+    const active = [r, tablet, laptop];
+    expect(independentCheck(laptop, active, [r.add.id], [claim])).toBe(false);
+    expect(independentCheck(laptop, active, [tablet.add.id], [claim])).toBe(true);
+    expect(independentCheck(laptop, active, [tablet.add.id], [checkDevice('B', tablet, laptop)])).toBe(false);
+  });
+
+  it('keeps a checked laptop after forced removal only while its separate proof survives', () => {
+    const laptop = enroll('A', 'B', 30, r.add.id);
+    const lost = remove('R', 'A', 50, laptop.add.id);
+    const history = [a.add, r.add, laptop.add, lost];
+    expect(approvalsBeforeRemoval(a.add.pubkey, history)).toContain(laptop.add.id);
+    const claim = checkDevice('R', r, laptop);
+    const confirmed = [r.add.id];
+    expect(independentCheck(laptop, [r, laptop], confirmed, [])).toBe(false);
+    expect(independentCheck(laptop, [r, laptop], confirmed, [claim])).toBe(true);
+    expect(independentCheck(laptop, [laptop], confirmed, [claim])).toBe(false);
+    expect(independentCheck(laptop, [r], confirmed, [claim])).toBe(false);
+    const retiredTablet = remove('R', 'R', 80, lost.id);
+    const newTablet = enroll('B', 'R', 90, retiredTablet.id);
+    expect(independentCheck(laptop, [newTablet, laptop], [newTablet.add.id], [claim])).toBe(false);
+    const retiredLaptop = remove('B', 'B', 80, lost.id);
+    const newLaptop = enroll('R', 'B', 99, retiredLaptop.id);
+    expect(independentCheck(newLaptop, [r, newLaptop], confirmed, [claim])).toBe(false);
+  });
+
+  it('does not let two unchecked admins rescue each other or extend a check to a third device', () => {
+    const mutual = [checkDevice('C', c, b), checkDevice('B', b, c)];
+    const eligible = [r, b, c];
+    expect(independentCheck(b, eligible, [r.add.id], mutual)).toBe(false);
+    expect(independentCheck(c, eligible, [r.add.id], mutual)).toBe(false);
+    const checked = [...mutual, checkDevice('R', r, b)];
+    expect(independentCheck(b, eligible, [r.add.id], checked)).toBe(true);
+    expect(independentCheck(c, eligible, [r.add.id], checked)).toBe(false);
+  });
+
+  it('does not rescue an enrollment on an excluded fork even with a valid check', () => {
+    const claim = checkDevice('R', r, b);
+    for (const history of [fork, [...fork].reverse()]) {
+      const kept = approvalsBeforeRemoval(a.add.pubkey, history);
+      const eligible = [r, b].filter(enrollment => kept.includes(enrollment.add.id));
+      expect(independentCheck(b, eligible, [r.add.id], [claim])).toBe(false);
+    }
+  });
+
+  it('distinguishes keeping a laptop from approving its removal of the phone', () => {
+    const laptop = enroll('A', 'B', 30, r.add.id);
+    const claim = checkDevice('R', r, laptop);
+    const checked = [a.add.id, r.add.id];
+    expect(independentCheck(laptop, [r, laptop], checked, [claim])).toBe(true);
+    const removesApprover = remove('B', 'A', 60, laptop.add.id);
+    expect(review(removesApprover, checked, [a, r, laptop])).toBe('contested');
+    expect(review(removesApprover, [...checked, laptop.add.id], [a, r, laptop])).toBe('independent');
+  });
+
   it('can trace an enrollment through just the immediate parent of each signed change', () => {
     const chain = [a.add, r.add, d.add, removal];
     expect(chain.map(event => parseIdentityRosterOpEvent(event).content.parents ?? []))

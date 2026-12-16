@@ -18,7 +18,7 @@ Load signed evidence on demand into three maps.
 
 | Look up | Return |
 | --- | --- |
-| Founding event ID | Verified UUID, version, heads, forks, removals and enrollments by add ID |
+| Founding event ID | Verified UUID, continuity version and verified roster histories by root, with heads, forks, removals and enrollments |
 | Pubkey | All accepted enrollments, with profile, purpose, add ID and status |
 | Founding ID and attribute | Claims by ID, including values, signer, issuer proof, disputes and withdrawals |
 
@@ -28,6 +28,11 @@ history links. Index a key only after it accepts or signs its own
 founding event. Anyone can mention a key. One key can join several
 profiles. Never merge them or infer links through shared keys.
 
+Keep [device checks](../nips/identity-continuity.md#can-another-device-vouch-for-mine)
+by checker and target add IDs. Recheck both ends when either changes.
+An independent check can preserve an eligible device through a loss.
+It never creates a new trusted checker.
+
 Join the maps to the WoT by full pubkey at read time. Never insert keys
 just to look them up. [Rust](../rust/crates/nostr-social-graph/src/storage.rs)
 and [TypeScript](../ts/src/UniqueIds.ts) integer IDs can change on load
@@ -35,7 +40,7 @@ or [reprojection](../ts/src/projectSocialGraph.ts). A UUID-only database
 can privately map a random local ID to a key or profile.
 
 Keep each viewer's [contacts](./private-contact-memory.md), private proofs,
-pins, follows, mutes, witness preferences and holds separate. Switch views
+pins, accepted roster roots, follows, mutes, witness preferences and holds separate. Switch views
 with the account. Share only public evidence. Keep private data out of
 exports, diagnostics and search tags. Looking up even a public UUID can
 tell a relay whom you track.
@@ -59,8 +64,10 @@ tell a relay whom you track.
 
 Never turn these answers into follows, merged aliases, PageRank seeds,
 [trusted authors](../ts/src/trustedAuthors.ts) or group grants. All devices
-share one profile quota. After [total loss](../nips/identity-continuity.md#total-loss),
-ask before following or sharing with the replacement.
+share one profile quota. After [social recovery](../nips/identity-continuity.md#total-loss),
+keep the profile and follow. Change only that viewer's accepted root.
+Keep earlier signers in history. A friend's `not_device` claim can flag
+a lost enrollment without identifying its successor.
 
 ## Keeping results current
 

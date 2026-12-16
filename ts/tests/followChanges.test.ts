@@ -52,10 +52,11 @@ const editors = new Map([
   [getPublicKey(laptop), [...owner, ...enroll(laptop, founder[0])]],
 ]);
 
-function signEdit(key: Uint8Array, parents: FactOp[], changes: [string, string[]][]) {
+function signEdit(key: Uint8Array, parents: FactOp[], changes: [string, string[]][],
+  proof = editors.get(getPublicKey(key))!) {
   const draft = buildFactOpDraft(subject, [
     fact('type', ['list_change']), fact('schema', ['1']),
-    fact('editor', editors.get(getPublicKey(key))!),
+    fact('editor', proof),
     fact('client_nonce', [randomBytes(16).toString('hex')]),
     ...changes.map(([op, target]) => fact(op, target)),
   ], { prev: parents.map(p => p.opId) });
@@ -208,6 +209,34 @@ it('rejects a late edit by a removed editor without rolling back a saved unfollo
   expect(() => readEdit(wipe, allowed)).toThrow(/unapproved editor/);
   const unrelated = readEdit(signEdit(laptop, [drop], [['add', carol]]), allowed);
   expect(follows([initial, drop, unrelated], alice)).toBe(false);
+});
+
+it('holds editors introduced only by the stolen phone, including a cycle of approvals', () => {
+  const extra = generateSecretKey(), sibling = generateSecretKey();
+  const x = [...owner, ...enroll(extra, founder[0])];
+  const y = [...owner, ...enroll(sibling, x[2])];
+  const survivor = editors.get(getPublicKey(laptop))!;
+  const all = new Map(editors);
+  all.set(getPublicKey(extra), x);
+  all.set(getPublicKey(sibling), y);
+  // Start only from surviving direct checks. Neither a cycle nor an
+  // approval from the removed phone can establish an independent path.
+  const approvals = [[founder[0], x[2]], [x[2], y[2]], [y[2], x[2]]];
+  function afterLoss(confirmed: string[]) {
+    const active = new Set(confirmed);
+    for (const id of active) {
+      for (const [from, to] of approvals) {
+        if (from === id && to !== founder[0]) active.add(to);
+      }
+    }
+    return new Map([...all].filter(([, proof]) => active.has(proof[2])));
+  }
+  const held = afterLoss([survivor[2]]);
+  const wipe = signEdit(extra, [drop], [['remove', bob]], x);
+  const restore = signEdit(sibling, [drop], [['add', alice]], y);
+  expect(() => readEdit(wipe, held)).toThrow(/unapproved editor/);
+  expect(() => readEdit(restore, held)).toThrow(/unapproved editor/);
+  expect(readEdit(signEdit(laptop, [drop], [['add', carol]]), held).authorPubkey).toBe(getPublicKey(laptop));
 });
 
 it('treats search indexes as hints, never as follows', () => {

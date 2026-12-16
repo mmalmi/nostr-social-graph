@@ -279,16 +279,19 @@ event ID, both ascending. Use the last. A mismatched purpose or add ID
 suppresses an older binding until another valid acceptance renews it.
 Invalid signatures MUST NOT suppress valid acceptances.
 
-**[Identity continuity](./identity-continuity.md).** Clients opting in
-MUST check acceptances and withdrawals against the exact add. They
-MUST NOT select by date. Apply the draft's [history rules](./identity-continuity.md#roster-changes-and-snapshots),
+**[Identity continuity](./identity-continuity.md).** A pin for continuity
+v1 selects these rules. The event kind and schema alone cannot select
+them. Clients MUST check acceptances and withdrawals against the exact
+add. They MUST NOT select by date. Apply the draft's [history rules](./identity-continuity.md#roster-changes-and-snapshots),
 including self-retirement by non-admins, repeated tombstones and
 [merges](./identity-continuity.md#conflicting-histories).
 
 #### FIPS transport identity
 
-Use the generic projection. The admin-approved active add and the
-transport key's signed acceptance must both list only `fips_transport`.
+For a pinned continuity profile, verify the binding against its founding
+ID and history. A UUID alone cannot select its transport key. Otherwise
+use the generic projection. The admin-approved active add and transport
+key's signed acceptance must both list only `fips_transport`.
 The key must have zero capabilities. The acceptance's `roster_op_id`
 must name that exact add. A tombstone ends the binding. Rejoining
 requires a new add and matching acceptance.
