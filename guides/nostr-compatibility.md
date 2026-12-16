@@ -1,62 +1,51 @@
 # Posting and following across Nostr clients
 
-*Design proposal for [identity continuity](../nips/identity-continuity.md).
-The private list changes below need new client support.*
+*Draft for [identity continuity](../nips/identity-continuity.md). Private list edits need new client support.*
 
 ## One post, one signer
 
-Keep using your public npub for [kind 0 metadata](https://github.com/nostr-protocol/nips/blob/master/01.md)
-and posts to existing followers. Devices can request signatures through
-[NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md).
-Check the returned signer, signature and every event field against the
-request. If the signer is offline, queue the draft. Never switch authors
-silently.
+Use your public npub for [kind 0 metadata](https://github.com/nostr-protocol/nips/blob/master/01.md)
+and posts to existing followers. Send one signed event to all relays.
+Two signers split the [thread](https://github.com/nostr-protocol/nips/blob/master/10.md).
 
-Signing twice under different keys splits replies across two
-[threads](https://github.com/nostr-protocol/nips/blob/master/10.md).
-Publish one signed event to all relays. Keep device approvals private.
-When a device leaves, revoke its signer access separately. If it copied
-the private key, it can still post.
+Devices can request signatures through [NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md).
+Check signer, signature and every event field against the request.
+Queue drafts while the signer is offline. Never silently switch authors.
+Keep approvals private. Revoke signer access separately on device removal.
+Copied keys still work.
 
 ## Two kinds of follow
 
-- **Follow key** stays with that pubkey. Old clients cannot follow a
-  change of signing key automatically.
-- **Follow profile** pins the UUID and founding event ID. The follow
-  survives rotation and [accepted recovery](../nips/identity-continuity.md#when-no-admin-can-act).
-  Let the viewer choose posting keys from active app
-  enrollments and [social links signed by both sides](../nips/identity-continuity.md#social-links-and-recovery).
-  Ask before including a new key. A stolen admin could link a stranger.
-  Stop including a key on removal or unlink. Show the actual signer,
-  respect mutes and keep any separate key follow.
+- **Follow key** stays with that pubkey, as in older clients.
+- **Follow profile** pins UUID and founding ID through rotation and
+  [accepted recovery](../nips/identity-continuity.md#when-no-admin-can-act).
+  Ask before including each active app key or [mutually signed social link](../nips/identity-continuity.md#social-links-and-recovery).
+  A stolen admin could link a stranger. Drop removed or unlinked keys
+  but preserve separate key follows.
 
-Speaking for a profile requires [separate proof](../nips/identity-continuity.md#who-actually-vouched).
-Grouping posts never transfers public followers, trust scores or file access.
+Show signers and respect mutes. Grouping transfers no public followers,
+trust scores or file access. Profile authority needs [separate proof](../nips/identity-continuity.md#who-actually-vouched).
 
 ## Which list fits?
 
-- A [NIP-51 follow set](https://github.com/nostr-protocol/nips/blob/master/51.md)
-  works for pubkeys under one signer. Each update replaces the set.
-- Bea can include herself, Alice and Bob in a small private
-  [group](../nips/fact-events.md#groups) with herself as admin. Omit
-  `epoch`. Keep the roster on Bea's devices. Sending it to members
-  would reveal her list. Ignore Bea's own keys when counting support.
-  She can still follow another admin. Concurrent edits need a merge.
-  Each revision signs the full list, which can exceed the
-  [delivery limit](../nips/fact-events.md#private-delivery).
-- For personal follows, reuse the encrypted channel between active
-  devices from [private contact sync](./private-contact-memory.md).
-  Send the signed edits below in a new message type. A simple `followed`
-  field cannot prove which device made an edit. One device can also
-  exhaust the shared counter and block unrelated changes.
+- **One signer.** [NIP-51](https://github.com/nostr-protocol/nips/blob/master/51.md)
+  replaces the entire pubkey set.
+- **Small private [group](../nips/fact-events.md#groups).** Bea can administer
+  her list and follow herself or another admin. Ignore her keys when
+  counting support. Omit `epoch`. Keep rosters on her devices to hide
+  them from members. Merge concurrent edits. Full signed lists may exceed
+  [delivery limits](../nips/fact-events.md#private-delivery).
+- **Personal follows.** Send signed edits between active devices in a new
+  encrypted [contact sync](./private-contact-memory.md) message type.
+  A `followed` flag cannot prove authorship. One device could exhaust
+  a shared counter and block unrelated changes.
 
-Editing personal follows never changes a sharing group or grants file access.
+Personal edits never change sharing groups or grant file access.
 
 ## Signed edits and snapshots
 
-One private [kind 7368 event](../nips/fact-events.md#operation-links)
-can change several entries. This batch adds Alice's profile and Bob's
-key and drops Carol's key. Everyone else stays.
+This private [kind 7368 edit](../nips/fact-events.md#operation-links)
+adds Alice's profile and Bob's key and drops only Carol's key.
 
 ```json
 [
@@ -74,98 +63,85 @@ key and drops Carol's key. Everyone else stays.
 ]
 ```
 
-Encrypt whole signed events and snapshots for the owner's devices.
-Even search tags can reveal contacts. Relays can still see which authors
-a client requests together.
+Encrypt entire signed edits and snapshots for the owner's devices.
+Even search tags can reveal contacts. Relays see which authors you request together.
 
-1. Check signature, list, owner and editor. Only `add` and `remove`
-   change entries. Require the exact target shapes above, lowercase
-   hyphenated UUIDs and 64 lowercase hex digits for IDs and keys.
-   Reject malformed or repeated targets before normalization. A key and
-   profile remain distinct even when linked.
-2. Link all reviewed heads with `prev`, none on the first edit. Only
-   a merge of two or more heads may have no edits. Reject cycles.
-   Check all parents before answering any lookup. A missing edit may
-   unfollow Alice even if its child only adds Bob. Keep gaps pending.
-3. For each target, discard a change if a later edit of that target
-   links back to it through `prev`. Concurrent edits to different entries
-   both survive. For one entry, removal wins a tie. Show the conflict
-   and offer to follow again after seeing both branches. Ignore dates
-   and arrival order. A whole-event `replace` would erase unrelated edits.
-4. Merge to one verified head before saving a snapshot. Keep each
-   target's surviving changes and IDs, including removals. Replay
-   descendants from that head. Fetch history for older forks.
-   A [kind 37368 snapshot](../nips/fact-events.md#snapshots) can point
-   to the head. Verify the state from history or a trusted checkpoint.
-   Never infer removal from omission.
+1. **Validate** signature, list, owner and editor. Only `add` and `remove`
+   change follows. Reject repeated or malformed targets before normalization.
+   Require the shapes above, lowercase hyphenated UUIDs and 64 lowercase
+   hex digits for IDs and keys. Linked keys and profiles stay distinct.
+2. **Trace** `prev` to every reviewed head, none initially. Only merges of two or
+   more heads may omit edits. Reject cycles. Await and verify all parents before lookup.
+   Bob's addition could hide a missing unfollow of Alice.
+3. **Merge per target.** Supersede only that target's ancestors via `prev`.
+   Whole-event `replace` would erase unrelated edits. Concurrent removal
+   wins regardless of dates or arrival. Show conflicts and offer to follow
+   again after reviewing both branches.
+4. **Snapshot** surviving changes and IDs per target, including removals,
+   at one verified merged head. Replay descendants. Fetch older forks'
+   history. [Kind 37368](../nips/fact-events.md#snapshots) can name the
+   head. Verify state against history or a trusted checkpoint. Omission
+   never means removal.
 
 ## Remember who you followed
 
-A private `add` can include a separate `seen_name` tag for each public
-field shown at the time (`name` or `display_name`). Repeat the exact
-target, then the field and the text the viewer saw. Omit blank fields,
-generated labels and private nicknames. Read the original signed text
-before any identifier normalization. Use hints only from verified,
-accepted edits with a surviving `add` for that exact target in the
-same event. Ignore duplicate hints for the same target and field.
-Hints never change follows.
+A private `add` can record displayed public fields (`name`, `display_name`).
+In each `seen_name` repeat the exact target, field and text shown.
+Skip blanks, generated labels and private nicknames. Read signed text
+before normalization. Ignore duplicates per target and field, and hints
+without a surviving `add` for that exact target in the same verified,
+accepted edit. Hints never change follows.
 
-Keep [contact memory](./private-contact-memory.md) per viewer, target
-and field. An observation can fill an empty record. A repeat follow,
-a new device or a profile update cannot overwrite an accepted name.
-If observations conflict, show both for review. Keep the accepted name
-visible alongside the proposed change and the stable key or profile.
-Recheck the exact name before accepting. Keep the history private.
-A matching name proves no one's identity.
+Keep private [history](./private-contact-memory.md) per viewer, target
+and field. Observations only fill blanks, even after pairing or following
+again. Show competing names alongside the accepted name and stable key
+or profile. Recheck the exact name before accepting. A matching name
+proves no one's identity.
 
-**Accept privately** updates only the viewer's record. For private
-follows and favorites, stop there.
+- **Accept privately** updates only the viewer's record. It's the only
+  option for private follows, favorites or uncertain visibility.
+- Offer **Accept and vouch publicly** only after verifying this account
+  publicly follows the exact UUID and founding ID. Preview signer, profile
+  and [name claim](../nips/identity-continuity.md#people-attest-to-attributes).
+  Recheck the public follow before signing. Stale data, gaps, conflicts,
+  timeouts, kind 3 key follows and old name claims cannot qualify.
+  This draft defines only private profile follows, so clients using it
+  alone keep this option off.
 
-Offer **Accept and vouch publicly** only after verifying that the same
-account currently follows this exact UUID and founding ID publicly.
-Preview the signer, profile and exact [name claim](../nips/identity-continuity.md#people-attest-to-attributes).
-Recheck before signing. A stale cache, timeout, conflict or missing
-history leaves only the private option. A kind 3 key follow or an old
-name claim cannot establish a public profile follow. This draft defines
-only private profile follows, so clients using it alone keep vouching off.
-
-Never publish the follow event, previous name, favorite status or private
-label. A public follow never authorizes automatic name endorsements.
+Never endorse automatically or publish the follow event, previous name,
+favorite status or private label.
 
 ## Who can edit after a phone is lost?
 
-The owner pins the list ID, purpose, continuity v1 profile and first
-edit in a private signed policy. Record each approved app enrollment
-and who checked it. Verify `editor` against that exact approval.
-Editing alone never permits adding editors. The owner must directly
-check each new device before giving it the list and a signed checkpoint.
-Profile roles and device claims cannot approve list editors.
+The owner's private signed policy pins list ID, purpose, continuity v1 profile,
+first edit and approved app enrollments with their checkers. Match
+`editor` exactly. The owner directly checks each new device before
+sharing the list and signed checkpoint. Editing rights, profile roles
+and device claims cannot authorize editors.
 
-A stolen phone can backdate an edit that drops every follow. On removal,
-hold editors approved only through that phone, including indirect
-approvals. Two such editors cannot clear each other. On an independently
-confirmed device, record the affected enrollments and last reviewed
-list heads together. Keep their edits only in that history. Ignore
-their other additions and removals. Review dependent edits and
-recheck held devices directly. Rotate the sync key. The phone retains
-what it read.
-Pause on disputed policy or history. Social recovery keeps incoming
-profile follows but grants no access to the private list. If no editor
-survives, start a new list from a snapshot the owner reviews.
+A stolen phone can backdate an edit dropping every follow. On removal,
+hold editors approved solely through the phone, even indirectly. They
+cannot clear each other.
+
+1. On an independently confirmed device, record affected enrollments
+   with the last reviewed heads. Accept their edits only in that history.
+2. Review dependent edits, recheck held devices directly and rotate the
+   sync key. Past data remains exposed. Pause on disputed policy or history.
+3. Without surviving editors, rebuild from an owner-reviewed snapshot.
+   Social recovery preserves incoming profile follows without restoring list access.
 
 ## Using an old client too
 
-A [kind 3 event](https://github.com/nostr-protocol/nips/blob/master/02.md)
-replaces the public account's entire list. Never send a delta as kind 3.
+[Kind 3](https://github.com/nostr-protocol/nips/blob/master/02.md)
+replaces the full public list. Never send deltas as kind 3.
 Show each follow's sources. Warn if unfollowing privately leaves a public
-key follow, or vice versa.
+follow or vice versa.
 
-Never export private choices automatically or expand profiles to device
-keys. Let the user select exact keys. Start from the latest verified
-list. Preserve unrelated entries, order, hints and content.
-Show the proposed public changes. Recheck the
-base before signing and reconcile changes or gaps first. An old client
-can still overwrite the list, so check again after publishing.
+Let users select exact keys. Never expand profiles into device keys
+or automatically export private choices. Preview changes against the latest
+verified list, preserving unrelated entries, order, hints and content.
+Recheck and reconcile gaps or changes before signing. Check again after
+publishing for overwrites by older clients.
 
 [Signed examples](../ts/tests/followChanges.test.ts) cover offline edits,
 missing history, snapshot replay and removed editors.
