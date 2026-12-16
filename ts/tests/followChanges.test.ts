@@ -156,9 +156,12 @@ const other = edit(laptop, [initial], ['add', carol]);
 
 // Only use a verified, admitted add. Generic fact normalization can
 // lowercase a name that happens to look like a public key.
-function observedName(event: Event, target: string[], field: 'name' | 'display_name') {
-  const op = readEdit(event);
-  if (!op.facts.some(f => f.predicate === 'add' && JSON.stringify(f.values) === JSON.stringify(target))) return null;
+function observedName(accepted: FactOp[], event: Event, target: string[], field: 'name' | 'display_name') {
+  // History has already passed editor and policy checks. Bind the raw
+  // signed bytes to a surviving add before reading any name.
+  const changes = latest(accepted, target);
+  if (changes?.get(event.id) !== 'add' || [...changes.values()].includes('remove') ||
+      !verifyEvent(structuredClone(event))) return null;
   const prefix = ['seen_name', ...target, field];
   const hints = event.tags.filter(t => t.length === prefix.length + 1 &&
     prefix.every((v, i) => t[i] === v));
@@ -175,11 +178,11 @@ it('keeps names with the exact follow and field, without approving a later renam
   ]);
   const events = [initial, readEdit(event)];
   expect([alice, bob, carol].map(t => follows(events, t))).toEqual([true, true, false]);
-  expect(observedName(event, bob, 'name')).toBe(name);
-  expect(observedName(event, alice, 'name')).toBeNull();
-  expect(observedName(event, [...alice.slice(0, 2), 'd'.repeat(64)], 'display_name')).toBeNull();
-  expect(observedName(event, carol, 'name')).toBeNull();
-  const memory = observeContactName(emptyContactMemory(), observedName(event, alice, 'display_name'));
+  expect(observedName(events, event, bob, 'name')).toBe(name);
+  expect(observedName(events, event, alice, 'name')).toBeNull();
+  expect(observedName(events, event, [...alice.slice(0, 2), 'd'.repeat(64)], 'display_name')).toBeNull();
+  expect(observedName(events, event, carol, 'name')).toBeNull();
+  const memory = observeContactName(emptyContactMemory(), observedName(events, event, alice, 'display_name'));
   expect(memory.accepted_name).toBe('Alice');
   expect(observeContactName(memory, 'Alex')).toBe(memory);
   expect(pendingContactName(memory, 'Alex')).toBe('Alex');
@@ -193,8 +196,38 @@ it('ignores conflicting name hints without dropping a signed follow', () => {
   const event = signEdit(laptop, [drop], [
     ['add', alice], ['seen_name', [...alice, 'name', 'Alice']], ['seen_name', [...alice, 'name', 'Eve']],
   ]);
-  expect(observedName(event, alice, 'name')).toBeNull();
-  expect(follows([initial, drop, readEdit(event)], alice)).toBe(true);
+  const events = [initial, drop, readEdit(event)];
+  expect(observedName(events, event, alice, 'name')).toBeNull();
+  expect(follows(events, alice)).toBe(true);
+});
+
+it('never seeds a name from a discarded, incomplete or concurrently removed follow', () => {
+  const event = signEdit(laptop, [other], [
+    ['add', alice], ['seen_name', [...alice, 'name', 'Eve']],
+  ]);
+  const op = readEdit(event);
+  for (const history of [[initial, other], [initial, op], [initial, other, op, drop]]) {
+    expect(observedName(history, event, alice, 'name')).toBeNull();
+  }
+  expect(observedName([initial, other, op], event, alice, 'name')).toBe('Eve');
+});
+
+// A client with separate, verified public follow evidence checks its own
+// account twice. No event in this private list supplies that evidence.
+it('keeps rename approval private across stale follows, account switches and key-only follows', () => {
+  const profile = { account: getPublicKey(phone), target: alice, current: true };
+  type Follow = typeof profile | undefined;
+  const matches = (follow: Follow) => follow?.current && follow.account === profile.account &&
+    follow.target[0] === 'profile' && JSON.stringify(follow.target) === JSON.stringify(alice);
+  const vouch = (preview: Follow, signing: Follow, explicit: boolean) =>
+    Boolean(explicit && matches(preview) && matches(signing));
+  for (const missing of [undefined, { ...profile, current: false }, { ...profile, target: bob },
+    { ...profile, account: getPublicKey(laptop) }, { ...profile, target: [...alice.slice(0, 2), 'd'.repeat(64)] }]) {
+    expect(vouch(missing, profile, true)).toBe(false);
+    expect(vouch(profile, missing, true)).toBe(false);
+  }
+  expect(vouch(profile, profile, false)).toBe(false);
+  expect(vouch(profile, profile, true)).toBe(true);
 });
 
 it('preserves the rest of a batch when devices edit different targets offline', () => {
@@ -249,8 +282,9 @@ it('rejects malformed removals before any normalization and allows only merges t
 it('rejects a late edit by a removed editor without rolling back a saved unfollow', () => {
   const allowed = new Map(editors);
   allowed.delete(getPublicKey(phone));
-  const late = signEdit(phone, [drop], [['add', alice]]);
+  const late = signEdit(phone, [drop], [['add', alice], ['seen_name', [...alice, 'name', 'Eve']]]);
   expect(() => readEdit(late, allowed)).toThrow(/unapproved editor/);
+  expect(observedName([initial, drop], late, alice, 'name')).toBeNull();
   const wipe = signEdit(phone, [initial], [['remove', alice], ['remove', bob]]);
   expect(() => readEdit(wipe, allowed)).toThrow(/unapproved editor/);
   const unrelated = readEdit(signEdit(laptop, [drop], [['add', carol]]), allowed);

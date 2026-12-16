@@ -2,31 +2,45 @@
 
 *Draft v1 · optional [Fact Events](./fact-events.md) profile*
 
-Alice pairs a laptop with her phone, then retires the phone. Bea follows
-Alice's profile, so she still follows Alice. Someone who followed only
-the phone's key still follows that key.
+Bea can save Alice by name before Alice has a Nostr key. Later she can
+follow Alice across key changes. Someone who follows only the phone's
+key still follows that key.
 
 ## What survives a key change?
 
+An **identity** can be a person, an organization or another entity.
+Give it a random UUID. Each viewer chooses which names, keys and other
+attributes they associate with it. An identity needs no key or admin.
+
+- A **contact** is the viewer's private record. Keep its UUID when
+  linking or unlinking keys and profiles. Never publish it by default.
 - A **key** signs events. Ordinary [Nostr follows](https://github.com/nostr-protocol/nips/blob/master/02.md)
   work unchanged. Always show the actual signer.
-- A **profile** keeps the same reference as keys, names and memberships
-  change. Its **roster** lists keys and their permissions.
-- A **contact** is the person you recognize. Your private contact can
-  include several profiles. Others may disagree about who owns them.
+- A **profile** adds a signed roster of keys and permissions. It can
+  exist without a linked social key. Even if Alice loses every key, the
+  profile and Bea's choices survive.
 
-A profile reference pairs a **random UUID** with the **founding roster
-event ID**. Use the UUID to find events and the founding ID to verify
-which profile they concern. Both stay fixed, even after [social recovery](#total-loss).
+People can make [facts](./fact-events.md#subject-and-content) about a
+shared UUID without a roster. The signer speaks for themselves. A name,
+UUID or claim alone grants no rights. Anyone can copy a UUID.
+
+A roster uses the profile's UUID. Reuse an existing identity UUID if
+you want others to connect the records. A private contact can also
+link to a profile with a different UUID.
+
+Pin the profile's **UUID and founding roster event ID**. Use the UUID
+for discovery and the pair for verification. Both stay fixed.
 The **roster root** starts at the founding event. Only an explicit
-recovery decision can change it. Anyone can copy a UUID. Deriving it
-from an npub would expose the link even after unlinking.
+[social recovery](#when-no-admin-can-act) decision can change it.
+Never derive the UUID from an npub. That would expose the link even
+after unlinking.
 
 ### Starting with one Nostr key
 
-Keep unrelated profiles separate. Confirm the pair before following a
-profile. A name or [linked npub](#social-links-and-recovery) never converts
-a key follow. See [posting and following](../guides/nostr-compatibility.md)
+Keep unrelated profiles separate. Verify the pair before linking a
+profile to a contact or following it. A name or
+[linked npub](#social-links-and-recovery) never converts a key follow.
+See [posting and following](../guides/nostr-compatibility.md)
 and the [in-memory graph design](../guides/attested-identity-graph.md).
 
 Pin **continuity v1** with the pair and carry that choice in trusted
@@ -37,9 +51,13 @@ still work.
 
 ## Devices attest to each other
 
+A **device key** identifies an app installation or browser profile.
+One phone can hold several. Losing it can expose them all. The wire
+purpose is `app`.
+
 Use [Nostr Identity](./fact-events.md#nostr-identity) kind `7368` events.
 An **enrollment ID** is the ID of an `add_key` or an explicitly accepted
-[recovery request](#total-loss). A **head** is a verified operation with
+[recovery request](#when-no-admin-can-act). A **head** is a verified operation with
 no verified child.
 
 1. **Start.** The first device signs a parentless `add_key` for its own
@@ -196,7 +214,7 @@ and withdrawn keys. Unchecked devices and endorsements add no votes.
 A and B can sign to remove C while A and C sign to remove B. Use the
 count to guide a direct check. Never let it decide the shared roster.
 If all three are contested, try an unaffected backup admin, then
-[social recovery](#total-loss).
+[social recovery](#when-no-admin-can-act).
 
 Requiring two signatures for every admin change would limit what one
 stolen key could do. With only a phone and laptop, losing either would
@@ -210,13 +228,11 @@ Keep the profile. A late counter-removal can still trigger a dispute.
 
 Friends can report the stolen devices without knowing which one you
 kept. After checking with you, Bea signs a `not_device` claim for each
-lost enrollment. If she previously vouched for either, she can also
-withdraw her own claim. Withdrawal alone says nothing about theft.
+lost enrollment. Send reports privately by default. She can also
+withdraw her own claims. Withdrawal alone says nothing about theft.
 
-If no admin can act, ask to [continue the same profile](#total-loss)
-from the surviving device. Reports can help contacts recognize a
-device they already verified. They cannot establish an unknown key
-by elimination.
+If no admin can act, [start a new roster](#when-no-admin-can-act) for
+the same profile. Ruling out two devices cannot prove who holds the third.
 
 ### Conflicting histories
 
@@ -253,7 +269,7 @@ An unaffected admin can issue a fresh add after all applicable removals.
 Require fresh acceptance. Prefer a new key after exposure. A quarantined
 add on a fork needs no tombstone. A live device must retire or
 go through removal first. Viewers who distrust the admin need a direct check.
-If no admin can act, use the enrolled backup or follow [Total loss](#total-loss).
+If no admin can act, use the enrolled backup or [social recovery](#when-no-admin-can-act).
 
 ### When a key withdraws consent
 
@@ -327,8 +343,10 @@ enrollments normally and honor valid withdrawals in any arrival order.
 
 ## People attest to attributes
 
-Bea signs “I know this person as Alice.” Alice's profile is the subject.
-Bea's key signs the claim. Each viewer decides whether to trust Bea.
+Bea signs “I know this person as Alice.” These claims target a signed
+profile, so they always include its founding ID. For an identity without
+a roster, use ordinary facts instead. Each viewer decides whether to
+trust Bea.
 
 Use a signed kind `7368` event with empty content. Verify its ID and
 signature. Use lowercase hyphenated UUIDs and 64 lowercase hex digits
@@ -405,6 +423,18 @@ A sibling can dispute a compromised key's claims. Withdrawals still stand.
 belong to the publisher. Credit a named `attester` only with the original
 signed statement and proofs.
 
+### What about organizations?
+
+Use the same UUIDs, facts and optional rosters. Two communities can
+recognize the same cooperative yet disagree about its name or which
+board represents it. Keep the competing claims and their sources.
+Each viewer chooses whom to trust.
+
+A `member_of` claim grants no right to speak for the cooperative.
+Check `attest` against the roster that viewer accepts. How the
+cooperative appoints a board or verifies a successor is up to it.
+If authority is unclear, keep the profile and leave the change pending.
+
 ## How a viewer uses the evidence
 
 Count one voice per recognized person per claim, across devices and aliases.
@@ -434,11 +464,11 @@ subject and issuer, with only the required history and acceptances. Warn
 that recipients can share the proofs. Keep sensitive observations local
 if forwarding would be unacceptable.
 
-### Total loss
+### When no admin can act
 
-Keep the profile's UUID and founding ID. If the roster can no longer
-be repaired, the surviving device or a fresh key can sign a recovery
-request. Use kind `7368`, empty content and exactly these tags.
+Social recovery changes which roster a viewer trusts for the same
+profile. A surviving device or a new key can sign a recovery request.
+Use kind `7368`, empty content and exactly these tags.
 
 ```text
 ["i", "<uuid>", "subject"]
@@ -449,24 +479,34 @@ request. Use kind `7368`, empty content and exactly these tags.
 ["client_nonce", "<16 fresh random bytes in lowercase hex>"]
 ```
 
-Verify the signature and match all three IDs to the saved profile.
-Require the signer's `app` acceptance naming the request ID.
-Anyone can request recovery. Each viewer decides which request to
-accept. Keep it private by default.
+Anyone can request recovery. Keep it private by default.
 
-1. Match each trusted friend's `not_device` report to its exact
-   enrollment. Flag those keys locally. A friend cannot withdraw
-   someone else's claim or change the roster.
-2. Show **Continue Alice's profile** with the signer, witnesses and
-   conflicts. A device independently confirmed before the dispute can
-   continue without friends naming it. For any other key, check directly
-   or rely on a friend already trusted to identify Alice who signed a
-   `device` claim for this request ID. Never count votes. Resolve
-   competing requests or a warning about the signer directly.
-3. Only on explicit acceptance, pin the request ID as the new roster
-   root and first enrollment. The signer starts as the sole `app`
-   admin. Verify later operations from this root. Archive earlier authority and reject
-   replays, including requests naming an older root.
+1. Verify the signature, UUID, founding ID and the signer's `app`
+   acceptance of this exact request. Match `previous_root` to your
+   saved root. If you missed recoveries, verify each signed request and
+   acceptance back to that root. Keep gaps pending. These links explain
+   the history. They confer no authority.
+2. Check the request ID with Alice through an independent channel, or
+   use a current `device` claim for that ID from a friend you already
+   trust to identify her. A previously checked phone can be stolen.
+   Past checks, names, follows and Alice's own claims cannot vouch for
+   recovery. A friend's `not_device` report flags only the named
+   enrollment. It cannot choose a successor.
+3. Show **Continue Alice's profile** with the signer, witnesses and
+   conflicts. Require a direct check with Alice for a warning about the
+   signer or competing requests. A rival request needs an enrolled
+   signer or independent support to raise a conflict. Ignore strangers'
+   unsupported requests. Never count votes.
+4. Only on explicit approval, pin the chosen request ID as the new
+   roster root and first enrollment. Its signer starts as sole `app`
+   admin. Verify later operations from this root alone. `previous_root`
+   links decisions, never roster parents. Archive prior authority.
+   A replay cannot change a decision.
+
+**Chose the wrong roster?** A competing request can branch from
+an earlier root. Show it for review even after a decision. Verify the
+shared history and check the exact request with Alice directly before
+switching. An old witness claim alone cannot undo your choice.
 
 Keep the same profile follow, history, mutes and contact. Review new
 posting keys. Other viewers can disagree. A `same_person` claim only

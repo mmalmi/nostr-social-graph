@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { getEventHash, matchFilter, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getEventHash, matchFilter, verifyEvent } from 'nostr-tools';
 import { describe, expect, it } from 'vitest';
 import {
   FACT_OP_KIND,
@@ -47,6 +47,25 @@ describe('fact events', () => {
     const rebuilt = buildFactSnapshotDraft(parsed.subject, parsed.facts, [], {}, { createdAtMs: parsed.createdAtMs });
     expect(rebuilt.tags).toEqual(event.tags);
     expect(getEventHash({ ...rebuilt, pubkey: event.pubkey, created_at: event.created_at })).toBe(event.id);
+  });
+
+  it('keeps disagreeing sources for an organization with no key or roster', () => {
+    const claims = ['Harbor Co-op', 'Port Cooperative'].map(name => {
+      const draft = buildFactOpDraft(subject, [fact('name', [name])]);
+      const event = finalizeEvent({ ...draft, created_at: 21 }, generateSecretKey());
+      expect(verifyEvent(structuredClone(event))).toBe(true);
+      return parseFactOpEvent(event);
+    });
+    expect(claims[0].authorPubkey).not.toBe(claims[1].authorPubkey);
+    const all = projectFactOps(subject, claims);
+    expect(all.pubkeys.size).toBe(0);
+    expect(all.facts.get('name')?.size).toBe(2);
+    // Viewers can choose different sources for the same UUID.
+    for (const claim of claims) {
+      const chosen = projectFactOps(subject, [claim]);
+      expect(chosen.subject).toBe(subject);
+      expect(chosen.appliedOpIds).toEqual(new Set([claim.opId]));
+    }
   });
 
   it('round-trips release hashes and case-sensitive identifiers', () => {

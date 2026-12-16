@@ -167,7 +167,7 @@ function approvalsBeforeRemoval(signer: string, events: Event[]) {
     cuts.every(past => past.has(event.id))).map(event => event.id);
 }
 
-describe('removal from an identity', () => {
+describe('choosing a roster for the same profile', () => {
   it('lets a friend flag two lost enrollments without choosing a successor', () => {
     const friend = generateSecretKey();
     const subject = [['i', identity, 'subject'], ['subject_genesis', a.add.id]];
@@ -182,40 +182,106 @@ describe('removal from an identity', () => {
       return report.tags.find(t => t[0] === 'attribute')![2];
     }));
     expect(flags).toEqual(new Set([a.add.id, r.add.id]));
-
-    // The viewer already checked D before the dispute. These reports
-    // grant no authority to another key that also claims the same UUID.
-    const pinned = { uuid: identity, founder: a.add.id, root: a.add.id };
-    const request = (key: Uint8Array) => finalizeEvent({
-      kind: 7368, created_at: 71, content: '', tags: [subject[0], ['type', 'identity_recovery'],
-        ['schema', '1'], subject[1], ['previous_root', pinned.root],
-        ['client_nonce', randomBytes(16).toString('hex')]],
-    }, key);
-    const proposal = request(keys.D);
-    const ack = finalizeEvent(buildIdentityKeyAcceptanceDraft({
-      identity, signerPubkey: proposal.pubkey, purposes: ['app'], rosterOpId: proposal.id, acceptedAt: 72,
-    }), keys.D);
-    function reviewRequest(event: Event, current: typeof pinned, accepted: boolean) {
-      expect(verifyEvent(structuredClone(event))).toBe(true);
-      const field = (name: string) => event.tags.find(t => t[0] === name)?.[1];
-      if (field('i') !== current.uuid || field('subject_genesis') !== current.founder ||
-          field('previous_root') !== current.root) return 'unrelated';
-      if (event.pubkey !== d.acceptance.pubkey || flags.has(d.add.id)) return 'check signer';
-      if (!accepted) return 'review';
-      expect(verifyEvent(structuredClone(ack))).toBe(true);
-      expect(parseIdentityKeyAcceptanceEvent(ack).content).toMatchObject({
-        identity, keyPubkey: event.pubkey, rosterOpId: event.id, purposes: ['app'],
-      });
-      return { ...current, root: event.id };
-    }
-    expect(reviewRequest(request(generateSecretKey()), pinned, true)).toBe('check signer');
-    expect(reviewRequest(proposal, pinned, false)).toBe('review');
-    const continued = { ...pinned, root: proposal.id };
-    expect(reviewRequest(proposal, pinned, true)).toEqual(continued);
-    expect(reviewRequest(proposal, continued, true)).toBe('unrelated');
-    expect(reviewRequest(proposal, { ...pinned, founder: b.add.id }, true)).toBe('unrelated');
   });
 
+  // A thief can produce a valid request and acceptance with a stolen key.
+  const friend = generateSecretKey();
+  const pin = { uuid: identity, founder: a.add.id, root: a.add.id };
+  const subject = [['i', identity, 'subject'], ['subject_genesis', pin.founder]];
+  function request(key: Uint8Array, previous = pin.root) {
+    const event = finalizeEvent({
+      kind: 7368, created_at: 71, content: '', tags: [...subject, ['type', 'identity_recovery'],
+        ['schema', '1'], ['previous_root', previous], ['client_nonce', randomBytes(16).toString('hex')]],
+    }, key);
+    const ack = finalizeEvent(buildIdentityKeyAcceptanceDraft({
+      identity, signerPubkey: event.pubkey, purposes: ['app'], rosterOpId: event.id, acceptedAt: 72,
+    }), key);
+    return { event, ack };
+  }
+  type Request = ReturnType<typeof request>;
+  function witness(id: string, key = friend) {
+    return finalizeEvent({
+      kind: 7368, created_at: 73, content: '', tags: [...subject, ['type', 'identity_attestation'],
+        ['schema', '1'], ['op', 'assert'], ['attribute', 'device', id],
+        ['client_nonce', randomBytes(16).toString('hex')]],
+    }, key);
+  }
+
+  // The caller supplies current witness claims and any known conflict.
+  function reviewRequest(saved: typeof pin, proposal: Request, evidence: {
+    witness?: Event; direct?: string; conflict?: boolean; approve?: string; history?: Request[];
+  }) {
+    const { event } = proposal;
+    if (event.id === saved.root) return 'replay';
+    const history = new Map(evidence.history?.map(item => [item.event.id, item]));
+    let cursor = proposal;
+    let previous;
+    do {
+      const { event: link, ack } = cursor;
+      expect(verifyEvent(structuredClone(link)) && verifyEvent(structuredClone(ack))).toBe(true);
+      const field = (name: string) => link.tags.find(t => t[0] === name)?.[1];
+      if (field('i') !== saved.uuid || field('subject_genesis') !== saved.founder) return 'unrelated';
+      const acceptance = parseIdentityKeyAcceptanceEvent(ack).content;
+      if (acceptance.rosterOpId !== link.id || acceptance.keyPubkey !== link.pubkey ||
+          acceptance.identity !== saved.uuid || acceptance.purposes.join() !== 'app') return 'invalid';
+      previous = field('previous_root');
+      if (previous === saved.root || previous === saved.founder) break;
+      if (!previous) return 'invalid';
+      const parent = history.get(previous);
+      if (!parent) return 'pending';
+      history.delete(previous);
+      cursor = parent;
+    } while (true);
+
+    const w = evidence.witness;
+    const vouched = w && verifyEvent(structuredClone(w)) && w.pubkey === getPublicKey(friend) &&
+      [...subject, ['attribute', 'device', event.id]].every(tag =>
+        w.tags.some(t => JSON.stringify(t) === JSON.stringify(tag)));
+    if (evidence.direct !== event.id && (!vouched || evidence.conflict || previous !== saved.root)) {
+      return 'check directly';
+    }
+    return evidence.approve === event.id ? { ...saved, root: event.id } : 'review';
+  }
+
+  const stolen = request(keys.A);
+  const honest = request(keys.D);
+  const id = honest.event.id;
+  const continued = { ...pin, root: id };
+  const verified = { witness: witness(id), approve: id };
+
+  it('requires new evidence for a previously checked key even before theft reports arrive', () => {
+    expect(reviewRequest(pin, stolen, { approve: stolen.event.id })).toBe('check directly');
+    for (const old of [witness(d.add.id), witness(stolen.event.id), witness(id, keys.A)]) {
+      expect(reviewRequest(pin, honest, { witness: old, approve: id })).toBe('check directly');
+    }
+    expect(reviewRequest(pin, honest, { witness: verified.witness })).toBe('review');
+    expect(reviewRequest(pin, honest, { ...verified, conflict: true })).toBe('check directly');
+    expect(reviewRequest(pin, honest, verified)).toEqual(continued);
+    expect(reviewRequest(pin, { ...honest, ack: stolen.ack }, verified)).toBe('invalid');
+    expect(reviewRequest({ ...pin, founder: b.add.id }, honest, verified)).toBe('unrelated');
+  });
+
+  it('allows a direct correction after accepting the wrong branch without automatic rollback', () => {
+    const mistaken = { ...pin, root: stolen.event.id };
+    expect(reviewRequest(mistaken, honest, verified)).toBe('check directly');
+    expect(reviewRequest(mistaken, honest, { direct: id })).toBe('review');
+    expect(reviewRequest(mistaken, honest, { direct: id, approve: id })).toEqual(continued);
+    expect(reviewRequest(continued, honest, verified)).toBe('replay');
+    expect(reviewRequest(continued, stolen, {
+      witness: witness(stolen.event.id), approve: stolen.event.id,
+    })).toBe('check directly');
+  });
+
+  it('checks skipped requests without granting the intermediate signer authority', () => {
+    const next = request(generateSecretKey(), id);
+    const direct = { direct: next.event.id, approve: next.event.id };
+    expect(reviewRequest(pin, next, direct)).toBe('pending');
+    expect(reviewRequest(pin, next, { ...direct, history: [{ ...honest, ack: stolen.ack }] })).toBe('invalid');
+    expect(reviewRequest(pin, next, { ...direct, history: [honest] })).toEqual({ ...pin, root: next.event.id });
+  });
+});
+
+describe('removal from an identity', () => {
   it('lets one directly checked admin remove two stolen admins until a counter-removal appears', () => {
     const first = remove('D', 'R', 40, d.add.id);
     const second = remove('D', 'A', 41, first.id);

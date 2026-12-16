@@ -23,7 +23,7 @@ the private key, it can still post.
 - **Follow key** stays with that pubkey. Old clients cannot follow a
   change of signing key automatically.
 - **Follow profile** pins the UUID and founding event ID. The follow
-  survives rotation and [accepted recovery](../nips/identity-continuity.md#total-loss).
+  survives rotation and [accepted recovery](../nips/identity-continuity.md#when-no-admin-can-act).
   Let the viewer choose posting keys from active app
   enrollments and [social links signed by both sides](../nips/identity-continuity.md#social-links-and-recovery).
   Ask before including a new key. A stolen admin could link a stranger.
@@ -105,8 +105,10 @@ A private `add` can include a separate `seen_name` tag for each public
 field shown at the time (`name` or `display_name`). Repeat the exact
 target, then the field and the text the viewer saw. Omit blank fields,
 generated labels and private nicknames. Read the original signed text
-before any identifier normalization. Ignore unmatched or ambiguous hints.
-Clients that ignore these tags still get the same follows.
+before any identifier normalization. Use hints only from verified,
+accepted edits with a surviving `add` for that exact target in the
+same event. Ignore duplicate hints for the same target and field.
+Hints never change follows.
 
 Keep [contact memory](./private-contact-memory.md) per viewer, target
 and field. An observation can fill an empty record. A repeat follow,
@@ -116,13 +118,16 @@ visible alongside the proposed change and the stable key or profile.
 Recheck the exact name before accepting. Keep the history private.
 A matching name proves no one's identity.
 
-- **Accept privately** updates contact memory. Offer only this action
-  for private follows, favorites and contacts of uncertain visibility.
-- For an already public follow of a known profile, also offer
-  **Accept and vouch publicly**. Preview the signing account, profile
-  and exact [name claim](../nips/identity-continuity.md#people-attest-to-attributes).
-  Check the same account still follows that target publicly before
-  signing. Never infer a profile from a key alone.
+**Accept privately** updates only the viewer's record. For private
+follows and favorites, stop there.
+
+Offer **Accept and vouch publicly** only after verifying that the same
+account currently follows this exact UUID and founding ID publicly.
+Preview the signer, profile and exact [name claim](../nips/identity-continuity.md#people-attest-to-attributes).
+Recheck before signing. A stale cache, timeout, conflict or missing
+history leaves only the private option. A kind 3 key follow or an old
+name claim cannot establish a public profile follow. This draft defines
+only private profile follows, so clients using it alone keep vouching off.
 
 Never publish the follow event, previous name, favorite status or private
 label. A public follow never authorizes automatic name endorsements.

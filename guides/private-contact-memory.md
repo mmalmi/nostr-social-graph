@@ -19,6 +19,18 @@ history, and only when the name the viewer approved still matches the latest
 profile. Pass Unix seconds for approval timestamps. A private `favorite` flag
 does not add a public follow or confer a social-graph checkmark.
 
+## Profile contacts
+
+A private contact can have a local UUID and no key. Linking a profile
+never publishes the contact, its labels or its history.
+
+For a [profile](../nips/identity-continuity.md), keep choices under its
+UUID and founding ID across key changes. Distinguish key and profile
+references for both viewer and contact. V2 accepts only public keys.
+A founding ID fits its key field but refers to an event. Never put it
+there or silently move preferences to a new key. Keep profile choices
+local until a versioned private message supports both reference types.
+
 ## Queued sibling preference sync (v2)
 
 Use `nostr-social-graph/privateContactSyncV2` and

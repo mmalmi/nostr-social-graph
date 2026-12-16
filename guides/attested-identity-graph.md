@@ -14,7 +14,12 @@ no extra storage, subscriptions or migration. A new key gains public
 followers only when they sign updated follow lists. Never publish a
 [profile follow](./nostr-compatibility.md) as a list of device keys.
 
-Load signed evidence on demand into three maps.
+An [identity without keys](../nips/identity-continuity.md#what-survives-a-key-change)
+needs only a UUID and the viewer's chosen attributes. Keep local IDs
+private. Index shared facts by subject and signer. A UUID match alone
+never merges records or creates a web of trust node.
+
+For signed profiles, load evidence on demand into three maps.
 
 | Look up | Return |
 | --- | --- |
@@ -36,8 +41,8 @@ It never creates a new trusted checker.
 Join the maps to the WoT by full pubkey at read time. Never insert keys
 just to look them up. [Rust](../rust/crates/nostr-social-graph/src/storage.rs)
 and [TypeScript](../ts/src/UniqueIds.ts) integer IDs can change on load
-or [reprojection](../ts/src/projectSocialGraph.ts). A UUID-only database
-can privately map a random local ID to a key or profile.
+or [reprojection](../ts/src/projectSocialGraph.ts). A contact can
+link to zero or more verified profiles without changing its local ID.
 
 Keep each viewer's [contacts](./private-contact-memory.md), private proofs,
 pins, accepted roster roots, follows, mutes, witness preferences and holds separate. Switch views
@@ -64,10 +69,10 @@ tell a relay whom you track.
 
 Never turn these answers into follows, merged aliases, PageRank seeds,
 [trusted authors](../ts/src/trustedAuthors.ts) or group grants. All devices
-share one profile quota. After [social recovery](../nips/identity-continuity.md#total-loss),
-keep the profile and follow. Change only that viewer's accepted root.
-Keep earlier signers in history. A friend's `not_device` claim can flag
-a lost enrollment without identifying its successor.
+share one profile quota. After [social recovery](../nips/identity-continuity.md#when-no-admin-can-act),
+keep the profile, follow and chosen attributes. Change only that viewer's
+accepted root. Keep earlier signers and decisions in history. A friend's
+`not_device` claim can flag a lost enrollment without naming a successor.
 
 ## Keeping results current
 
