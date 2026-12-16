@@ -1,41 +1,104 @@
 import { randomBytes } from 'node:crypto';
-import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type Event } from 'nostr-tools';
 import { expect, it } from 'vitest';
 import { buildFactOpDraft, fact, parseFactOpEvent, type FactOp } from '../src/factEvents';
+import {
+  buildIdentityKeyAcceptanceDraft, buildIdentityRosterOpDraft, identityKey,
+} from '../src/identityGraph';
 import { genesisDraft, Group } from '../src/groups';
 
 it('allows a private roster to include its own editor without a shared read key', () => {
   const signer = generateSecretKey();
-  const editor = getPublicKey(signer);
+  const self = new Set([getPublicKey(signer), getPublicKey(generateSecretKey())]);
   const followed = [getPublicKey(generateSecretKey()), getPublicKey(generateSecretKey())];
-  const members = [editor, ...followed];
-  const first = finalizeEvent(genesisDraft({ members, admins: [editor] }, 1), signer);
+  const members = [...self, ...followed];
+  // A co-editor can also be someone the owner wants to follow.
+  const admins = [...self, followed[0]];
+  const first = finalizeEvent(genesisDraft({ members, admins }, 1), signer);
   const group = new Group(first, first.id);
   expect(group.current.epoch).toBeUndefined();
-  expect(group.current.admins).toEqual([editor]);
-  expect(group.current.members).toContain(editor);
-  expect(new Set(group.current.members.filter(k => k !== editor))).toEqual(new Set(followed));
+  expect(new Set(group.current.admins)).toEqual(new Set(admins));
+  expect(new Set(group.current.members.filter(k => !self.has(k)))).toEqual(new Set(followed));
 });
 
-// Example of the proposed merge rule only. The caller has already checked
-// ownership and the two editor enrollments. Their proof IDs are placeholders.
+// Signed examples with two explicitly approved editors. Roster validation,
+// encrypted delivery and policy recovery belong to the calling application.
 const subject = 'list:' + 'a'.repeat(64);
-const owner = ['6b7f5df4-1d2d-43a7-9b87-873e41a2d99a', 'b'.repeat(64)];
+const uuid = '6b7f5df4-1d2d-43a7-9b87-873e41a2d99a';
 const phone = generateSecretKey(), laptop = generateSecretKey();
 const alice = ['profile', 'af2fa79d-dad8-4394-90ca-8b2f48fa26d1', 'c'.repeat(64)];
 const bob = ['key', getPublicKey(generateSecretKey())];
 const carol = ['key', getPublicKey(generateSecretKey())];
 
-function edit(key: Uint8Array, parents: FactOp[], ...changes: [string, string[]][]) {
-  const proofs = key === phone ? ['1'.repeat(64), '2'.repeat(64)] : ['3'.repeat(64), '4'.repeat(64)];
+function enroll(key: Uint8Array, parent?: string) {
+  const signerPubkey = getPublicKey(key);
+  const add = finalizeEvent(buildIdentityRosterOpDraft({
+    identity: uuid, signerPubkey: getPublicKey(phone), createdAt: 1, parents: parent ? [parent] : [],
+    op: { op: 'add_key', key: identityKey(signerPubkey, {
+      addedAt: 1, purposes: ['app'], capabilities: parent ? [] : ['admin'],
+    }) },
+  }), phone);
+  const acceptance = finalizeEvent(buildIdentityKeyAcceptanceDraft({
+    identity: uuid, signerPubkey, purposes: ['app'], rosterOpId: add.id, acceptedAt: 2,
+  }), key);
+  expect(verifyEvent(structuredClone(add)) && verifyEvent(structuredClone(acceptance))).toBe(true);
+  return [add.id, acceptance.id];
+}
+
+const founder = enroll(phone);
+const owner = [uuid, founder[0]];
+const editors = new Map([
+  [getPublicKey(phone), [...owner, ...founder]],
+  [getPublicKey(laptop), [...owner, ...enroll(laptop, founder[0])]],
+]);
+
+function signEdit(key: Uint8Array, parents: FactOp[], changes: [string, string[]][]) {
   const draft = buildFactOpDraft(subject, [
-    fact('type', ['list_change']), fact('schema', ['1']), fact('issuer', [...owner, ...proofs]),
+    fact('type', ['list_change']), fact('schema', ['1']),
+    fact('editor', editors.get(getPublicKey(key))!),
     fact('client_nonce', [randomBytes(16).toString('hex')]),
     ...changes.map(([op, target]) => fact(op, target)),
   ], { prev: parents.map(p => p.opId) });
-  const event = finalizeEvent({ ...draft, created_at: 42 }, key);
-  expect(verifyEvent(structuredClone(event))).toBe(true);
-  return parseFactOpEvent(event);
+  // Private lists need no public search hints. Keep just the subject index.
+  const tags = draft.tags.filter(t => t[0] !== 'p' && (t[0] !== 'i' || t[2] === 'subject'));
+  return finalizeEvent({ ...draft, tags, created_at: 42 }, key);
+}
+
+// Check raw target tags before the generic parser can normalize duplicates.
+function readEdit(event: Event, allowed = editors) {
+  if (!verifyEvent(structuredClone(event))) throw new Error('invalid signature');
+  for (const [field, value] of [['type', 'list_change'], ['schema', '1']]) {
+    const tags = event.tags.filter(t => t[0] === field);
+    if (tags.length !== 1 || tags[0].length !== 2 || tags[0][1] !== value) throw new Error('wrong format');
+  }
+  const expected = allowed.get(event.pubkey);
+  const proofs = event.tags.filter(t => t[0] === 'editor');
+  if (!expected || proofs.length !== 1 || JSON.stringify(proofs[0].slice(1)) !== JSON.stringify(expected)) {
+    throw new Error('unapproved editor enrollment');
+  }
+  const seen = new Set<string>();
+  for (const [action, ...values] of event.tags) {
+    if (action !== 'add' && action !== 'remove') continue;
+    const [kind, id, founding] = values;
+    const hex = /^[a-f0-9]{64}$/;
+    const profileId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+    if (!(kind === 'key' && values.length === 2 && hex.test(id)) &&
+        !(kind === 'profile' && values.length === 3 && profileId.test(id) && hex.test(founding))) {
+      throw new Error('invalid target');
+    }
+    const target = JSON.stringify(values);
+    if (seen.has(target)) throw new Error('repeated target');
+    seen.add(target);
+  }
+  const op = parseFactOpEvent(event);
+  if (op.subject !== subject) throw new Error('wrong list');
+  if (!seen.size && op.prev.length < 2) throw new Error('empty edit needs a merge');
+  if (op.replace.length || op.dispute.length) throw new Error('only prev links are allowed');
+  return op;
+}
+
+function edit(key: Uint8Array, parents: FactOp[], ...changes: [string, string[]][]) {
+  return readEdit(signEdit(key, parents, changes));
 }
 
 // A local cache at a single verified head. The event IDs let us skip
@@ -50,24 +113,26 @@ type Snapshot = {
 // target on their branch. Walking through unrelated edits is essential.
 function latest(events: FactOp[], target: string[], cache?: Snapshot) {
   const byId = new Map(events.map(e => [e.opId, e]));
+  if (!cache && !byId.has(initial.opId)) return undefined;
   const cached = cache?.entries.get(JSON.stringify(target));
   const choices = new Map(cached);
   const superseded = new Set<string>();
   for (const e of byId.values()) {
     if (cache?.covered.has(e.opId)) continue;
+    if (!e.prev.length && e.opId !== initial.opId) throw new Error('wrong first edit');
     const row = e.facts.find(f => ['add', 'remove'].includes(f.predicate) &&
       JSON.stringify(f.values) === JSON.stringify(target));
-    if (!row) continue;
-    choices.set(e.opId, row.predicate);
+    if (row) choices.set(e.opId, row.predicate);
+    // A missing parent can remove this target even if the child edits another.
     const pending = new Set(e.prev);
     for (const id of pending) {
       if (id === cache?.head) {
-        cached?.forEach((_, change) => superseded.add(change));
+        if (row) cached?.forEach((_, change) => superseded.add(change));
         continue;
       }
       const parent = byId.get(id);
-      if (!parent) return undefined;
-      superseded.add(id);
+      if (!parent || id === e.opId) return undefined;
+      if (row) superseded.add(id);
       parent.prev.forEach(next => pending.add(next));
     }
   }
@@ -111,9 +176,58 @@ it('keeps a concurrent removal through replay until an explicit follow sees both
   const concurrent = edit(laptop, [other], ['add', alice]);
   const history = [initial, drop, other, concurrent];
   expect(follows(history, alice)).toBe(false);
-  const merged = edit(phone, [drop, concurrent], ['remove', carol]);
+  const merged = edit(phone, [drop, concurrent]);
   expect(follows([merged, ...history, initial], alice)).toBe(false);
+  expect(follows([merged, ...history], carol)).toBe(true);
   const again = edit(laptop, [merged], ['add', alice]);
   expect(follows([again, ...history], alice)).toBe('pending');
   expect(follows([again, merged, ...history, drop], alice)).toBe(true);
+});
+
+it('rejects a batch that tries to add and remove the same target in either tag order', () => {
+  for (const [first, second] of [['add', 'remove'], ['remove', 'add']]) {
+    expect(() => edit(phone, [initial], [first, bob], [second, bob])).toThrow(/repeated target/);
+  }
+});
+
+it('rejects malformed removals before any normalization and allows only merges to be empty', () => {
+  const draft = signEdit(phone, [initial], [['remove', alice]]);
+  for (const target of [alice.slice(0, 2), ['profile', alice[1].toUpperCase(), alice[2]], [...bob, 'extra']]) {
+    const tags = draft.tags.map(t => t[0] === 'remove' ? ['remove', ...target] : t);
+    expect(() => readEdit(finalizeEvent({ ...draft, tags }, phone))).toThrow(/invalid target/);
+  }
+  expect(() => edit(phone, [initial])).toThrow(/empty edit/);
+});
+
+it('rejects a late edit by a removed editor without rolling back a saved unfollow', () => {
+  const allowed = new Map(editors);
+  allowed.delete(getPublicKey(phone));
+  const late = signEdit(phone, [drop], [['add', alice]]);
+  expect(() => readEdit(late, allowed)).toThrow(/unapproved editor/);
+  const wipe = signEdit(phone, [initial], [['remove', alice], ['remove', bob]]);
+  expect(() => readEdit(wipe, allowed)).toThrow(/unapproved editor/);
+  const unrelated = readEdit(signEdit(laptop, [drop], [['add', carol]]), allowed);
+  expect(follows([initial, drop, unrelated], alice)).toBe(false);
+});
+
+it('treats search indexes as hints, never as follows', () => {
+  const draft = signEdit(phone, [initial], [['add', alice]]);
+  const tagged = finalizeEvent({
+    ...draft, tags: [...draft.tags, ['p', carol[1]]],
+  }, phone);
+  const op = readEdit(tagged);
+  expect(op.pubkeys.has(carol[1])).toBe(true);
+  expect(follows([initial, op], carol)).toBe(false);
+});
+
+it('waits for a missing unfollow even when the visible child edits someone else', () => {
+  const unrelated = edit(laptop, [drop], ['add', carol]);
+  expect(follows([initial, unrelated], alice)).toBe('pending');
+  expect(follows([initial, unrelated, drop], alice)).toBe(false);
+});
+
+it('keeps the original list pin even when a second editor signs a fresh history', () => {
+  const second = edit(laptop, [], ['add', carol]);
+  expect(follows([second], carol)).toBe('pending');
+  expect(() => follows([initial, second], carol)).toThrow(/wrong first edit/);
 });

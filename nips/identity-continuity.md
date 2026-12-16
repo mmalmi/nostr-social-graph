@@ -142,9 +142,9 @@ check. Without a checkpoint, hold them all.
 
 For a direct check, show the dispute and verify the exact enrollments
 and heads the person confirms. Save that choice privately. Follow the
-confirmed history locally. Replaying a rejected branch cannot undo this
-check. It cannot revive a key removed on the confirmed branch or change
-the shared roster or grants.
+confirmed history locally. Neither a replay nor a new operation from a
+removed enrollment on an older branch can undo this check. A local
+choice cannot revive a removed key or change the shared roster or grants.
 
 ### Can two admins outvote a third?
 
@@ -161,6 +161,10 @@ A and B can sign to remove C while A and C sign to remove B. Use the
 count to guide a direct check. Never let it decide the shared roster.
 If all three are contested, recovery needs an unaffected backup admin.
 If A also removed or contested the backup, start a [new profile](#total-loss).
+
+Requiring two signatures for every admin change would limit what one
+stolen key could do. With only a phone and laptop, losing either would
+also prevent the other from replacing it. This draft allows one admin to act.
 
 ### Conflicting histories
 

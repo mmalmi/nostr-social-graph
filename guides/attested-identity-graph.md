@@ -49,8 +49,9 @@ tell a relay whom you track.
 - **Who can speak for this profile?** Check the pinned history, current
   rights and local holds. A successor with `attest` can sign profile
   claims. Storage, recovery and social links grant no such right.
-  Keep ordinary notes attributed to their actual signers.
-  Profile mutes survive rotation. Key mutes apply even in profile results.
+- **Whose posts appear?** Use the [posting keys the viewer chose](./nostr-compatibility.md#two-kinds-of-follow).
+  Attribute notes to the actual signer. Profile mutes survive rotation.
+  Key mutes apply even in profile results.
 - **Who supports this name?** Show the viewer's label first, then trusted
   witnesses, self-descriptions and history. Include conflicting values,
   sources, proof IDs, disputes and status. Count one voice per recognized
@@ -63,9 +64,11 @@ ask before following or sharing with the replacement.
 
 ## Keeping results current
 
-1. Load pinned or requested profiles. Bound search depth, requests,
-   pending bytes and work per source. Never infer uniqueness from a
-   truncated lookup.
+1. Load pinned or requested profiles. For [public discovery](../nips/fact-events.md#finding-public-facts),
+   try separate kind `7368` filters for the signing key (`authors`)
+   and mentions (`#p`). Follow candidate UUIDs with `#i`. Check the
+   founding ID and consent. Bound requests, depth, pending bytes and
+   work per source. A partial lookup cannot prove uniqueness.
 2. Check signatures and raw tags. Deduplicate by event ID. Fetch missing
    proofs and keep early withdrawals. A timeout leaves the answer pending.
 3. On new evidence, mark affected results pending and increment the
