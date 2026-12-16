@@ -5,8 +5,6 @@
 Bea can save Alice by name before Alice has a key. Later she can follow
 Alice's profile through key changes or follow just her phone's key.
 
-[Pair devices](#devices-attest-to-each-other) · [Remove a key](#remove-from-identity) · [Verify claims](#people-attest-to-attributes) · [Recover a roster](#when-no-admin-can-act)
-
 ## What survives a key change?
 
 Give a person, organization or other **identity** a random UUID.
