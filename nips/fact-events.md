@@ -4,16 +4,15 @@
 
 `draft` `optional`
 
-A fact event is a signed claim about one **subject**. For example, Alice
-can say which keys belong to her profile. The profile keeps its ID when
-she replaces a key.
+A fact event records one or more signed claims about one **subject**.
+For example, Bea can sign “Alice controls this public key.” A UUID
+identifies Alice. Bea can use the same UUID if Alice changes keys.
 
 ## What This Is For
 
-Apps publish, replace or dispute claims in an append-only history.
-The subject can also be a place, a review or a software release.
-The event's `pubkey` identifies the signer. Each reader decides which
-signers and claims to trust.
+Anyone can make or dispute claims about the same person, organization,
+place or software release. The signature tells you which key made the
+claim. Each reader decides which claims to trust.
 
 ## Kinds
 
@@ -59,8 +58,9 @@ and links. Parsers SHOULD ignore unknown ones.
 | `ms` | Snapshot time in milliseconds |
 
 UUIDs and pubkeys SHOULD use canonical strings without `uuid:` or `p:`
-prefixes. In this example `same_as`, `controls` and `rating` are claims.
-The extra `i` and `p` tags only help find them.
+prefixes. In Bea's event, `i` identifies Alice and `controls` names the
+key Bea says Alice controls. The `p` tag helps relays find the claim.
+Bea's key goes in the event's `pubkey` field (omitted here).
 
 ```json
 {
@@ -68,11 +68,8 @@ The extra `i` and `p` tags only help find them.
   "content": "",
   "tags": [
     ["i", "6b7f5df4-1d2d-43a7-9b87-873e41a2d99a", "subject"],
-    ["i", "github:alice"],
     ["p", "4f355bdcb7c27f8f3e4f6c4ec8f996d45b33f2d9c93a9d5c7aa9a6e1a4e7f8aa"],
-    ["same_as", "github:alice"],
-    ["controls", "4f355bdcb7c27f8f3e4f6c4ec8f996d45b33f2d9c93a9d5c7aa9a6e1a4e7f8aa"],
-    ["rating", "4", "5"]
+    ["controls", "4f355bdcb7c27f8f3e4f6c4ec8f996d45b33f2d9c93a9d5c7aa9a6e1a4e7f8aa"]
   ]
 }
 ```
@@ -151,6 +148,8 @@ By default, clients SHOULD do the following.
 3. Record accepted disputes without removing the disputed facts.
 4. Use `prev` links to find heads.
 
+Signers can backdate events. Sorting gives clients a consistent order
+but cannot prove which claim came first.
 Clients decide which authors to accept and how to handle conflicts.
 
 ## Profiles
@@ -224,9 +223,13 @@ do not enforce warnings.
 
 ### Nostr Identity
 
-The optional `nostr-identity` profile uses kind `7368`. Roster changes and
-acceptances MUST have empty `content`. Parsers MUST reject anything else
-for those events. Link requests carry encrypted content.
+The optional `nostr-identity` profile uses kind `7368` to manage a list
+of keys and permissions called a **roster**. Anyone can sign a `controls`
+claim without a roster. That claim grants no permissions. The `admin`
+permission applies only within a roster.
+
+Roster changes and acceptances MUST have empty `content`. Parsers MUST
+reject anything else for those events. Link requests carry encrypted content.
 
 #### Roster operations
 
@@ -288,10 +291,13 @@ including self-retirement by non-admins, repeated tombstones and
 
 #### FIPS transport identity
 
-For a pinned continuity profile, verify the binding against its founding
-ID and history. A UUID alone cannot select its transport key. Otherwise
-use the generic projection. The admin-approved active add and transport
-key's signed acceptance must both list only `fips_transport`.
+For a pinned continuity profile, verify the binding against the
+[saved IDs](./identity-continuity.md#starting-with-one-nostr-key) and signed
+roster history. A UUID alone cannot select a transport key. For other
+profiles use the generic projection.
+
+The active add approved by an admin and the transport key's signed
+acceptance must both list only `fips_transport`.
 The key must have zero capabilities. The acceptance's `roster_op_id`
 must name that exact add. A tombstone ends the binding. Rejoining
 requires a new add and matching acceptance.

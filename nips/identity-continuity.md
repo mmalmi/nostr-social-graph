@@ -1,37 +1,45 @@
 # Identity across devices and key changes
 
-*Draft v1 · optional [Fact Events](./fact-events.md) profile*
+*Draft v1 · optional extension to [Fact Events](./fact-events.md)*
 
-Bea can save Alice by name before Alice has a key. Later she can follow
-Alice's profile through key changes or follow just her phone's key.
+Bea can save Alice as a contact before Alice has a key. Later, Bea can
+sign the [claim](./fact-events.md#tags) “Alice controls this public key.”
+The ID Bea uses for Alice can stay the same across key changes.
 
 ## What survives a key change?
 
-Give a person, organization or other **identity** a random UUID.
-No key or admin is necessary. Viewers choose which attributes to trust.
-Anyone can sign [facts](./fact-events.md#subject-and-content) about a shared
-UUID. They speak for themselves. Anyone can copy a UUID. Names, claims and
-UUIDs alone grant no rights.
+A random UUID can identify a person, organization or other entity.
+Anyone can sign [claims](./fact-events.md#subject-and-content) about that
+UUID. Claims can conflict. Show which key signed each claim and let
+readers decide which to trust. Claims alone grant no rights.
 
-- A **contact** keeps its private UUID as keys and profiles come and go.
-- A **key** signs events. Show the signer. [Nostr key follows](https://github.com/nostr-protocol/nips/blob/master/02.md)
-  work unchanged.
-- A **profile** adds a signed roster of keys and permissions. Social keys
-  are optional. The profile and Bea's choices survive losing every key.
-
-Use the profile UUID for discovery and its roster. Reuse an identity UUID
-to connect records deliberately. Contacts can link to different UUIDs.
+Keep a contact's private UUID separate from shared IDs. A contact can
+link to several UUIDs. Reuse a UUID only to link records deliberately.
 Never derive UUIDs from npubs. That would expose links even after unlinking.
+
+### When do you need a roster?
+
+Anyone can make claims about Alice without a device list. To manage
+her devices, Alice can use a **roster** that lists keys and permissions.
+Her devices sign changes to the list.
+
+A **profile** pairs a UUID with a specific roster. Use the UUID to find
+the roster. Bea can follow that profile across key changes or keep
+[following one key](https://github.com/nostr-protocol/nips/blob/master/02.md).
+Social keys are optional.
 
 ### Starting with one Nostr key
 
-Before linking or following a profile, verify and pin its permanent
-**UUID and founding roster event ID**. Only explicit [social recovery](#when-no-admin-can-act)
-can change the **roster root**, initially the founding event.
+A roster starts with a signed `add_key` event with no parents. Its event
+ID is the **original root ID**. Anyone can sign a different starting
+event for the same UUID and backdate it. Never select a root by date.
 
-Pin **continuity v1** with that pair, including in trusted invitations
-and backups. Leave decisions pending if evidence or version support
-is missing. Never fall back to older clients' date ordering.
+Before linking or following a profile, check its UUID and original root
+ID against a trusted source, such as a saved invitation. Save both IDs
+and **continuity v1** together, including in invitations and backups.
+Only explicit [social recovery](#when-no-admin-can-act) can change the
+active root. Both saved IDs stay the same. Leave decisions pending if
+evidence or version support is missing.
 
 Keep unrelated profiles separate. Names and [linked npubs](#social-links-and-recovery)
 never convert [key follows](../guides/nostr-compatibility.md).
@@ -45,9 +53,9 @@ kind `7368`. An **enrollment ID** is the event ID of an `add_key` or
 explicitly accepted [recovery request](#when-no-admin-can-act).
 A **head** is a verified operation without a verified child.
 
-1. **Start.** The first device signs a parentless `add_key` for its own
-   `app` key with `admin`. Save the event ID as founding ID.
-2. **Pair.** Authenticate the channel and verify profile pair and new key.
+1. **Start a roster.** A device signs the root `add_key` for its own
+   `app` key with `admin`. This permission applies only to this roster.
+2. **Pair.** Authenticate the channel and verify both IDs and the new key.
    An active admin signs `add_key` for it with `app`, minimum rights and
    reviewed heads as parents. The device checks terms and signs
    `nostr_identity_key_acceptance`.
@@ -55,14 +63,15 @@ A **head** is a verified operation without a verified child.
    active enrollment. Keep all matches. One suffices unless [withdrawn](#when-a-key-withdraws-consent).
    Ignore other enrollments' acceptances regardless of date.
 4. **Replace.** Enroll and independently check a successor before retiring
-   the last admin. Even the founder can retire.
+   the last admin. Even the key that signed the root can retire.
 
-**Can someone else claim my device?** Anyone can invite your key.
-Until it accepts that exact enrollment, exclude it from rights, membership
-and profile lookups. Only founders may skip acceptance.
+**Can a claim enroll my device?** No. Until the device accepts its exact
+enrollment, exclude it from rights, membership and profile lookups.
+Only the original root enrollment can skip acceptance.
 
-At first contact verify the pair, root, presenting device's enrollment
-and heads, for example by QR code. Show **Unverified** until then.
+When linking a profile, check both IDs, the active root, the presenting
+device's enrollment and the heads, for example by QR code. Show
+**Unverified** until then.
 Save proofs and explicitly confirmed enrollments as a private **checkpoint**.
 Pairing, sync, dates and votes cannot advance it.
 
@@ -78,8 +87,8 @@ Check the signer's active enrollment at the operation's parents.
 | `rotate_secret_epoch`, `repair_secret_wraps` | Admin with `decrypt_secret_epochs`. Wrap only for active keys with `receive_secret_wraps`. |
 
 Increasing rights requires fresh enrollment and acceptance. Grant `admin`
-explicitly. None of `write`, `attest` or `recover` suffices. One stolen
-admin can remove the founder or sign both sides of an enrollment.
+explicitly. None of `write`, `attest` or `recover` suffices. A stolen key
+with `admin` can remove the original device or sign both sides of an enrollment.
 Requiring two signatures would strand a user who lost one of two devices.
 
 Pre-enroll an offline `recovery` key with `admin` and its own acceptance.
@@ -289,9 +298,10 @@ normally and honor valid withdrawals in any order.
 
 ## People attest to attributes
 
-Bea signs “I know this person as Alice.” Viewers decide whether to trust
-her. Use ordinary facts for identities without rosters. For profile
-claims, verify the subject UUID and founding ID together.
+Bea can record “I know this person as Alice” with an [ordinary fact](./fact-events.md#uuid-entity)
+about Alice's UUID. To refer to a specific roster, use the
+`identity_attestation` format below. Check the UUID and the roster's
+original root ID (`subject_genesis`) together.
 
 Verify the ID and signature of a kind `7368` event with empty content.
 Use lowercase hyphenated UUIDs and 64 lowercase hex digits for IDs and
@@ -327,8 +337,8 @@ Require one subject as shown and one two-field tag each for
 | `name`, nonblank text | I know them by this name. |
 | `device`, enrollment ID | I checked this enrollment or recovery request with them. |
 | `not_device`, enrollment ID | They told me they lost control of this device. |
-| `member_of`, organization UUID, founding ID | I believe they belong to this organization. |
-| `same_person`, previous UUID, previous founding ID | I recognize the same person behind both profiles. |
+| `member_of`, organization UUID, original root ID | I believe they belong to this organization. |
+| `same_person`, previous UUID, previous roster's original root ID | I recognize the same person behind both profiles. |
 
 Before normalization or replacement, reject duplicate, unexpected or
 wrong-length tags and mixed operations. Ignore unknown schemas and
@@ -346,12 +356,13 @@ Keys speak for themselves. Only `assert` and `dispute` may include
 one `issuer` identifying the signing enrollment.
 
 ```json
-["issuer", "<uuid>", "<founding-id>", "<add-id>", "<acceptance-id>"]
+["issuer", "<uuid>", "<original-root-id>", "<add-id>", "<acceptance-id>"]
 ```
 
 Verify issuer history separately. Require the active `app` signer in
-that add and acceptance, even for founders. Speaking for a profile requires
-continuous `attest` since enrollment. Without it, a [same-profile device check](#can-another-device-vouch-for-mine)
+that add and acceptance, even for the original device. Speaking for a
+profile requires continuous `attest` since enrollment. Without it, a
+[same-profile device check](#can-another-device-vouch-for-mine)
 speaks only for the checking device. Await missing proofs. Never trust a
 failed profile claim as a key claim.
 
@@ -411,12 +422,12 @@ exactly these tags.
 ["i", "<uuid>", "subject"]
 ["type", "identity_recovery"]
 ["schema", "1"]
-["subject_genesis", "<original founding ID>"]
+["subject_genesis", "<original root ID>"]
 ["previous_root", "<last accepted roster root ID>"]
 ["client_nonce", "<16 fresh random bytes in lowercase hex>"]
 ```
 
-1. **Verify history.** Check signature, UUID, founding ID and signer's
+1. **Verify history.** Check signature, UUID, original root ID and signer's
    `app` acceptance of this request. Trace `previous_root` to the saved
    root. Verify missed requests and acceptances. Await gaps. These
    links confer no authority and never serve as roster parents.
@@ -450,7 +461,7 @@ devices may retain access until then.
 Verify the 13 [signed events](../testdata/identity-continuity-v1.json)
 and links in any order.
 
-1. `alicePhone` founds the profile. `addLaptop` and `acceptLaptop` enroll
+1. `alicePhone` starts the roster. `addLaptop` and `acceptLaptop` enroll
    an independently checked admin. After `retirePhone` the laptop is sole
    admin. `checkPhone` is historical and grants nothing.
 2. `bea` and `beaAccept` authorize `name`. `dispute` keeps it visible.
@@ -466,6 +477,7 @@ If A adds B and B adds C outside R's valid removal of A, quarantine both
 adds. Backdating and self-retirement cannot save them or displace R.
 If visible before retirement, R can remove C, B, then A.
 
-Reject copied UUIDs with another founder, replayed acceptances and
-grants from revoked branches even after a merge. Five devices repeating
-Bea's claim count once. A crawler quoting her supplies no firsthand evidence.
+Keep rosters with the same UUID but different original roots separate.
+Reject replayed acceptances and grants from revoked branches even after
+a merge. Five devices repeating Bea's claim count once. A crawler quoting
+her supplies no firsthand evidence.
