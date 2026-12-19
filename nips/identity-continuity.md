@@ -3,13 +3,13 @@
 *Draft v1 · optional extension to [Fact Events](./fact-events.md)*
 
 Bea can save Alice as a contact before Alice has a key. Later, Bea can
-sign the [claim](./fact-events.md#tags) “Alice controls this public key.”
+sign the [claim](./fact-events.md?anchor=tags) “Alice controls this public key.”
 The ID Bea uses for Alice can stay the same across key changes.
 
 ## What survives a key change?
 
 A random UUID can identify a person, organization or other entity.
-Anyone can sign [claims](./fact-events.md#subject-and-content) about that
+Anyone can sign [claims](./fact-events.md?anchor=subject-and-content) about that
 UUID. Claims can conflict. Show which key signed each claim and let
 readers decide which to trust. Claims alone grant no rights.
 
@@ -37,20 +37,20 @@ event for the same UUID and backdate it. Never select a root by date.
 Before linking or following a profile, check its UUID and original root
 ID against a trusted source, such as a saved invitation. Save both IDs
 and **continuity v1** together, including in invitations and backups.
-Only explicit [social recovery](#when-no-admin-can-act) can change the
+Only explicit [social recovery](./identity-continuity.md?anchor=when-no-admin-can-act) can change the
 active root. Both saved IDs stay the same. Leave decisions pending if
 evidence or version support is missing.
 
-Keep unrelated profiles separate. Names and [linked npubs](#social-links-and-recovery)
+Keep unrelated profiles separate. Names and [linked npubs](./identity-continuity.md?anchor=social-links-and-recovery)
 never convert [key follows](../guides/nostr-compatibility.md).
 See the [in-memory graph](../guides/attested-identity-graph.md).
 
 ## Devices attest to each other
 
 A **device key** (`app`) identifies one app installation or browser profile.
-Losing a phone can expose several. Use [Nostr Identity](./fact-events.md#nostr-identity)
+Losing a phone can expose several. Use [Nostr Identity](./fact-events.md?anchor=nostr-identity)
 kind `7368`. An **enrollment ID** is the event ID of an `add_key` or
-explicitly accepted [recovery request](#when-no-admin-can-act).
+explicitly accepted [recovery request](./identity-continuity.md?anchor=when-no-admin-can-act).
 A **head** is a verified operation without a verified child.
 
 1. **Start a roster.** A device signs the root `add_key` for its own
@@ -60,7 +60,7 @@ A **head** is a verified operation without a verified child.
    reviewed heads as parents. The device checks terms and signs
    `nostr_identity_key_acceptance`.
 3. **Verify.** Match signer, UUID, purpose and `roster_op_id` to this
-   active enrollment. Keep all matches. One suffices unless [withdrawn](#when-a-key-withdraws-consent).
+   active enrollment. Keep all matches. One suffices unless [withdrawn](./identity-continuity.md?anchor=when-a-key-withdraws-consent).
    Ignore other enrollments' acceptances regardless of date.
 4. **Replace.** Enroll and independently check a successor before retiring
    the last admin. Even the key that signed the root can retire.
@@ -83,7 +83,7 @@ Check the signer's active enrollment at the operation's parents.
 | --- | --- |
 | `add_key` | Admin. Never overwrite a live enrollment. |
 | `tombstone_key` | Admin or the active key retiring itself. |
-| `set_key_capabilities` | Admin. Keep or reduce rights. [Merges](#conflicting-histories) have stricter rules. |
+| `set_key_capabilities` | Admin. Keep or reduce rights. [Merges](./identity-continuity.md?anchor=conflicting-histories) have stricter rules. |
 | `rotate_secret_epoch`, `repair_secret_wraps` | Admin with `decrypt_secret_epochs`. Wrap only for active keys with `receive_secret_wraps`. |
 
 Increasing rights requires fresh enrollment and acceptance. Grant `admin`
@@ -100,10 +100,10 @@ Alice pairs a laptop through her phone. Any active `app` device in her
 profile can check the laptop independently. Pairing never waits for checks.
 
 1. On a tablet, offer **Verify laptop**. Show rights. Compare codes or
-   scan the laptop's QR code directly. After user confirmation sign a [`device` claim](#people-attest-to-attributes)
+   scan the laptop's QR code directly. After user confirmation sign a [`device` claim](./identity-continuity.md?anchor=people-attest-to-attributes)
    for the exact laptop add. Bind the tablet's add and acceptance with
-   [`issuer`](#who-actually-vouched). Keep checks private by default.
-2. [Resolve phone removal](#conflicting-histories) without the laptop.
+   [`issuer`](./identity-continuity.md?anchor=who-actually-vouched). Keep checks private by default.
+2. [Resolve phone removal](./identity-continuity.md?anchor=conflicting-histories) without the laptop.
    The check can preserve that exact laptop enrollment. Both devices
    must remain active and undisputed. The checkpoint or signed resource
    policy must directly confirm the tablet. It needs no admin rights.
@@ -117,7 +117,7 @@ added by a thief cannot clear each other.
 
 ### Roster changes and snapshots
 
-Devices sign changes. [Groups](#what-changes-in-groups) sign full lists.
+Devices sign changes. [Groups](./identity-continuity.md?anchor=what-changes-in-groups) sign full lists.
 Both need the full recipient list before rotating secrets.
 
 - Link the preceding operation with `prev`, or every reviewed head at
@@ -128,7 +128,7 @@ Both need the full recipient list before rotating secrets.
   groups by UUID and orders by claimed time. Neither proves continuity.
 - Record each add's approving enrollment separately from history links.
 - Fetch missing operations and acceptances. Keep gaps pending and listen.
-  Silence, older heads and [snapshots](./fact-events.md#snapshots) cannot
+  Silence, older heads and [snapshots](./fact-events.md?anchor=snapshots) cannot
   erase verified changes. Snapshots locate heads. Require proofs and
   reuse caches only at those exact verified heads.
 - Keep signed history on paired devices. Contact cards should let the
@@ -164,7 +164,7 @@ If a laptop removes or demotes its enrolling phone, locally pause both
 and dependent grants unless you independently checked the laptop or an
 intervening device. Trace approvals through retired keys. Forced removal
 holds unchecked descendants until each directly confirmed device.
-An [independent check](#can-another-device-vouch-for-mine) can spare one
+An [independent check](./identity-continuity.md?anchor=can-another-device-vouch-for-mine) can spare one
 eligible enrollment.
 
 Show the dispute. Directly verify the person's chosen enrollments and
@@ -184,13 +184,13 @@ withdrawn and unchecked keys. Endorsements add nothing.
 [Majorities can conflict](../ts/tests/identityRemoval.test.ts).
 A and B can remove C while A and C remove B. Counts guide direct checks
 only. If all are contested, try an unaffected backup admin, then
-[social recovery](#when-no-admin-can-act).
+[social recovery](./identity-continuity.md?anchor=when-no-admin-can-act).
 
 ### What if two of my three devices are stolen?
 
 An undisputed remaining admin can remove both, review their approvals
 and rotate exposed secrets. A late counter-removal can still trigger
-a dispute. If no admin can act, [start a new roster](#when-no-admin-can-act)
+a dispute. If no admin can act, [start a new roster](./identity-continuity.md?anchor=when-no-admin-can-act)
 for the same profile.
 
 After checking with you, Bea can sign a `not_device` report for each
@@ -223,7 +223,7 @@ or private checkpoint.
    common history and every surviving head. It signs `set_key_capabilities`
    for itself with unchanged surviving rights, linking all reconciled
    heads. Recheck history, excluding both sides of disputed removals.
-   Never add rights or revive keys. Use [fresh enrollments](#reapproval-and-withdrawal).
+   Never add rights or revive keys. Use [fresh enrollments](./identity-continuity.md?anchor=reapproval-and-withdrawal).
 
 ### Reapproval and withdrawal
 
@@ -231,7 +231,7 @@ First retire or remove any live enrollment. Quarantined adds need no
 tombstone. After all relevant removals, require a fresh add by an
 unaffected admin and fresh acceptance. Prefer a new key after exposure.
 Check directly if you distrust the admin. Without one, try an enrolled
-backup or [social recovery](#when-no-admin-can-act).
+backup or [social recovery](./identity-continuity.md?anchor=when-no-admin-can-act).
 
 ### When a key withdraws consent
 
@@ -254,7 +254,7 @@ unaffected surviving admin. Require a tombstone from such an admin.
 
 ### What changes in groups?
 
-Admins sign full [group revisions](./fact-events.md#signed-roster).
+Admins sign full [group revisions](./fact-events.md?anchor=signed-roster).
 Merge forks before granting access. For profile grants, check approvals
 against a signed private resource policy recording group revision, profile
 heads, enrollment IDs, pubkeys and decisions. Private checks can prompt
@@ -298,7 +298,7 @@ normally and honor valid withdrawals in any order.
 
 ## People attest to attributes
 
-Bea can record “I know this person as Alice” with an [ordinary fact](./fact-events.md#uuid-entity)
+Bea can record “I know this person as Alice” with an [ordinary fact](./fact-events.md?anchor=uuid-entity)
 about Alice's UUID. To refer to a specific roster, use the
 `identity_attestation` format below. Check the UUID and the roster's
 original root ID (`subject_genesis`) together.
@@ -362,7 +362,7 @@ one `issuer` identifying the signing enrollment.
 Verify issuer history separately. Require the active `app` signer in
 that add and acceptance, even for the original device. Speaking for a
 profile requires continuous `attest` since enrollment. Without it, a
-[same-profile device check](#can-another-device-vouch-for-mine)
+[same-profile device check](./identity-continuity.md?anchor=can-another-device-vouch-for-mine)
 speaks only for the checking device. Await missing proofs. Never trust a
 failed profile claim as a key claim.
 
@@ -391,7 +391,7 @@ Count one voice per recognized person per claim across keys and aliases.
 Distinguish self-descriptions from trusted independent witnesses for
 each attribute. Neither strangers' agreement nor graph distance grants authority.
 
-[Accepting a name](../guides/nostr-compatibility.md#remember-who-you-followed)
+[Accepting a name](../guides/nostr-compatibility.md?anchor=remember-who-you-followed)
 updates Bea's private record. Explicit public vouching signs only the new
 `name`. This neither proves a rename nor reserves a username. Bea can separately
 withdraw the old claim. Copies may survive.

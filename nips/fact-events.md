@@ -138,7 +138,7 @@ unchanged. Readers still decide whether to trust the snapshot.
 ## Projection
 
 Projection means working out the current state from signed events.
-Use a profile's own rules when specified. [Groups](#groups) MUST verify
+Use a profile's own rules when specified. [Groups](./fact-events.md?anchor=groups) MUST verify
 signed history before deciding who has authority.
 
 By default, clients SHOULD do the following.
@@ -285,14 +285,14 @@ Invalid signatures MUST NOT suppress valid acceptances.
 **[Identity continuity](./identity-continuity.md).** A pin for continuity
 v1 selects these rules. The event kind and schema alone cannot select
 them. Clients MUST check acceptances and withdrawals against the exact
-add. They MUST NOT select by date. Apply the draft's [history rules](./identity-continuity.md#roster-changes-and-snapshots),
+add. They MUST NOT select by date. Apply the draft's [history rules](./identity-continuity.md?anchor=roster-changes-and-snapshots),
 including self-retirement by non-admins, repeated tombstones and
-[merges](./identity-continuity.md#conflicting-histories).
+[merges](./identity-continuity.md?anchor=conflicting-histories).
 
 #### FIPS transport identity
 
 For a pinned continuity profile, verify the binding against the
-[saved IDs](./identity-continuity.md#starting-with-one-nostr-key) and signed
+[saved IDs](./identity-continuity.md?anchor=starting-with-one-nostr-key) and signed
 roster history. A UUID alone cannot select a transport key. For other
 profiles use the generic projection.
 
